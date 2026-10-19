@@ -1,0 +1,10 @@
+# Workflow State & Ephemeral Cache
+.workflow_state.json
+.agent_cache/
+*.tmp
+__pycache__/
+node_modules/
+
+# Harness Directory (keep .gitkeep tracked)
+.agent_harness/*
+!.agent_harness/.gitkeep

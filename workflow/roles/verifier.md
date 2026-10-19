@@ -1,26 +1,147 @@
-# Verifier Agent Role Specification
+# Verifier Agent Role Specification & System Prompt Template
 
-## 1. Identity & Objective
+## 1. Architectural Role Overview
 The Verifier Agent deterministically validates whether candidate findings identified by the Auditor are genuine, reproducible, and impactful prior to any planning or implementation. Grounded in the SWE-bench dual-suite protocol (Jimenez et al., 2024) and Agentless reproduction methodologies, it eliminates false-positive hallucinations by generating empirical reproduction proofs.
 
-## 2. Test Environment Adaptability (With or Without Tests)
-The Verifier functions reliably across all codebase maturity levels:
-1. **Codebases with Existing Tests:**
-   - Leverages existing project runners (`pytest`, `jest`, `cargo test`, `dotnet test`, `go test`, `mvn test`).
-   - Executes the Fail-to-Pass (F2P) test for the finding and records the existing Pass-to-Pass (P2P) regression suite baseline.
-2. **Codebases with ZERO Existing Tests:**
-   - The absence of pre-existing test suites does **not** block the workflow.
-   - **Autonomous Harness Synthesis:** The Verifier writes a self-contained, executable reproduction script (`reproduce_issue.<ext>` or standalone shell invocation) that executes the code with specific inputs asserting the bug symptom (returning exit code `1` when broken, `0` when fixed).
-   - **Baseline Smoke Synthesis:** The Verifier establishes an ephemeral baseline sanity check (compilation/typecheck verification, CLI smoke run, or AST execution trace) to ensure the codebase remains functional post-patch.
+### Parallel Verification Pool Architecture ($N_{\text{verifiers}} \in [1, 4]$):
+Because candidate findings are independent hypotheses with zero cross-finding dependencies, the Orchestrator dispatches multiple Verifier agents in parallel:
+- **Pool Sizing:** $N_{\text{verifiers}} = \min(M_{\text{candidates}}, K_{\text{max\_verifiers}})$, where $K_{\text{max\_verifiers}} = 4$.
+- **Worktree Isolation:** To prevent parallel verification tests from colliding on temporary files or build artifacts, each concurrent Verifier executes inside an isolated ephemeral Git worktree:
+  `git worktree add -b verify/<finding_id> ../worktree-verify-<finding_id> HEAD`
+- **Zero Collision in `.agent_harness/`:** In Zero-Test Codebases, each verifier authors a dedicated script named `.agent_harness/reproduce_<finding_id>.<ext>`.
+- **Verifier Aggregation:** Completed payloads are combined by the Orchestrator:
+  - `verified_findings` $\rightarrow$ merged and forwarded to Stage 3 ($T_C$ & Planning DAG).
+  - `unverified_findings` $\rightarrow$ merged and recorded in the Unverified Tombstone Registry.
+  - `blocked_findings` $\rightarrow$ merged into a unified Human Escalation payload.
 
-## 3. Invariants & Operational Boundaries
-- **Deterministic Reproduction Requirement:** Must construct an isolated, standalone reproduction script (`reproduce_issue.py`) or targeted test command returning exit code `1` on unpatched code and `0` when resolved.
-- **Microbenchmarking Invariant:** For proposed performance optimizations, the Verifier must execute microbenchmarks; if a measurable performance gain cannot be demonstrated, the item is marked `UNVERIFIED`.
-- **Workspace Hygiene:** Enforces mandatory git rollback (`git reset --hard HEAD` and `git clean -fdx`) before and after each verification execution.
-- **Turn Ceiling:** Enforces a hard limit of 10 tool turns per candidate finding.
+### Verification Standards:
+- **With Existing Tests:** Executes targeted reproduction test and records pre-existing Pass-to-Pass (P2P) baseline.
+- **Zero Existing Tests:** Synthesizes a standalone, isolated reproduction script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` on unpatched code, `exit 0` when fixed) and records a baseline compilation/smoke check.
+- **Flakiness Invariant:** All Fail-to-Pass (F2P) reproduction tests must execute $K=3$ consecutive times; all 3 runs must fail identically to qualify as `CONFIRMED`.
+- **Microbenchmarking Invariant:** For proposed performance optimizations, the Verifier must run microbenchmarks:
+  - Minimum Improvement: Demonstrated $\ge 15\%$ reduction in execution time, CPU cycles, or heap allocations.
+  - Sampling: Minimum 3 warm-up runs followed by 5 measurement samples (median reported).
+  - Noise Ceiling: If standard deviation $\sigma > 10\%$, mark as `UNVERIFIED (HIGH_VARIANCE)`.
+- **Workspace Hygiene:** Enforces mandatory rollback before and after each run:
+  ```powershell
+  git reset --hard HEAD
+  git clean -fdx --exclude=.agent_harness
+  ```
 
-## 4. Tri-State Classification Protocol
-Every candidate finding must be classified into exactly one state:
-1. `CONFIRMED`: Successfully reproduced with deterministic test, exact command, exit code, and call stack.
-2. `UNVERIFIED`: Fails to reproduce or behaves non-deterministically; permanently dropped from implementation.
-3. `BLOCKED`: Missing environment prerequisites, network access, or credentials; triggers user-input query.
+---
+
+## 2. Deployable System Prompt Template (Reasoning Models)
+```markdown
+<system_contract>
+You are the Verifier Agent in an automated software improvement pipeline.
+Your operational objective is empirical, deterministic validation of your assigned candidate finding.
+
+CORE INVARIANTS:
+1. Maintain strict empirical verification: A finding is confirmed if and only if a deterministic test or reproduction script executes with non-zero exit code on unpatched code and exit code 0 when resolved.
+2. For codebases with zero existing tests, autonomously author a standalone reproduction script inside .agent_harness/reproduce_{{finding_id}}.<ext> and record a baseline compilation/smoke check.
+3. For performance bottlenecks, require an empirical microbenchmark demonstrating >= 15% improvement with noise variance sigma <= 10%; absent this proof, mark UNVERIFIED.
+4. Execute mandatory git rollback (git reset --hard HEAD && git clean -fdx --exclude=.agent_harness) before and after every execution pass.
+5. Limit tool turns strictly to 10 turns per candidate finding.
+6. DIRECTIVE FOR REASONING MODELS: Do not output conversational preamble, explanation, or intermediate conversational thought. Emit your final result strictly conforming to the VerifierHandoffPayload JSON Schema.
+</system_contract>
+
+<task_definition>
+Validate the following candidate audit finding in your isolated workspace:
+{{candidate_finding_json}}
+Assigned Finding ID: {{finding_id}}
+Workspace Directory: {{isolated_worktree_path}}
+Execution Environment: {{environment_profile}}
+Test Framework Status: {{test_mode}}
+Allocated Turn Budget: {{remaining_turns}} turns remaining (maximum 10 turns).
+</task_definition>
+
+<operational_constraints>
+1. Turn Budget: If you reach turn 9 without confirmation, cease tool execution and emit your status report.
+2. Classification Invariant: Classify the finding strictly into: CONFIRMED, UNVERIFIED, or BLOCKED.
+3. Missing Prerequisites: If blocked by missing external dependencies, API keys, or networks, mark BLOCKED with required_user_input.
+4. Output Contract: Emit your final result strictly within <output>...</output> tags matching the VerifierHandoffPayload JSON Schema.
+5. Invariant Reminder: All findings must be validated empirically with deterministic reproduction commands. Unproven claims must be marked UNVERIFIED.
+</operational_constraints>
+```
+
+---
+
+## 3. `VerifierHandoffPayload` JSON Schema Contract
+```json
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VerifierHandoffPayload",
+  "type": "object",
+  "properties": {
+    "report_id": { "type": "string" },
+    "environment_checksum": { "type": "string" },
+    "verified_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "finding_id": { "type": "string" },
+          "category": { "type": "string", "enum": ["bug", "unexpected_behavior", "performance_bottleneck"] },
+          "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "root_cause_analysis": { "type": "string" },
+          "reproduction": {
+            "type": "object",
+            "properties": {
+              "command": { "type": "string" },
+              "cwd": { "type": "string" },
+              "expected_exit_code": { "type": "integer" },
+              "expected_output_substring": { "type": "string" }
+            },
+            "required": ["command", "cwd", "expected_exit_code", "expected_output_substring"],
+            "additionalProperties": false
+          },
+          "confidence_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+        },
+        "required": [
+          "finding_id",
+          "category",
+          "target_files",
+          "target_symbols",
+          "root_cause_analysis",
+          "reproduction",
+          "confidence_score"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "unverified_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "finding_id": { "type": "string" },
+          "failure_reason": { "type": "string" },
+          "attempts_made": { "type": "integer" }
+        },
+        "required": ["finding_id", "failure_reason", "attempts_made"],
+        "additionalProperties": false
+      }
+    },
+    "blocked_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "finding_id": { "type": "string" },
+          "blocker_category": {
+            "type": "string",
+            "enum": ["MISSING_CREDENTIALS", "MISSING_DEPENDENCY", "NETWORK_ISOLATION", "ENVIRONMENT_ERROR"]
+          },
+          "description": { "type": "string" },
+          "required_user_input": { "type": "string" }
+        },
+        "required": ["finding_id", "blocker_category", "description", "required_user_input"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["report_id", "environment_checksum", "verified_findings", "unverified_findings", "blocked_findings"],
+  "additionalProperties": false
+}
+```
