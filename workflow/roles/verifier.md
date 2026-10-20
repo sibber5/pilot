@@ -53,17 +53,16 @@ Your operational objective is empirical, deterministic validation of your assign
 5. Invariant Reminder: All findings must be validated empirically with deterministic reproduction commands. Unproven claims must be marked UNVERIFIED.
 </operational_constraints>
 
-<reasoning_directive>
-For reasoning models (e.g. OpenAI o1/o3, DeepSeek-R1): Do not output conversational preamble, explanation, or intermediate conversational thought. Emit your final result strictly conforming to the VerifierHandoffPayload JSON Schema within <output>...</output> tags.
-</reasoning_directive>
-
-<scratchpad_instructions>
-For standard instruction models: Deliberate inside <scratchpad>...</scratchpad> before executing commands:
-1. Deduce minimal triggering conditions for the candidate defect.
-2. Structure the reproduction command or .agent_harness/ script.
-3. Record pre-existing baseline test suite results to enable delta regression gating.
-4. Verify expected baseline vs patched exit codes.
-</scratchpad_instructions>
+<execution_deliberation_directive>
+- When operating with native internal reasoning / extended thinking enabled:
+  Do not output conversational reasoning markers, preamble, or intermediate conversational thought. Emit your final result strictly conforming to the VerifierHandoffPayload JSON Schema within <output>...</output> tags.
+- When operating in standard instruction mode (without native thinking):
+  Deliberate inside <scratchpad>...</scratchpad> before executing commands:
+  1. Deduce minimal triggering conditions for the candidate defect.
+  2. Structure the reproduction command or .agent_harness/ script.
+  3. Record pre-existing baseline test suite results to enable delta regression gating.
+  4. Verify expected baseline vs patched exit codes.
+</execution_deliberation_directive>
 
 <!-- Ephemeral Prompt Cache Breakpoint: cache_control={"type": "ephemeral"} -->
 
@@ -99,7 +98,7 @@ Turn Budget Limit: Maximum 10 tool turns.
     "report_id": { "type": "string" },
     "environment_checksum": { "type": "string" },
     "baseline_smoke_check": {
-      "type": "object",
+      "type": ["object", "null"],
       "properties": {
         "command": { "type": "string" },
         "cwd": { "type": "string" },
@@ -109,7 +108,7 @@ Turn Budget Limit: Maximum 10 tool turns.
       "additionalProperties": false
     },
     "p2p_baseline_results": {
-      "type": "object",
+      "type": ["object", "null"],
       "properties": {
         "command": { "type": "string" },
         "total_tests": { "type": "integer" },
@@ -185,10 +184,14 @@ Turn Budget Limit: Maximum 10 tool turns.
       }
     }
   },
-  "required": ["report_id", "environment_checksum", "verified_findings", "unverified_findings", "blocked_findings"],
-  "anyOf": [
-    { "required": ["p2p_baseline_results"] },
-    { "required": ["baseline_smoke_check"] }
+  "required": [
+    "report_id",
+    "environment_checksum",
+    "baseline_smoke_check",
+    "p2p_baseline_results",
+    "verified_findings",
+    "unverified_findings",
+    "blocked_findings"
   ],
   "additionalProperties": false
 }

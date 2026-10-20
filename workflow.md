@@ -20,7 +20,7 @@ The workflow operates reliably across any arbitrary codebase regardless of archi
 - **Codebases with ZERO Existing Tests:** The absence of a pre-existing test suite does not block execution. The Verifier autonomously synthesizes self-contained execution scripts in `.agent_harness/reproduce_<finding_id>.<ext>` to establish deterministic Fail-to-Pass proofs, and constructs an ephemeral baseline smoke/compilation suite to guarantee non-regression.
 
 The architecture is organized modularly into specialized role specifications and operational protocols located in [`workflow/`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/):
-- **Role Specifications:** [`orchestrator.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/orchestrator.md), [`auditor.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor.md), [`auditor_synthesizer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor_synthesizer.md), [`verifier.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/verifier.md), [`planner.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/planner.md), [`implementer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/implementer.md), [`reviewer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/reviewer.md).
+- **Role Specifications:** [`orchestrator.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/orchestrator.md), [`sub_orchestrator.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/sub_orchestrator.md), [`auditor.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor.md), [`auditor_synthesizer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor_synthesizer.md), [`verifier.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/verifier.md), [`planner.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/planner.md), [`implementer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/implementer.md), [`reviewer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/reviewer.md).
 - **Protocol Specifications:** [`decision_logic.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/decision_logic.md), [`iteration_model.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/iteration_model.md), [`safeguards_and_gates.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/safeguards_and_gates.md), [`human_input_and_blockers.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/human_input_and_blockers.md).
 
 The workflow is launchable natively via the [`skills/verify-and-fix/SKILL.md`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md) skill (invoked via `/verify-and-fix` in conversational sessions or `--prompt "/verify-and-fix"` in CI) and powered by specialized harness subagents in [`agents/`](file:///C:/Users/ghass/Desktop/workflow-setup/agents/), decoupled from specific IDEs through Model Context Protocol (MCP) tool interfaces, universal JSON agent contracts, and a durable state machine.
@@ -78,7 +78,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
                └────────────────────────────┼────────────────────────────┘
                                             ▼
                                ┌─────────────────────────┐
-                               │   Verifier Aggregator   │
+                               │ Orchestrator Stage 2 Agg│
                                │ (Tri-State Unification) │
                                └────────────┬────────────┘
                                             │ VerifiedAuditReport
@@ -245,7 +245,7 @@ $$T_C = 0.35 \cdot F_{\text{count}} + 0.25 \cdot S_{\text{count}} + 0.25 \cdot D
 - **Partitioning:** Disjoint sets run concurrently in isolated Git worktrees ($N_{\text{agents}} = \min(M_{\text{disjoint}}, 4)$); intersecting sets execute sequentially in a single lane.
 
 ### 4.4 LLM Optimization & Prompt Engineering Principles
-1. **Model Tier Bifurcation:** Frontier reasoning models (o1/o3, DeepSeek-R1) with zero-shot constraint directives and zero conversational CoT preamble for Verifier/Planner; frontier coding models (Claude 3.5/3.7 Sonnet) with XML delimiters, scratchpads, and anchored search/replace for Implementer/Reviewer.
+1. **Model Capability Bifurcation:** Native reasoning models (operating with extended thinking enabled) with zero-shot constraint directives and zero conversational CoT preamble for Verifier/Planner; standard instruction and tool-use modes with XML delimiters, scratchpads, and anchored search/replace for Implementer/Reviewer.
 2. **Prompt Caching Layout:** Static tool schemas $\rightarrow$ System Contract $\rightarrow$ Repo AST Map (`cache_control` breakpoint) $\rightarrow$ Task Spec $\rightarrow$ Dynamic Turns.
 3. **Multi-Cycle Loop Breaker:** Rolling-window cycle detection checking 1-cycle, 2-cycle, and 3-cycle oscillations over an 8-turn sliding history; non-retryable structured tool error payloads.
 

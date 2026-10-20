@@ -104,6 +104,7 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 4. Execute reproduction $K=3$ times to confirm determinism. Max 10 turns per candidate.
 5. Receive output conforming to `VerifierHandoffPayload` (`CONFIRMED`, `UNVERIFIED`, `BLOCKED`).
 6. Aggregate results:
+   - For confirmed findings with synthesized harnesses, copy `.agent_harness/` scripts from `.worktrees/verify-<finding_id>/.agent_harness/` to the root workspace `.agent_harness/` before removing or pruning verification worktrees.
    - Union of `verified_findings` $\rightarrow$ proceed to Stage 3 ($T_C$ Calculation).
    - Union of `unverified_findings` $\rightarrow$ append to Unverified Tombstone Registry.
    - Union of `blocked_findings` $\rightarrow$ consolidate into a single Human Escalation modal (`ask_question`).
@@ -129,6 +130,7 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    ```powershell
    git worktree add -B feature/<id> .worktrees/feature-<id> HEAD
    ```
+   If `.agent_harness/` exists in the root workspace, copy `.agent_harness/` into `.worktrees/feature-<id>/.agent_harness/` to ensure reproduction scripts are available within the worktree.
 3. Spawn an **Implementer Subagent** (`invoke_subagent` with Role: `Implementer Agent`, TypeName: `implementer`, Workspace: `branch`) using [`agents/implementer.agent.md`](../../agents/implementer.agent.md).
    - **Isolation Invariant:** Target the worktree directory path (`.worktrees/feature-<id>`). Instruct the Implementer that all edits and tests must run strictly within the worktree.
 4. Enforce blast-radius containment and anchored search/replace syntax (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
@@ -141,6 +143,7 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). On bare metal, verify test file SHA256 checksums match pre-test snapshot via `python skills/verify-and-fix/scripts/decision_engine.py test-integrity`.
    - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`).
 2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`, Workspace: `branch`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
+   - In the dispatch prompt, inject the review inputs: Target Finding ID, Acceptance Criteria, unified git diff (`git diff`), static analysis report, and test execution logs (F2P/P2P). Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
 3. If Reviewer issues `CHANGES_REQUESTED`: Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Action Reversibility

@@ -97,7 +97,7 @@ Target Scope: {{target_scope}}
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "description": { "type": "string" },
-          "commit_context": { "type": "string" },
+          "commit_context": { "type": ["string", "null"] },
           "estimated_impact": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
           "corroboration_count": { "type": "integer", "default": 1 },
@@ -111,15 +111,19 @@ Target Scope: {{target_scope}}
           "target_files",
           "target_symbols",
           "description",
+          "commit_context",
           "estimated_impact",
           "estimated_effort",
-          "corroboration_count"
+          "corroboration_count",
+          "reporting_auditor_ids",
+          "source_auditors",
+          "requires_strict_verification"
         ],
         "additionalProperties": false
       }
     }
   },
-  "required": ["audit_id", "scope_mode", "target_scope", "timestamp", "findings"],
+  "required": ["audit_id", "scope_mode", "target_scope", "timestamp", "auditors_reporting", "findings"],
   "additionalProperties": false
 }
 ```

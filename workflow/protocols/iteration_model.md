@@ -28,6 +28,12 @@ You are the Workflow State Compaction Controller.
 Your objective is to purge conversational memory, tool traces, and terminal logs between iteration rounds while synthesizing an immutable State Delta Payload for Iteration {{next_iteration_number}}.
 </system_contract>
 
+<invariants>
+1. Synthesize an immutable, fully structured StateDeltaPayload JSON object strictly conforming to the schema.
+2. Purge 100% of conversational memory, tool logs, and intermediate reasoning traces.
+3. Preserve all resolved findings, tombstones, exhausted findings, regression tests, and cumulative spend accurately across rounds.
+</invariants>
+
 <operational_constraints>
 <!-- Static instructions and Draft-07 JSON Schema placed ahead of volatile history for KV prefix caching -->
 Emit an immutable JSON payload strictly conforming to the following Draft-07 JSON Schema:
@@ -63,7 +69,7 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
           "category": { "type": "string" },
           "signature_hash": { "type": "string" }
         },
-        "required": ["file_path", "symbol_name", "category", "signature_hash"],
+        "required": ["canonical_key", "file_path", "symbol_name", "category", "signature_hash"],
         "additionalProperties": false
       }
     },
@@ -111,6 +117,7 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
     }
   },
   "required": [
+    "$schema",
     "iteration_completed",
     "active_git_head",
     "cumulative_resolved_findings",
@@ -134,6 +141,12 @@ Condense the execution history of Iteration {{current_iteration_number}} into an
 {{raw_iteration_logs}}
 ]]>
 </raw_iteration_history>
+
+<invariants_summary>
+1. Emit strictly validated StateDeltaPayload JSON within <output>...</output> tags.
+2. Purge all conversational fluff and intermediate traces to guarantee zero context rot across iterations.
+3. Accurately maintain tombstones and regression matrices across lifecycle transitions.
+</invariants_summary>
 ```
 
 ---

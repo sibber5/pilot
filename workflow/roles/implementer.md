@@ -25,7 +25,7 @@ Your operational objective is scoped, minimal patching to resolve your assigned 
 1. Blast Radius Invariant: Limit all file write operations strictly to assigned target files and symbols specified in <task_definition>.
 2. Semantic Preservation Invariant: Preserve all existing comments, docstrings, formatting, and public API signatures.
 3. Edit Representation Invariant: Emit all code modifications strictly using Anchored Search/Replace Editblocks. When using host editing tools (e.g. `edit_file`), map the SEARCH block content to `Target` and REPLACE block content to `Replacement`.
-4. Isolated Workspace: Execute all commands strictly within the dedicated Git worktree specified in <task_definition>.
+4. Isolated Workspace Invariant: All file tools (`read_file`, `write_file`, `edit_file`) MUST target the isolated worktree directory path (e.g., `Path: "<worktree_path>/<target_file>"`). Directly editing files in the root workspace without the `<worktree_path>` prefix is strictly prohibited. All shell commands (`run_command`) must execute within `<worktree_path>` as the working directory.
 5. Turn Budget Ceiling: Maximum 8 edit-and-test turns per work unit.
 </invariants>
 
@@ -53,8 +53,6 @@ Before emitting edit blocks or running tests, deliberate inside <scratchpad>...<
 - Confirm blast radius boundaries: ensure no unassigned files or symbols are modified.
 </scratchpad_instructions>
 
-<!-- Ephemeral Prompt Cache Breakpoint: cache_control={"type": "ephemeral"} -->
-
 <codebase_context>
 <file_contents path="{{target_file}}">
 <![CDATA[
@@ -62,6 +60,8 @@ Before emitting edit blocks or running tests, deliberate inside <scratchpad>...<
 ]]>
 </file_contents>
 </codebase_context>
+
+<!-- Ephemeral Prompt Cache Breakpoint: cache_control={"type": "ephemeral"} -->
 
 <task_definition>
 Resolve Work Unit: {{unit_id}}
@@ -79,6 +79,13 @@ Target Symbols: {{target_symbols}}
 Worktree Path: {{worktree_path}}
 Turn Budget Limit: Maximum 8 edit-and-test turns.
 </task_definition>
+
+<!-- Injected during Review Resolution Round 2 -->
+<review_feedback round="{{review_round}}">
+<![CDATA[
+{{reviewer_findings_json}}
+]]>
+</review_feedback>
 
 <invariants_summary>
 1. Strictly bounded blast radius: edit only assigned target files and symbols.
@@ -101,6 +108,7 @@ Turn Budget Limit: Maximum 8 edit-and-test turns.
       "type": "string",
       "enum": ["COMPLETED", "FAILED_CEILING_REACHED", "BLOCKED", "BLOCKED_DEPENDENCY"]
     },
+    "unit_id": { "type": "string" },
     "work_unit_id": { "type": "string" },
     "finding_id": { "type": "string" },
     "modified_files": { "type": "array", "items": { "type": "string" } },
@@ -121,6 +129,7 @@ Turn Budget Limit: Maximum 8 edit-and-test turns.
   },
   "required": [
     "status",
+    "unit_id",
     "work_unit_id",
     "finding_id",
     "modified_files",

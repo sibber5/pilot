@@ -48,7 +48,7 @@ The trigger decision is governed entirely by the **depth and rigor** of the requ
 
 ### Rule 3: Zero-Test Codebase Adaptation & `.agent_harness/`
 - All synthesized reproduction scripts must be written to `.agent_harness/reproduce_<finding_id>.<ext>`.
-- Workspace rollback must always use: `git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json`.
+- Workspace rollback must always use: `git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees && git worktree prune`.
 - Additions within `.agent_harness/` are whitelisted from Gate 1 test-tampering rejection rules.
 
 ---

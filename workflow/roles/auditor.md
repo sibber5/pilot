@@ -4,7 +4,7 @@
 The Auditor Agent performs non-destructive syntactic, architectural, and static-analysis scanning across an assigned partition or target scope. Grounded in AutoCodeRover (Zhang et al., 2024) and Aider Tree-sitter PageRank indexing, its objective is to identify candidate bugs, behavioral inconsistencies, unhandled edge cases, and lightweight performance optimization opportunities without generating code diffs or implementation plans.
 
 ### Partitioning & Sizing Standards:
-- **Single-Auditor Mode ($N_{\text{auditors}} = 1$):** Used for localized feature paths ($< 25$ files) or single-commit diff reviews.
+- **Single-Auditor Mode ($N_{\text{auditors}} = 1$):** Used for localized feature paths ($< 10$ files) or single-commit diff reviews.
 - **Multi-Auditor Fan-Out Mode ($N_{\text{auditors}} \in [2, 4]$):** Triggered dynamically by the Orchestrator for large repositories or multi-subsystem targets:
   - **Domain / Directory Partitioning:** Each auditor instance inspects a distinct architectural subtree (e.g., `src/api/`, `src/core/`, `src/data/`), receiving a compact, localized Tree-sitter AST subgraph.
   - **Orthogonal Analysis Lens Partitioning:** Multiple auditors scan the same core module under specialized heuristic lenses (Lens 1: Correctness & Edge Cases; Lens 2: Performance & Resource Leaks; Lens 3: Concurrency & Thread Safety; Lens 4: Security & Assertions).
@@ -34,17 +34,16 @@ Your operational contract is strictly PASSIVE AND READ-ONLY.
 4. Invariant Reminder: Maintain an exclusively passive, read-only posture. All write actions are strictly forbidden.
 </operational_constraints>
 
-<reasoning_directive>
-For reasoning models (e.g. OpenAI o1/o3, DeepSeek-R1): Do not output conversational reasoning markers, preamble, or intermediate conversational thought. Emit your final result strictly conforming to the IndividualAuditReport JSON Schema inside <output>...</output> tags.
-</reasoning_directive>
-
-<scratchpad_instructions>
-For standard instruction models: Conduct your deliberation step inside <scratchpad>...</scratchpad> tags before emitting tool calls or the final report:
-- Formulate the architectural hypothesis within your assigned analysis lens.
-- Trace the AST symbol paths and caller dependencies within your partition.
-- Confirm the candidate represents an objective defect or measurable bottleneck.
-- Verify that the candidate is not present in the <suppressed_candidates> list.
-</scratchpad_instructions>
+<execution_deliberation_directive>
+- When operating with native internal reasoning / extended thinking enabled:
+  Do not output conversational reasoning markers, preamble, or intermediate conversational thought. Emit your final result strictly conforming to the IndividualAuditReport JSON Schema inside <output>...</output> tags.
+- When operating in standard instruction mode (without native thinking):
+  Conduct your deliberation step inside <scratchpad>...</scratchpad> tags before emitting tool calls or the final report:
+  - Formulate the architectural hypothesis within your assigned analysis lens.
+  - Trace the AST symbol paths and caller dependencies within your partition.
+  - Confirm the candidate represents an objective defect or measurable bottleneck.
+  - Verify that the candidate is not present in the <suppressed_candidates> list.
+</execution_deliberation_directive>
 
 <codebase_context>
 <partition_ast_subgraph path="{{assigned_partition_scope}}">
@@ -92,8 +91,8 @@ Turn Budget: 15 maximum tool turns.
     "auditor_instance_id": { "type": "string" },
     "scope_mode": { "type": "string", "enum": ["FULL_CODEBASE", "FEATURE_PATH", "COMMIT_RANGE"] },
     "target_scope": { "type": "string" },
-    "assigned_partition": { "type": "string" },
-    "analysis_lens": { "type": "string" },
+    "assigned_partition": { "type": ["string", "null"] },
+    "analysis_lens": { "type": ["string", "null"] },
     "timestamp": { "type": "string", "format": "date-time" },
     "findings": {
       "type": "array",
@@ -108,7 +107,7 @@ Turn Budget: 15 maximum tool turns.
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "description": { "type": "string" },
-          "commit_context": { "type": "string" },
+          "commit_context": { "type": ["string", "null"] },
           "corroboration_count": { "type": "integer", "default": 1 },
           "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
           "source_auditors": { "type": "array", "items": { "type": "string" } },
@@ -122,6 +121,11 @@ Turn Budget: 15 maximum tool turns.
           "target_files",
           "target_symbols",
           "description",
+          "commit_context",
+          "corroboration_count",
+          "reporting_auditor_ids",
+          "source_auditors",
+          "requires_strict_verification",
           "estimated_impact",
           "estimated_effort"
         ],
@@ -129,7 +133,16 @@ Turn Budget: 15 maximum tool turns.
       }
     }
   },
-  "required": ["audit_id", "scope_mode", "target_scope", "timestamp", "findings"],
+  "required": [
+    "audit_id",
+    "auditor_instance_id",
+    "scope_mode",
+    "target_scope",
+    "assigned_partition",
+    "analysis_lens",
+    "timestamp",
+    "findings"
+  ],
   "additionalProperties": false
 }
 ```

@@ -46,8 +46,8 @@ try {
     exit 1
 }
 
-# 4. Check working tree cleanliness
-$uncommitted = git status --porcelain
+# 4. Check working tree cleanliness (excluding workflow artifacts and secondary worktrees)
+$uncommitted = git status --porcelain -- ":!.agent_harness" ":!.workflow_state.json" ":!.worktrees"
 if ($uncommitted) {
     if (-not $AllowDirty) {
         Write-Error "Target workspace contains uncommitted changes. Stash or commit changes before running workflow, or pass -AllowDirty to proceed:`n$uncommitted"

@@ -26,8 +26,8 @@ if ! git worktree list >/dev/null 2>&1; then
     exit 1
 fi
 
-# 4. Check working tree cleanliness
-UNCOMMITTED=$(git status --porcelain)
+# 4. Check working tree cleanliness (excluding workflow artifacts and secondary worktrees)
+UNCOMMITTED=$(git status --porcelain -- ":!.agent_harness" ":!.workflow_state.json" ":!.worktrees")
 if [[ -n "$UNCOMMITTED" ]]; then
     if [[ "$ALLOW_DIRTY" != "true" ]]; then
         echo "ERROR: Target workspace contains uncommitted changes. Stash/commit changes or pass ALLOW_DIRTY=true to proceed:" >&2

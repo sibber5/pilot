@@ -8,7 +8,7 @@ This documentation set serves as the formal engineering reference and empirical 
 
 | Document | File Path | Focus Areas & Technical Coverage |
 | :--- | :--- | :--- |
-| **Prompt Engineering & LLM Research** | [`prompt_engineering_research.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/prompt_engineering_research.md) | Frontier reasoning models (o1/o3, DeepSeek-R1) vs. standard models; prompt caching mechanics (prefix matching, TTL, KV cache reuse); "Lost in the Middle" attention degradation; constrained decoding (CFG/FSM token masking); negative constraint enforcement. |
+| **Prompt Engineering & LLM Research** | [`prompt_engineering_research.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/prompt_engineering_research.md) | Native reasoning models (extended thinking active) vs. standard models; capability-based conditioning vs. model-name anti-patterns; prompt caching mechanics (prefix matching, TTL, KV cache reuse); "Lost in the Middle" attention degradation; constrained decoding (CFG/FSM token masking); negative constraint enforcement. |
 | **Agentic Software Patterns** | [`agentic_software_patterns.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/agentic_software_patterns.md) | Multi-agent topologies (orchestrator-worker, supervisor-evaluator, debate); specialized agent roles (Auditor, Verifier, Planner, Implementer, Reviewer); Agent-Computer Interfaces (ACIs); Aider diff format benchmarks; mitigating Infinite Agentic Loops (IALs). |
 | **Verification & Safeguards** | [`verification_and_safeguards.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/verification_and_safeguards.md) | Dual-suite deterministic testing (Fail-to-Pass vs. Pass-to-Pass); reproduction harnesses; reward hacking and test cheating mitigations; static analysis gates; Human-in-the-Loop (HITL) pause-and-resume state management. |
 | **Orchestration & Iteration** | [`orchestration_and_iteration.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/orchestration_and_iteration.md) | "Plan vs. No-Plan" dynamic decision algorithm ($T_C$ metric); AST symbol reservation and concurrency control; multi-iteration loop state carryover; convergence criteria ($\Delta I = 0$, oscillation detection); harness-agnostic execution via MCP. |
@@ -21,7 +21,7 @@ This matrix maps each phase of an agentic code-improvement lifecycle to its grou
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                             AGENTIC CODE-IMPROVEMENT LIFECYCLE                                    │
+│                             AGENTIC CODE-IMPROVEMENT LIFECYCLE                                   │
 │                                                                                                  │
 │   ┌───────────┐      ┌───────────┐      ┌───────────┐      ┌───────────┐      ┌───────────┐      │
 │   │ 1. Audit  │ ───► │ 2. Verify │ ───► │ 3. Plan   │ ───► │ 4. Impl   │ ───► │ 5. Review │ ───┐ │

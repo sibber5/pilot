@@ -11,7 +11,9 @@ if [[ -n "$WORKTREE_PATH" && -d "$WORKTREE_PATH" ]]; then
     while IFS= read -r line; do
         if [[ "$line" =~ ^worktree[[:space:]]+(.+) ]]; then
             WT_LINE="${BASH_REMATCH[1]}"
-            if [[ "$WT_LINE" == "$WORKTREE_PATH" || "$(realpath "$WT_LINE" 2>/dev/null || true)" == "$(realpath "$WORKTREE_PATH" 2>/dev/null || true)" ]]; then
+            WT_RP="$(realpath "$WT_LINE" 2>/dev/null || true)"
+            ARG_RP="$(realpath "$WORKTREE_PATH" 2>/dev/null || true)"
+            if [[ "$WT_LINE" == "$WORKTREE_PATH" || ( -n "$WT_RP" && "$WT_RP" == "$ARG_RP" ) ]]; then
                 MATCHED=true
             else
                 MATCHED=false
@@ -33,8 +35,8 @@ else
     echo "Resetting tracked changes to HEAD..."
     git reset --hard HEAD
 
-    echo "Cleaning untracked files (preserving .agent_harness and .workflow_state.json)..."
-    git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
+    echo "Cleaning untracked files (preserving .agent_harness, .workflow_state.json, and .worktrees)..."
+    git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees
 
     echo "Enumerating and pruning secondary worktrees..."
     FIRST_WT=true

@@ -55,8 +55,8 @@ if ($WorktreePath -and (Test-Path $WorktreePath)) {
     Write-Host "Resetting tracked changes to HEAD..."
     git reset --hard HEAD
 
-    Write-Host "Cleaning untracked files (preserving .agent_harness and .workflow_state.json)..."
-    git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
+    Write-Host "Cleaning untracked files (preserving .agent_harness, .workflow_state.json, and .worktrees)..."
+    git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees
 
     Write-Host "Enumerating and pruning secondary worktrees..."
     $wtList = git worktree list --porcelain 2>$null

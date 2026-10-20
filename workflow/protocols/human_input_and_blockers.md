@@ -97,7 +97,7 @@ When a human query or Tier 3 escalation is triggered:
         "DESTRUCTIVE_FILESYSTEM_OPERATION"
       ]
     },
-    "finding_id": { "type": "string" },
+    "finding_id": { "type": ["string", "null"] },
     "decision_context": { "type": "string" },
     "actionable_options": {
       "type": "array",
@@ -122,6 +122,7 @@ When a human query or Tier 3 escalation is triggered:
     "agent_role",
     "tier",
     "escalation_category",
+    "finding_id",
     "decision_context",
     "actionable_options",
     "serialized_state_checkpoint_uri"

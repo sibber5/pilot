@@ -53,8 +53,8 @@ Emit your final report strictly within `<output>...</output>` tags adhering to t
     "auditor_instance_id": { "type": "string" },
     "scope_mode": { "type": "string", "enum": ["FULL_CODEBASE", "FEATURE_PATH", "COMMIT_RANGE"] },
     "target_scope": { "type": "string" },
-    "assigned_partition": { "type": "string" },
-    "analysis_lens": { "type": "string" },
+    "assigned_partition": { "type": ["string", "null"] },
+    "analysis_lens": { "type": ["string", "null"] },
     "timestamp": { "type": "string", "format": "date-time" },
     "findings": {
       "type": "array",
@@ -69,7 +69,7 @@ Emit your final report strictly within `<output>...</output>` tags adhering to t
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "description": { "type": "string" },
-          "commit_context": { "type": "string" },
+          "commit_context": { "type": ["string", "null"] },
           "corroboration_count": { "type": "integer", "default": 1 },
           "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
           "source_auditors": { "type": "array", "items": { "type": "string" } },
@@ -83,6 +83,11 @@ Emit your final report strictly within `<output>...</output>` tags adhering to t
           "target_files",
           "target_symbols",
           "description",
+          "commit_context",
+          "corroboration_count",
+          "reporting_auditor_ids",
+          "source_auditors",
+          "requires_strict_verification",
           "estimated_impact",
           "estimated_effort"
         ],
@@ -90,7 +95,16 @@ Emit your final report strictly within `<output>...</output>` tags adhering to t
       }
     }
   },
-  "required": ["audit_id", "scope_mode", "target_scope", "timestamp", "findings"],
+  "required": [
+    "audit_id",
+    "auditor_instance_id",
+    "scope_mode",
+    "target_scope",
+    "assigned_partition",
+    "analysis_lens",
+    "timestamp",
+    "findings"
+  ],
   "additionalProperties": false
 }
 ```

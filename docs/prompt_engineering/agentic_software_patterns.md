@@ -139,7 +139,7 @@ Empirical evaluations across open-source coding benchmarks reveal dramatic trade
 | :--- | :--- | :--- | :--- | :--- |
 | **Whole File (`whole`)** | Model streams the complete updated file contents. | Extremely Low (wastes thousands of tokens per edit). | Low on syntax, High on dropped code. | Weaker models that struggle with diffs. |
 | **Unified Diff (`diff`)** | Model generates standard `diff -u` patches with line counts (`@@ -14,6 +14,8 @@`). | High (only modified lines and context). | High on line numbering errors; models miscalculate chunk line counts. | Frontier models with specialized fine-tuning. |
-| **Anchored Search/Replace (`editblock`)** | Model emits unique context blocks: `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`. | **Optimal Balance.** Emits only changes plus anchoring context. | **Very Low.** Exact string matching eliminates line-count hallucinations. | Frontier coding models (Claude 3.5 Sonnet, GPT-4o). |
+| **Anchored Search/Replace (`editblock`)** | Model emits unique context blocks: `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`. | **Optimal Balance.** Emits only changes plus anchoring context. | **Very Low.** Exact string matching eliminates line-count hallucinations. | Frontier coding and instruction models. |
 
 ### 4.2 Repository Indexing: Tree-Sitter & PageRank
 

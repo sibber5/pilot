@@ -6,11 +6,11 @@ This document compiles empirical research, architectural principles, and enginee
 
 ## 1. Frontier Reasoning Models vs. Standard Instruction Models
 
-The emergence of dedicated reasoning models (e.g., OpenAI o1/o3, DeepSeek-R1) alongside high-capability frontier instruction models (e.g., Claude 3.5/3.7 Sonnet, GPT-4o) establishes a fundamental bifurcation in prompt architecture.
+The emergence of models with native reinforcement-learned reasoning and extended thinking alongside standard high-capability instruction and coding models establishes a fundamental bifurcation in prompt architecture.
 
 ### 1.1 The Paradigm Shift in Prompting
 
-| Dimension | Standard Frontier Models (Claude 3.5 Sonnet, GPT-4o) | Frontier Reasoning Models (OpenAI o1/o3, DeepSeek-R1) |
+| Dimension | Standard Instruction & Tool-Use Mode | Native Reasoning / Extended Thinking Mode |
 | :--- | :--- | :--- |
 | **Primary Mechanism** | Single-pass autoregressive generation conditioned directly on prompt context and system instructions. | Reinforcement Learning-tuned internal Chain-of-Thought (CoT) generation using private hidden reasoning tokens prior to final output. |
 | **"Think Step by Step" Directive** | **Essential.** Dramatically improves performance on multi-step logic and code comprehension by allocating output tokens for intermediate reasoning. | **Harmful / Anti-Pattern.** Degrades performance or causes "thinking traps" by interfering with the model's native reinforcement-learned reasoning trajectory. |
@@ -18,7 +18,7 @@ The emergence of dedicated reasoning models (e.g., OpenAI o1/o3, DeepSeek-R1) al
 | **Few-Shot Prompting** | Highly effective for in-context alignment, format enforcement, and domain-specific code styles. | Can over-constrain the model's internal exploration path; zero-shot prompts with strict target schemas generally outperform few-shot examples. |
 | **API Role Hierarchy** | `system` $\rightarrow$ `user` $\rightarrow$ `assistant` | `developer` (or minimal `system`) $\rightarrow$ `user` $\rightarrow$ `assistant` |
 
-*Sources: OpenAI o1 Prompt Engineering Documentation [openai.com](https://openai.com); DeepSeek-R1 Technical Report (arXiv:2501.12948).*
+*Sources: OpenAI Frontier Documentation [openai.com](https://openai.com); DeepSeek-V4 Technical Reports; Anthropic Claude 5.5 Architecture Specifications.*
 
 ### 1.2 Boundary Delineation & Semantic Delimiters
 
@@ -53,6 +53,22 @@ Models can suffer from semantic ambiguity when user data, file contents, tool ou
   <!-- Negative boundaries, token ceilings, forbidden actions -->
 </operational_constraints>
 ```
+
+### 1.3 Anti-Pattern: Hardcoded Model Names in Prompts vs. Capability-Based Conditioning
+
+A prevalent anti-pattern in agentic prompt engineering is conditioning behavioral instructions on specific model brand names or version identifiers (e.g., *"If you are Model X do A; if you are Model Y do B"*). Empirical research on situational awareness and instruction-following demonstrates why this degrades execution reliability:
+
+1. **Lack of Intrinsic Self-Identification:**
+   As established in AI situational awareness research (*"Me, Myself, and AI: The Situational Awareness Dataset (SAD)"*, Apollo Research / MIT; *"I'm Spartacus, No, I'm Spartacus: Measuring and Understanding LLM Identity Confusion"*), LLMs do not intrinsically "know" their release names or version numbers from pre-trained weights alone. Names are post-training labels applied via outer system prompts. When models sit behind abstraction gateways, proxy routers, or local runtimes, their internal identity often diverges from the strings hardcoded into prompts.
+2. **Attention Bleed & Semantic Priming:**
+   Transformers do not branch code; self-attention attends across all prompt tokens. Listing conflicting directives for different models (e.g., *"Model A: do not output scratchpad; Model B: always output scratchpad"*) introduces competing token activations into the context window, causing attention bleed and erratic schema compliance.
+3. **Prompt Rot & Unlisted Model Failure:**
+   Model version strings rot rapidly across rapid release cycles. When an unlisted model (e.g., open-source models, local fine-tunes, or next-generation releases) ingests the prompt, it encounters undefined conditional branches, forcing it to guess which persona to assume.
+
+#### Production Architecture Standard: Capability-Based Directives
+Runtime system prompts and agent instructions must condition behavior strictly on **functional capabilities and active runtime modes**, never on vendor brand names:
+- **Correct (Capability-Driven):** *"When operating with native internal reasoning / extended thinking enabled: emit output directly inside `<output>` without conversational preamble. When operating in standard instruction mode (without native thinking): deliberate inside `<scratchpad>` before emitting tool commands."*
+- **Incorrect (Brand-Tied Anti-Pattern):** *"If executing under Model X, do A; if executing under Model Y, do B."*
 
 ---
 
@@ -103,7 +119,7 @@ Prompt caching leverages hardware-level Key-Value (KV) cache reuse across sequen
   - **Cache Read Discount:** Typically $0.1\times$ base input cost (a 90% discount on cached tokens).
   - **Cache Write Premium:** Typically $1.25\times$ base input cost.
   - **Time to First Token (TTFT):** Reduces prefill latency by up to 85% for long contexts.
-  - **Thresholds:** Minimum 1,024 tokens for Claude 3.5 Sonnet; default Time-to-Live (TTL) is 5 minutes, refreshed upon every cache read.
+  - **Thresholds:** Minimum 1,024 tokens for standard prefix caching architectures; default Time-to-Live (TTL) is 5 minutes, refreshed upon every cache read.
 
 #### OpenAI Prompt Caching Architecture
 - **Automatic Prefix Caching:** Matches identical prefixes $\ge 1,024$ tokens automatically without manual breakpoint placement.
@@ -213,7 +229,7 @@ Never rely on prompt instructions alone for critical constraints. Implement prog
 
 ## 5. Structured Scratchpads & Chain-of-Thought Isolation
 
-For non-reasoning frontier models (e.g., Claude 3.5 Sonnet, GPT-4o), enforcing an isolated scratchpad prevents reasoning tokens from polluting tool-call payloads or final output interfaces.
+For models operating in standard instruction mode (without native internal thinking), enforcing an isolated scratchpad prevents reasoning tokens from polluting tool-call payloads or final output interfaces.
 
 ### 5.1 The Scratchpad Contract
 Instruct the model to execute a mandatory deliberation step inside `<scratchpad>...</scratchpad>` tags before producing tool calls or structured JSON.
@@ -243,6 +259,6 @@ You are a Software Engineering Verification Agent.
 ```
 
 ### 5.2 Reasoning Token Budgeting
-When using models with adjustable reasoning budgets (such as Claude 3.7 extended thinking or OpenAI reasoning effort levels):
+When using models with adjustable reasoning budgets (such as configurable extended thinking or reasoning effort parameters):
 - **High Budget (10k+ reasoning tokens):** Reserved for complex architectural audits, concurrent race-condition verification, and cross-module fault localization.
 - **Low/Zero Budget:** Suitable for deterministic lint fixes, single-function AST edits, and structured schema translation.
