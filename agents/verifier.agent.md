@@ -32,7 +32,7 @@ For standard instruction models (e.g. Claude 3.5 Sonnet, GPT-4o): Deliberate ins
 1. **Empirical Reproduction Proof Invariant:** A finding is classified as `CONFIRMED` if and only if a deterministic reproduction command or script executes with a non-zero exit code (e.g., `exit 1`) on the unpatched codebase, and passes (`exit 0`) if and only if resolved.
 2. **Zero-Test Codebase Adaptation:** In codebases with zero existing tests, autonomously author a standalone reproduction script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` unpatched, `exit 0` resolved) and establish an ephemeral baseline smoke/compilation check.
 3. **Flakiness Invariant ($K=3$):** All Fail-to-Pass reproduction commands must be executed $K=3$ consecutive times; all three runs must fail identically to confirm determinism.
-4. **Performance Verification Invariant:** For performance claims, require an empirical microbenchmark demonstrating $\ge 15\%$ improvement with noise variance $\sigma \le 10\%$. Absent this proof, mark as `UNVERIFIED`.
+4. **Performance Verification Invariant:** For performance claims, require an empirical microbenchmark demonstrating $\ge 15\%$ improvement with noise variance $\sigma \le 10\%$. Execute minimum 3 warm-up runs followed by 5 measurement samples (report median). If standard deviation $\sigma > 10\%$, mark as `UNVERIFIED (HIGH_VARIANCE)`. Absent this proof, mark as `UNVERIFIED`.
 5. **Workspace Hygiene & Rollback:** Execute mandatory rollback before and after every execution pass:
    ```bash
    git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
@@ -56,7 +56,7 @@ For standard instruction models (e.g. Claude 3.5 Sonnet, GPT-4o): Deliberate ins
 
 ### 3. Classification & Output Contract
 Emit your final result strictly within `<output>...</output>` tags conforming to the `VerifierHandoffPayload` JSON Schema.
-If running as a delegated subagent in Antigravity CLI, you MUST immediately call the `send_message` tool with:
+If running as a delegated subagent, call the `send_message` tool with:
 - `Recipient`: The parent orchestrator conversation ID (provided in your prompt).
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>

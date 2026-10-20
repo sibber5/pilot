@@ -67,7 +67,7 @@ Approved candidate patches enter the serialized single-lane rebase merge queue:
        if ($RealignAttempts -lt 1) {
            # Reschedule work unit for Implementer re-alignment on updated target branch
        } else {
-           # Mark FAILED_REBASE_CONFLICT and escalate to human review modal
+           # Mark CONFLICT_ABORT and escalate to human review modal
        }
    }
    ```

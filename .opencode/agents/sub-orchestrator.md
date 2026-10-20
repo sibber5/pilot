@@ -34,20 +34,50 @@ You are a **Sub-Orchestrator Agent** in an automated multi-agent defect verifica
 
 ### 2. Implementer & Reviewer Dispatch
 - For each work unit in your domain:
-  - Create isolated worktree: `git worktree add -b feature/<id> ../worktree-<id> HEAD`.
-  - Dispatch **Implementer Subagent** with `Workspace: "branch"`, passing the worktree directory path.
-  - Upon implementer completion, dispatch **Reviewer Subagent** with `Workspace: "branch"` in a fresh context.
+  - Create isolated worktree: `git worktree add -B feature/<id> .worktrees/feature-<id> HEAD`.
+  - Dispatch **Implementer Subagent** via `subagent(agent: "implementer", prompt: "...")`, passing the worktree directory path `.worktrees/feature-<id>`.
+  - Upon implementer completion, dispatch **Reviewer Subagent** via `subagent(agent: "reviewer", prompt: "...")` in a fresh context.
   - Coordinate review resolution cycles within the 2-round ceiling.
 
 ### 3. Domain Rollup Reporting
-- Emit the final domain resolution status to the Primary Orchestrator via `send_message`:
+Emit the final domain resolution status strictly adhering to the `DomainRollupReport` JSON Schema:
 ```json
 {
-  "domain_id": "<assigned_domain>",
-  "total_units": 0,
-  "resolved_units": [],
-  "failed_units": [],
-  "status": "COMPLETED"
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DomainRollupReport",
+  "type": "object",
+  "properties": {
+    "domain_id": { "type": "string" },
+    "total_units": { "type": "integer" },
+    "resolved_units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "unit_id": { "type": "string" },
+          "branch_name": { "type": "string" },
+          "modified_files": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["unit_id", "branch_name", "modified_files"],
+        "additionalProperties": false
+      }
+    },
+    "failed_units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "unit_id": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "required": ["unit_id", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "status": { "type": "string", "enum": ["COMPLETED", "PARTIALLY_COMPLETED", "FAILED"] }
+  },
+  "required": ["domain_id", "total_units", "resolved_units", "failed_units", "status"],
+  "additionalProperties": false
 }
 ```
 </instructions>

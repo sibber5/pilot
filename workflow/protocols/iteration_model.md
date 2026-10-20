@@ -36,6 +36,7 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
   "title": "StateDeltaPayload",
   "type": "object",
   "properties": {
+    "$schema": { "type": "string" },
     "iteration_completed": { "type": "integer" },
     "active_git_head": { "type": "string" },
     "cumulative_resolved_findings": {
@@ -56,6 +57,7 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
       "items": {
         "type": "object",
         "properties": {
+          "canonical_key": { "type": "string" },
           "file_path": { "type": "string" },
           "symbol_name": { "type": "string" },
           "category": { "type": "string" },

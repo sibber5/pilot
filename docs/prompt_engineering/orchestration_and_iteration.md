@@ -83,7 +83,7 @@ To achieve safe parallel implementation, the orchestrator constructs a **Directe
 1. **Disjoint Workspaces (Git Worktrees):**
    Every concurrent Implementer agent operates in an isolated physical directory created via Git worktrees:
    ```powershell
-   git worktree add -b feature/AUD-001 ../worktree-aud-001 HEAD
+   git worktree add -B feature/AUD-001 .worktrees/feature-aud-001 HEAD
    ```
 2. **Symbol Reservation Lock:**
    A work unit claims exclusive write locks over its target files and direct AST callers. If Work Unit 1 and Work Unit 2 have overlapping symbol reservations, the orchestrator strictly **serializes** their execution.

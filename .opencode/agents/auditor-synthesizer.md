@@ -36,10 +36,7 @@ You are the **Auditor Synthesizer Agent** in an automated multi-agent defect ver
 - Discard any finding whose file, symbol, and symptom match an entry in `<suppressed_candidates>`.
 
 ### 3. Synthesis Output Contract & Delivery
-Emit your final canonical report strictly within `<output>...</output>` tags conforming to the `RawAuditReport` JSON Schema.
-If running as a delegated subagent, call the `send_message` tool with:
-- `Recipient`: The parent orchestrator conversation ID.
-- `Message`: The exact JSON payload emitted inside `<output>`.
+Emit your final canonical report strictly within `<output>...</output>` tags conforming to the `RawAuditReport` JSON Schema. In OpenCode, return this output payload directly to the parent orchestrator upon task completion.
 </instructions>
 
 ```json

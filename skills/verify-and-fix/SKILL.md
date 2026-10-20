@@ -46,8 +46,8 @@ When activated by the user (or via `/verify-and-fix`), execution proceeds in two
    - **Commit / Diff Mode:** Scoped to a git diff range (e.g., `main..HEAD` or specific commit).
 2. **Target Workspace Bootstrap:**
    Run the setup script to validate git hygiene, ensure the integration branch `workflow/candidate-fixes` exists, prepare `.agent_harness/`, and initialize `.workflow_state.json`:
-   - Windows PowerShell: `pwsh -File ./scripts/setup-workspace.ps1`
-   - POSIX: `./scripts/setup-workspace.sh`
+   - Windows PowerShell: `pwsh -File skills/verify-and-fix/scripts/setup-workspace.ps1`
+   - POSIX: `bash skills/verify-and-fix/scripts/setup-workspace.sh`
 3. **Spawn Dedicated Primary Orchestrator Subagent:**
    To guarantee a completely clean context window, zero conversational history bleed, and strict enforcement of the Delegation Invariant (preventing the root agent from eagerly writing code), launch the **Primary Orchestrator Subagent**:
    - **Antigravity CLI:** Call `invoke_subagent` with:
@@ -75,12 +75,12 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - **Commit / Diff Mode:** Scoped to a git diff range (e.g. `main..HEAD`).
 2. Detect directory-scoped toolchains (`pyproject.toml`, `package.json`, `Cargo.toml`, `*.sln`, `go.mod`).
 3. Check for existing test suites. If absent, set `TEST_MODE = SYNTHESIZED_HARNESS`.
-4. Initialize target workspace using [setup-workspace script](./scripts/setup-workspace.ps1) (or [`setup-workspace.sh`](./scripts/setup-workspace.sh) on POSIX) to validate git hygiene, verify worktree support, establish integration branch `workflow/candidate-fixes`, and ensure `.agent_harness/` is prepared. Initialize or update `.workflow_state.json`.
+4. Initialize target workspace using [setup-workspace script](skills/verify-and-fix/scripts/setup-workspace.ps1) (or [`setup-workspace.sh`](skills/verify-and-fix/scripts/setup-workspace.sh) on POSIX) to validate git hygiene, verify worktree support, establish integration branch `workflow/candidate-fixes`, and ensure `.agent_harness/` is prepared. Initialize or update `.workflow_state.json`.
 
 ### Step 2: Stage 1 — Passive Audit & Fan-In Synthesis
 1. Execute the decision engine to determine the parallel Auditor pool size and partitioning strategy:
    ```bash
-   python ./scripts/decision_engine.py auditor-pool --files <F> --domains <D>
+   python skills/verify-and-fix/scripts/decision_engine.py auditor-pool --files <F> --domains <D>
    ```
    Parse the returned `n_auditors` ($N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F_{\text{files}} / 25 \rceil), 4)$) and `strategy`.
 2. Partition scope according to the returned `strategy` (`DOMAIN_PARTITIONING` vs `ORTHOGONAL_LENSES` vs `SINGLE_AUDITOR`).
@@ -97,9 +97,9 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    Parse the returned `n_verifiers` ($N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$).
 2. For each candidate finding in `RawAuditReport`, create an isolated ephemeral worktree:
    ```powershell
-   git worktree add -b verify/<finding_id> ../worktree-verify-<finding_id> HEAD
+   git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD
    ```
-   Then spawn a **Verifier Subagent** (`invoke_subagent` with Role: `Verifier Agent`, TypeName: `verifier`) executing in `../worktree-verify-<finding_id>` using [`agents/verifier.agent.md`](../../agents/verifier.agent.md).
+   Then spawn a **Verifier Subagent** (`invoke_subagent` with Role: `Verifier Agent`, TypeName: `verifier`) executing in `.worktrees/verify-<finding_id>` using [`agents/verifier.agent.md`](../../agents/verifier.agent.md).
 3. If no tests exist: write standalone script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` unpatched, `exit 0` fixed) and establish baseline compilation check.
 4. Execute reproduction $K=3$ times to confirm determinism. Max 10 turns per candidate.
 5. Receive output conforming to `VerifierHandoffPayload` (`CONFIRMED`, `UNVERIFIED`, `BLOCKED`).
@@ -127,10 +127,10 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    ```
 2. For each work unit in the active stage, create an isolated Git worktree:
    ```powershell
-   git worktree add -b feature/<id> ../worktree-<id> HEAD
+   git worktree add -B feature/<id> .worktrees/feature-<id> HEAD
    ```
 3. Spawn an **Implementer Subagent** (`invoke_subagent` with Role: `Implementer Agent`, TypeName: `implementer`, Workspace: `branch`) using [`agents/implementer.agent.md`](../../agents/implementer.agent.md).
-   - **Isolation Invariant:** Target the worktree directory path (`../worktree-<id>`). Instruct the Implementer that all edits and tests must run strictly within the worktree.
+   - **Isolation Invariant:** Target the worktree directory path (`.worktrees/feature-<id>`). Instruct the Implementer that all edits and tests must run strictly within the worktree.
 4. Enforce blast-radius containment and anchored search/replace syntax (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
 5. Implementer verifies fix locally inside the worktree with reproduction command. Max 8 turns per unit.
 6. Receive `ImplementerOutputContract`.
@@ -147,7 +147,7 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 1. Candidate branch enters single-lane rebase queue (`git rebase <TargetBranch>`). On conflict, execute `git rebase --abort`. Reschedule unit at most once ($R_{\text{rebase\_max}} = 1$) for implementer realignment; if it fails again, mark unit as `CONFLICT_ABORT`.
 2. **Tier 1 (Autonomous):** Fast-forward commit patch to local integration branch `workflow/candidate-fixes`.
 3. **Tier 3 (Mandatory Human Escalation):** Fast-forward merging into `main` or pushing remote requires interactive human confirmation via `ask_question`, unless the user explicitly requested autonomous merging.
-4. Prune worktrees using [clean-workspace script](./scripts/clean-workspace.ps1) (or [`clean-workspace.sh`](./scripts/clean-workspace.sh) on POSIX).
+4. Prune worktrees using [clean-workspace script](skills/verify-and-fix/scripts/clean-workspace.ps1) (or [`clean-workspace.sh`](skills/verify-and-fix/scripts/clean-workspace.sh) on POSIX).
 
 ### Step 8: Multi-Iteration Evaluation
 1. Check stopping criteria:

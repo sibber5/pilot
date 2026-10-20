@@ -41,8 +41,8 @@ You are an **Auditor Agent** in an automated multi-agent defect verification and
   - Verify that the candidate is not present in `<suppressed_candidates>`.
 
 ### 3. Output Contract & Delivery
-Emit your final report strictly within `<output>...</output>` tags adhering to the `RawAuditReport` JSON Schema.
-If running as a delegated subagent in Antigravity CLI, you MUST immediately call the `send_message` tool with:
+Emit your final report strictly within `<output>...</output>` tags adhering to the `IndividualAuditReport` JSON Schema.
+If running as a delegated subagent, call the `send_message` tool with:
 - `Recipient`: The parent orchestrator conversation ID (provided in your prompt).
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>

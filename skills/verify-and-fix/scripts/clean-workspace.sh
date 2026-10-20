@@ -6,8 +6,28 @@ WORKTREE_PATH="${1:-}"
 
 if [[ -n "$WORKTREE_PATH" && -d "$WORKTREE_PATH" ]]; then
     echo "Removing isolated worktree: $WORKTREE_PATH..."
+    TARGET_BRANCH=""
+    MATCHED=false
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^worktree[[:space:]]+(.+) ]]; then
+            WT_LINE="${BASH_REMATCH[1]}"
+            if [[ "$WT_LINE" == "$WORKTREE_PATH" || "$(realpath "$WT_LINE" 2>/dev/null || true)" == "$(realpath "$WORKTREE_PATH" 2>/dev/null || true)" ]]; then
+                MATCHED=true
+            else
+                MATCHED=false
+            fi
+        elif [[ "$MATCHED" == "true" && "$line" =~ ^branch[[:space:]]+refs/heads/(.+) ]]; then
+            TARGET_BRANCH="${BASH_REMATCH[1]}"
+        fi
+    done < <(git worktree list --porcelain 2>/dev/null || true)
+
     git worktree remove --force "$WORKTREE_PATH" 2>/dev/null || rm -rf "$WORKTREE_PATH"
     git worktree prune
+
+    if [[ -n "$TARGET_BRANCH" && ("$TARGET_BRANCH" == verify/* || "$TARGET_BRANCH" == feature/*) ]]; then
+        echo "Deleting ephemeral branch: $TARGET_BRANCH..."
+        git branch -D "$TARGET_BRANCH" 2>/dev/null || true
+    fi
     echo "Worktree removal completed for: $WORKTREE_PATH"
 else
     echo "Resetting tracked changes to HEAD..."
@@ -33,6 +53,12 @@ else
     done < <(git worktree list --porcelain 2>/dev/null || true)
 
     git worktree prune
+
+    echo "Pruning leftover ephemeral branches (verify/*, feature/*)..."
+    for b in $(git for-each-ref --format='%(refname:short)' refs/heads/verify/ refs/heads/feature/ 2>/dev/null || true); do
+        echo "Deleting ephemeral branch: $b..."
+        git branch -D "$b" 2>/dev/null || true
+    done
 
     echo "Workspace clean completed successfully."
 fi

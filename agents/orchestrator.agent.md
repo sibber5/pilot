@@ -63,10 +63,10 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    Parse the returned `n_verifiers` ($N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$).
 2. For each candidate finding to verify, create an isolated ephemeral worktree:
    ```powershell
-   git worktree add -b verify/<finding_id> ../worktree-verify-<finding_id> HEAD
+   git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD
    ```
 3. Spawn parallel **Verifier Subagents** (`invoke_subagent` with `TypeName: "verifier"`, `Role: "Verifier Agent"`, `Workspace: "branch"`):
-   - Instruct the Verifier: "Parent Orchestrator Conversation ID: <active_conversation_id>. Workspace: ../worktree-verify-<finding_id>. Return your VerifierHandoffPayload via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
+   - Instruct the Verifier: "Parent Orchestrator Conversation ID: <active_conversation_id>. Workspace: .worktrees/verify-<finding_id>. Return your VerifierHandoffPayload via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
 4. In Zero-Test mode, each Verifier authors a standalone test in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` unpatched $\to$ `exit 0` resolved).
 5. Aggregate results:
    - `verified_findings` $\rightarrow$ proceed to Stage 3.
@@ -83,7 +83,51 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    ```
    Parse the returned `tc` ($T_C = 0.35 F + 0.25 S + 0.25 D + 0.15 A$) and `route`.
 3. Follow the returned `route`:
-   - If `DIRECT_IMPLEMENTATION` ($T_C < 1.5$): Bypass planning. Emit `DirectImplementationManifest` directly to Stage 4.
+   - If `DIRECT_IMPLEMENTATION` ($T_C < 1.5$): Bypass planning. Emit `DirectImplementationManifest` directly to Stage 4 adhering to the `DirectImplementationManifest` JSON Schema:
+     ```json
+     {
+       "$schema": "http://json-schema.org/draft-07/schema#",
+       "title": "DirectImplementationManifest",
+       "type": "object",
+       "properties": {
+         "manifest_id": { "type": "string" },
+         "finding_id": { "type": "string" },
+         "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2 },
+         "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
+         "symbol_reservation_locks": {
+           "type": "object",
+           "properties": {
+             "exclusive_write": { "type": "array", "items": { "type": "string" } },
+             "shared_read": { "type": "array", "items": { "type": "string" } }
+           },
+           "required": ["exclusive_write", "shared_read"],
+           "additionalProperties": false
+         },
+         "reproduction": {
+           "type": "object",
+           "properties": {
+             "command": { "type": "string" },
+             "cwd": { "type": "string" },
+             "expected_exit_code": { "type": "integer" },
+             "expected_output_substring": { "type": "string" }
+           },
+           "required": ["command", "cwd", "expected_exit_code", "expected_output_substring"],
+           "additionalProperties": false
+         },
+         "blast_radius_bounds": {
+           "type": "object",
+           "properties": {
+             "max_files": { "type": "integer", "default": 2 },
+             "max_line_delta": { "type": "integer", "default": 50 }
+           },
+           "required": ["max_files", "max_line_delta"],
+           "additionalProperties": false
+         }
+       },
+       "required": ["manifest_id", "finding_id", "target_files", "target_symbols", "symbol_reservation_locks", "reproduction", "blast_radius_bounds"],
+       "additionalProperties": false
+     }
+     ```
    - If `PLANNER_DAG` ($T_C \ge 1.5$): Spawn a **Planner Subagent** (`invoke_subagent` with `TypeName: "planner"`, `Role: "Planner Agent"`):
      - Pass: "Parent Orchestrator Conversation ID: <active_conversation_id>. Return ImplementationPlanDAG JSON via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')". Sizing cap: $\le 3$ files and $\le 5$ symbols per work unit.
 
@@ -93,9 +137,9 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    python skills/verify-and-fix/scripts/decision_engine.py partition-units --units-file <path_to_units.json>
    ```
 2. For each work unit in the active stage, create an isolated Git worktree:
-   `git worktree add -b feature/<id> ../worktree-<id> HEAD`
+   `git worktree add -B feature/<id> .worktrees/feature-<id> HEAD`
 3. Spawn an **Implementer Subagent** (`invoke_subagent` with `TypeName: "implementer"`, `Role: "Implementer Agent"`, `Workspace: "branch"`).
-   - **Isolation Invariant:** Pass the isolated worktree directory path (`../worktree-<id>`) as the Implementer's working target. Instruct the Implementer: "Parent Orchestrator Conversation ID: <active_conversation_id>. All file operations, edits, and verification commands must be executed strictly within the isolated worktree directory `../worktree-<id>`. Return ImplementerOutputContract via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
+   - **Isolation Invariant:** Pass the isolated worktree directory path (`.worktrees/feature-<id>`) as the Implementer's working target. Instruct the Implementer: "Parent Orchestrator Conversation ID: <active_conversation_id>. All file operations, edits, and verification commands must be executed strictly within the isolated worktree directory `.worktrees/feature-<id>`. Return ImplementerOutputContract via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
 4. Implementer applies anchored search/replace edit blocks and runs local reproduction tests inside the worktree. Max 8 turns.
 
 ### Step 6: Stage 5 — Adversarial Review & Resolution

@@ -44,7 +44,7 @@ For reasoning models: Do not emit conversational commentary, preamble, or interm
 
 ### 3. Output Contract & Delivery
 Emit the generated DAG strictly within `<output>...</output>` tags conforming to the `ImplementationPlanDAG` JSON Schema.
-If running as a delegated subagent in Antigravity CLI, you MUST immediately call the `send_message` tool with:
+If running as a delegated subagent, call the `send_message` tool with:
 - `Recipient`: The parent orchestrator conversation ID (provided in your prompt).
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>

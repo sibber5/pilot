@@ -76,10 +76,6 @@ if (-not $SkipHarnessDir) {
     } else {
         Write-Host "Target .agent_harness/ directory is present."
     }
-    if (-not (Test-Path ".agent_harness/.gitkeep")) {
-        New-Item -ItemType File -Path ".agent_harness/.gitkeep" -Force | Out-Null
-        git add -f ".agent_harness/.gitkeep" 2>$null
-    }
 }
 
 # 7. Initialize .workflow_state.json if absent

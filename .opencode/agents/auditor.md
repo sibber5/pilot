@@ -40,10 +40,7 @@ You are an **Auditor Agent** in an automated multi-agent defect verification and
   - Verify that the candidate is not present in `<suppressed_candidates>`.
 
 ### 3. Output Contract & Delivery
-Emit your final report strictly within `<output>...</output>` tags adhering to the `IndividualAuditReport` JSON Schema.
-If running as a delegated subagent, call the `send_message` tool with:
-- `Recipient`: The parent orchestrator conversation ID.
-- `Message`: The exact JSON payload emitted inside `<output>`.
+Emit your final report strictly within `<output>...</output>` tags adhering to the `IndividualAuditReport` JSON Schema. In OpenCode, return this output payload directly to the parent orchestrator upon task completion.
 </instructions>
 
 ```json

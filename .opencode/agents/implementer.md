@@ -55,10 +55,7 @@ Every SEARCH block must match existing file content byte-for-byte including whit
 - If reproduction passes: Verify that no lint or syntax errors were introduced.
 
 ### 4. Output Contract & Delivery
-Emit your final result strictly within `<output>...</output>` tags conforming to the `ImplementerOutputContract` JSON Schema.
-If running as a delegated subagent, call the `send_message` tool with:
-- `Recipient`: The parent orchestrator conversation ID.
-- `Message`: The exact JSON payload emitted inside `<output>`.
+Emit your final result strictly within `<output>...</output>` tags conforming to the `ImplementerOutputContract` JSON Schema. In OpenCode, return this output payload directly to the parent orchestrator upon task completion.
 </instructions>
 
 ```json

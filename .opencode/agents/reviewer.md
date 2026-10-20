@@ -42,10 +42,7 @@ Deliberate inside `<scratchpad>...</scratchpad>` tags across all 4 defense gates
 - Gate 4: Adversarially inspect logic for test cheating, hardcoding, or subtle runtime regressions.
 
 ### 3. Output Contract & Delivery
-Emit your review report strictly within `<output>...</output>` tags conforming to the `ReviewerReport` JSON Schema.
-If running as a delegated subagent, call the `send_message` tool with:
-- `Recipient`: The parent orchestrator conversation ID.
-- `Message`: The exact JSON payload emitted inside `<output>`.
+Emit your review report strictly within `<output>...</output>` tags conforming to the `ReviewerReport` JSON Schema. In OpenCode, return this output payload directly to the parent orchestrator upon task completion.
 </instructions>
 
 ```json

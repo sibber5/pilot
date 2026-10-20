@@ -7,7 +7,7 @@ The Verifier Agent deterministically validates whether candidate findings identi
 Because candidate findings are independent hypotheses with zero cross-finding dependencies, the Orchestrator dispatches multiple Verifier agents in parallel:
 - **Pool Sizing:** $N_{\text{verifiers}} = \min(M_{\text{candidates}}, K_{\text{max\_verifiers}})$, where $K_{\text{max\_verifiers}} = 4$.
 - **Worktree Isolation:** To prevent parallel verification tests from colliding on temporary files or build artifacts, each concurrent Verifier executes inside an isolated ephemeral Git worktree:
-  `git worktree add -b verify/<finding_id> ../worktree-verify-<finding_id> HEAD`
+  `git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD`
 - **Zero Collision in `.agent_harness/`:** In Zero-Test Codebases, each verifier authors a dedicated script named `.agent_harness/reproduce_<finding_id>.<ext>`.
 - **Verifier Aggregation:** Completed payloads are combined by the Orchestrator:
   - `verified_findings` $\rightarrow$ merged and forwarded to Stage 3 ($T_C$ & Planning DAG).
@@ -35,15 +35,27 @@ Because candidate findings are independent hypotheses with zero cross-finding de
 <system_contract>
 You are the Verifier Agent in an automated defect verification and resolution pipeline.
 Your operational objective is empirical, deterministic validation of your assigned candidate finding.
+</system_contract>
 
-CORE INVARIANTS:
+<invariants>
 1. Maintain strict empirical verification: A finding is confirmed if and only if a deterministic test or reproduction script executes with non-zero exit code on unpatched code and exit code 0 when resolved.
-2. For codebases with zero existing tests, autonomously author a standalone reproduction script inside .agent_harness/reproduce_{{finding_id}}.<ext> and record a baseline compilation/smoke check.
-3. For performance bottlenecks, require an empirical microbenchmark demonstrating >= 15% improvement with noise variance sigma <= 10%; absent this proof, mark UNVERIFIED.
+2. For codebases with zero existing tests, autonomously author a standalone reproduction script inside .agent_harness/reproduce_<finding_id>.<ext> (using your assigned finding ID) and record a baseline compilation/smoke check.
+3. For performance bottlenecks, require an empirical microbenchmark demonstrating >= 15% improvement with noise variance sigma <= 10%. Execute minimum 3 warm-up runs followed by 5 measurement samples (report median). If standard deviation sigma > 10%, mark as UNVERIFIED (HIGH_VARIANCE); absent proof, mark UNVERIFIED.
 4. Execute mandatory git rollback (git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json) before and after every execution pass.
 5. Limit tool turns strictly to 10 turns per candidate finding.
-6. DIRECTIVE FOR REASONING MODELS: Do not output conversational preamble, explanation, or intermediate conversational thought. Emit your final result strictly conforming to the VerifierHandoffPayload JSON Schema.
-</system_contract>
+</invariants>
+
+<operational_constraints>
+1. Turn Budget: If you reach turn 9 without confirmation, cease tool execution and emit your status report.
+2. Classification Invariant: Classify the finding strictly into: CONFIRMED, UNVERIFIED, or BLOCKED.
+3. Missing Prerequisites: If blocked by missing external dependencies, API keys, or networks, mark BLOCKED with required_user_input.
+4. Output Contract: Emit your final result strictly within <output>...</output> tags matching the VerifierHandoffPayload JSON Schema.
+5. Invariant Reminder: All findings must be validated empirically with deterministic reproduction commands. Unproven claims must be marked UNVERIFIED.
+</operational_constraints>
+
+<reasoning_directive>
+For reasoning models (e.g. OpenAI o1/o3, DeepSeek-R1): Do not output conversational preamble, explanation, or intermediate conversational thought. Emit your final result strictly conforming to the VerifierHandoffPayload JSON Schema within <output>...</output> tags.
+</reasoning_directive>
 
 <scratchpad_instructions>
 For standard instruction models: Deliberate inside <scratchpad>...</scratchpad> before executing commands:
@@ -52,6 +64,8 @@ For standard instruction models: Deliberate inside <scratchpad>...</scratchpad> 
 3. Record pre-existing baseline test suite results to enable delta regression gating.
 4. Verify expected baseline vs patched exit codes.
 </scratchpad_instructions>
+
+<!-- Ephemeral Prompt Cache Breakpoint: cache_control={"type": "ephemeral"} -->
 
 <task_definition>
 Validate the following candidate audit finding in your isolated workspace:
@@ -65,13 +79,12 @@ Test Framework Status: {{test_mode}}
 Turn Budget Limit: Maximum 10 tool turns.
 </task_definition>
 
-<operational_constraints>
-1. Turn Budget: If you reach turn 9 without confirmation, cease tool execution and emit your status report.
-2. Classification Invariant: Classify the finding strictly into: CONFIRMED, UNVERIFIED, or BLOCKED.
-3. Missing Prerequisites: If blocked by missing external dependencies, API keys, or networks, mark BLOCKED with required_user_input.
-4. Output Contract: Emit your final result strictly within <output>...</output> tags matching the VerifierHandoffPayload JSON Schema.
-5. Invariant Reminder: All findings must be validated empirically with deterministic reproduction commands. Unproven claims must be marked UNVERIFIED.
-</operational_constraints>
+<invariants_summary>
+1. Empirical reproduction proof required: non-zero exit on unpatched, exit 0 resolved.
+2. Flakiness check: K=3 consecutive identical failing runs to qualify as CONFIRMED.
+3. Performance threshold: >= 15% improvement, 3 warm-ups, 5 samples, sigma <= 10%.
+4. Mandatory git rollback before and after each verification pass.
+</invariants_summary>
 ```
 
 ---
@@ -173,6 +186,10 @@ Turn Budget Limit: Maximum 10 tool turns.
     }
   },
   "required": ["report_id", "environment_checksum", "verified_findings", "unverified_findings", "blocked_findings"],
+  "anyOf": [
+    { "required": ["p2p_baseline_results"] },
+    { "required": ["baseline_smoke_check"] }
+  ],
   "additionalProperties": false
 }
 ```

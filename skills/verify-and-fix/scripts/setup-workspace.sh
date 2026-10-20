@@ -56,10 +56,6 @@ if [[ "$SKIP_HARNESS" != "true" ]]; then
     else
         echo "Target .agent_harness/ directory is present."
     fi
-    if [[ ! -f ".agent_harness/.gitkeep" ]]; then
-        touch ".agent_harness/.gitkeep"
-        git add -f ".agent_harness/.gitkeep" 2>/dev/null || true
-    fi
 fi
 
 # 7. Initialize .workflow_state.json if absent

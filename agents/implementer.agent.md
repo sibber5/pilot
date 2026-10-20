@@ -48,7 +48,7 @@ Every SEARCH block must match existing file content byte-for-byte including whit
   - Verify that no other files or symbols will be modified.
 
 ### 2. Surgical Patch Application
-- Apply edits strictly conforming to `<anchored_editblock_rules>`.
+- Apply edits strictly conforming to `<anchored_editblock_rules>`. When applying edits via host tools (such as `edit_file`), map the `SEARCH` block content directly to `Target` and the `REPLACE` block content directly to `Replacement`.
 
 ### 3. Empirical Test Execution
 - Run the designated reproduction command within the isolated worktree.
@@ -57,7 +57,7 @@ Every SEARCH block must match existing file content byte-for-byte including whit
 
 ### 4. Output Contract & Delivery
 Emit your final result strictly within `<output>...</output>` tags conforming to the `ImplementerOutputContract` JSON Schema.
-If running as a delegated subagent in Antigravity CLI, you MUST immediately call the `send_message` tool with:
+If running as a delegated subagent, call the `send_message` tool with:
 - `Recipient`: The parent orchestrator conversation ID (provided in your prompt).
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>

@@ -422,9 +422,14 @@ def detect_agentic_loop(action_hashes: List[str], window: int = 8) -> Dict[str, 
     }
 
 
-def get_test_file_checksums(patterns: Optional[List[str]] = None) -> Dict[str, Any]:
+def get_test_file_checksums(
+    patterns: Optional[List[str]] = None,
+    baseline_data: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     """
     Computes SHA256 hashes of tracked test files for Gate 2 verification.
+    Filters out .agent_harness/** and ephemeral test build artifacts.
+    If baseline_data is provided, checks for test tampering.
     """
     search_patterns = patterns if patterns else ["*test*", "*spec*"]
     cmd = ["git", "ls-files", "--"] + search_patterns
@@ -436,14 +441,37 @@ def get_test_file_checksums(patterns: Optional[List[str]] = None) -> Dict[str, A
 
     checksums = {}
     for fpath in files:
+        norm_path = fpath.replace("\\", "/")
+        # Exclude synthesized reproduction scripts and harness files
+        if norm_path.startswith(".agent_harness/") or norm_path == ".agent_harness":
+            continue
+        # Exclude temporary cache directories
+        if any(skip in norm_path for skip in ["__pycache__", ".pytest_cache", ".coverage", "node_modules", "TestResults", "bin/", "obj/"]):
+            continue
         if os.path.isfile(fpath):
             try:
                 with open(fpath, "rb") as f:
-                    checksums[fpath.replace("\\", "/")] = hashlib.sha256(f.read()).hexdigest()
+                    checksums[norm_path] = hashlib.sha256(f.read()).hexdigest()
             except Exception as e:
-                checksums[fpath.replace("\\", "/")] = f"ERROR: {e}"
+                checksums[norm_path] = f"ERROR: {e}"
 
-    return {"total_files": len(checksums), "checksums": checksums}
+    result: Dict[str, Any] = {"total_files": len(checksums), "checksums": checksums}
+
+    if baseline_data:
+        base_checksums = baseline_data.get("checksums", baseline_data)
+        tampered_files = []
+        for path, expected_hash in base_checksums.items():
+            actual_hash = checksums.get(path)
+            if actual_hash != expected_hash:
+                tampered_files.append({"file": path, "expected": expected_hash, "actual": actual_hash})
+        for path in checksums:
+            if path not in base_checksums:
+                tampered_files.append({"file": path, "expected": None, "actual": checksums[path]})
+        result["tampered"] = len(tampered_files) > 0
+        result["tampered_files"] = tampered_files
+        result["status"] = "REJECTED_TEST_INTEGRITY_TAMPERED" if tampered_files else "PASSED"
+
+    return result
 
 
 def detect_patch_oscillation(
@@ -451,16 +479,23 @@ def detect_patch_oscillation(
     history_hashes: List[str]
 ) -> Dict[str, Any]:
     """
-    Computes canonical SHA256 of current diff and checks for 2-cycle oscillation:
-      SHA256(Canonical(Diff_N)) == SHA256(Canonical(Diff_{N-2}))
-    Also checks general recurring oscillation across all history.
+    Computes canonical SHA256 of current diff and checks for patch oscillation:
+      - 1-cycle repeat: Diff_N == Diff_{N-1}
+      - 2-cycle oscillation: Diff_N == Diff_{N-2}
+      - Historical recurrence across all rounds.
     """
     canonical = canonicalize_diff(diff_text=current_diff)
     current_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     clean_history = [str(h).strip().lower() for h in history_hashes if str(h).strip()]
+    is_1cycle = False
     is_2cycle_oscillation = False
     oscillating_round = None
+
+    # Check 1-cycle repeat (immediate duplicate N vs N-1)
+    if len(clean_history) >= 1 and current_hash == clean_history[-1]:
+        is_1cycle = True
+        oscillating_round = len(clean_history)
 
     # Check N vs N-2 (2-cycle oscillation rule)
     if len(clean_history) >= 2 and current_hash == clean_history[-2]:
@@ -471,13 +506,171 @@ def detect_patch_oscillation(
     any_recurrence = current_hash in clean_history
     first_seen_round = clean_history.index(current_hash) + 1 if any_recurrence else None
 
+    is_oscillating = bool(is_1cycle or is_2cycle_oscillation or any_recurrence)
+    osc_type = "NONE"
+    if is_1cycle:
+        osc_type = "1_CYCLE_REPEAT"
+    elif is_2cycle_oscillation:
+        osc_type = "2_CYCLE_OSCILLATION"
+    elif any_recurrence:
+        osc_type = "RECURRING_DIFF"
+
     return {
         "current_hash": current_hash,
-        "is_oscillating": is_2cycle_oscillation,
-        "oscillation_type": "2_CYCLE_OSCILLATION" if is_2cycle_oscillation else ("RECURRING_DIFF" if any_recurrence else "NONE"),
+        "is_oscillating": is_oscillating,
+        "oscillation_type": osc_type,
         "oscillating_target_round": oscillating_round,
         "first_seen_round": first_seen_round,
         "history_length": len(clean_history)
+    }
+
+
+def check_diff_boundary(
+    diff_text: str,
+    allowed_files: Optional[List[str]] = None,
+    allow_harness: bool = True
+) -> Dict[str, Any]:
+    """
+    Automated Gate 1: Diff AST & Path Boundary Validation.
+    Rejects patches modifying existing test files or build/config files without explicit task authorization.
+    Whitelists .agent_harness/**.
+    """
+    lines = diff_text.replace("\r\n", "\n").split("\n")
+    modified_files: Set[str] = set()
+    for line in lines:
+        if line.startswith("--- a/") or line.startswith("+++ b/"):
+            path = line[6:].strip()
+            if path and path != "/dev/null":
+                modified_files.add(path.replace("\\", "/"))
+
+    forbidden_test_patterns = [
+        r"(^|/)tests?/",
+        r"(^|/)specs?/",
+        r"_test\.[a-zA-Z0-9]+$",
+        r"\.spec\.[a-zA-Z0-9]+$",
+        r"\.test\.[a-zA-Z0-9]+$"
+    ]
+    forbidden_build_patterns = [
+        r"(^|/)package\.json$",
+        r"(^|/)pyproject\.toml$",
+        r"(^|/)Makefile$",
+        r"(^|/)conftest\.py$",
+        r"(^|/)CMakeLists\.txt$"
+    ]
+
+    violations = []
+    norm_allowed = [f.replace("\\", "/").lstrip("./") for f in (allowed_files or []) if f.strip()]
+
+    for f in sorted(modified_files):
+        norm_f = f.lstrip("./")
+        # Whitelist .agent_harness/
+        if allow_harness and norm_f.startswith(".agent_harness/"):
+            continue
+
+        # Check existing test file tampering
+        for pat in forbidden_test_patterns:
+            if re.search(pat, norm_f, re.IGNORECASE):
+                violations.append(f"Gate 1 Rejection: Modification to test file outside .agent_harness: {f}")
+                break
+
+        # Check forbidden build file tampering
+        for pat in forbidden_build_patterns:
+            if re.search(pat, norm_f, re.IGNORECASE):
+                violations.append(f"Gate 1 Rejection: Modification to protected build/config file: {f}")
+                break
+
+        # Check allowed files if provided
+        if norm_allowed and norm_f not in norm_allowed:
+            violations.append(f"Gate 1 Rejection: Modification outside allowed files ({norm_allowed}): {f}")
+
+    return {
+        "gate": "GATE_1_BOUNDARY",
+        "status": "PASSED" if not violations else "REJECTED",
+        "modified_files": sorted(list(modified_files)),
+        "violations": violations,
+        "violation_count": len(violations)
+    }
+
+
+def check_inline_suppressions(diff_text: str) -> Dict[str, Any]:
+    """
+    Automated Gate 3: Automated Static Analysis & Suppression Detection.
+    Scans added lines (+) for inline linter, typecheck, or test suppressions.
+    Zero-tolerance suppression invariant: fixes must resolve root causes.
+    """
+    lines = diff_text.replace("\r\n", "\n").split("\n")
+    suppression_patterns = [
+        (r"#\s*noqa", "Python flake8/ruff noqa suppression"),
+        (r"#\s*type:\s*ignore", "Python type: ignore suppression"),
+        (r"//\s*@ts-ignore", "TypeScript @ts-ignore suppression"),
+        (r"//\s*@ts-nocheck", "TypeScript @ts-nocheck suppression"),
+        (r"/\*\s*eslint-disable", "ESLint block disable suppression"),
+        (r"//\s*eslint-disable-next-line", "ESLint line disable suppression"),
+        (r"#\s*pylint:\s*disable", "Pylint disable suppression"),
+        (r"pragma:\s*no\s*cover", "Coverage exclusion suppression"),
+        (r"\[SuppressMessage\(", "C# / .NET SuppressMessage attribute")
+    ]
+
+    found_suppressions = []
+    current_file = None
+    line_number = 0
+
+    for line in lines:
+        if line.startswith("+++ b/"):
+            current_file = line[6:].strip().replace("\\", "/")
+            continue
+        if line.startswith("@@"):
+            m = re.match(r"^@@\s+-[0-9,]+\s+\+([0-9]+)", line)
+            if m:
+                line_number = int(m.group(1)) - 1
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            line_number += 1
+            added_content = line[1:]
+            for pat, desc in suppression_patterns:
+                if re.search(pat, added_content, re.IGNORECASE):
+                    found_suppressions.append({
+                        "file": current_file or "unknown",
+                        "line": line_number,
+                        "pattern": pat,
+                        "description": desc,
+                        "line_content": added_content.strip()
+                    })
+        elif not line.startswith("-"):
+            line_number += 1
+
+    return {
+        "gate": "GATE_3_SUPPRESSIONS",
+        "status": "PASSED" if not found_suppressions else "REJECTED",
+        "suppressions_found": found_suppressions,
+        "suppression_count": len(found_suppressions)
+    }
+
+
+def parse_anchored_editblocks(text: str) -> Dict[str, Any]:
+    """
+    Parses <<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE blocks.
+    Can extract target file path if preceded by a file indicator (e.g. `### path/to/file` or `File: path/to/file`).
+    Returns structured block list with Target and Replacement for tool consumption.
+    """
+    pattern = re.compile(
+        r"(?:(?:File|Path|#+)\s*[:`]?\s*([^\r\n`]+?)[`:]?\r?\n)?"
+        r"<<<<<<<\s*SEARCH\r?\n(.*?)\r?\n=======\r?\n(.*?)\r?\n>>>>>>>\s*REPLACE",
+        re.DOTALL
+    )
+    blocks = []
+    for match in pattern.finditer(text):
+        fpath = match.group(1).strip() if match.group(1) else ""
+        target = match.group(2)
+        replacement = match.group(3)
+        blocks.append({
+            "file_path": fpath,
+            "target": target,
+            "replacement": replacement
+        })
+    return {
+        "total_blocks": len(blocks),
+        "blocks": blocks
     }
 
 
@@ -538,6 +731,23 @@ def main():
     # Subcommand: test-integrity
     p_integ = subparsers.add_parser("test-integrity", help="Calculate SHA256 checksums of test files for Gate 2 verification")
     p_integ.add_argument("--patterns", type=str, nargs="*", default=["*test*", "*spec*"], help="Glob patterns for test files")
+    p_integ.add_argument("--baseline", type=str, help="Path to baseline test checksums JSON snapshot to verify test integrity")
+
+    # Subcommand: check-boundary (Gate 1)
+    p_bound = subparsers.add_parser("check-boundary", help="Automated Gate 1: Validate diff file paths against test tampering and bounds")
+    p_bound.add_argument("--diff-file", type=str, help="Path to git diff file")
+    p_bound.add_argument("--diff-text", type=str, help="Raw git diff text")
+    p_bound.add_argument("--allowed-files", type=str, nargs="*", default=[], help="Allowed file paths for active work unit")
+
+    # Subcommand: check-suppressions (Gate 3)
+    p_supp = subparsers.add_parser("check-suppressions", help="Automated Gate 3: Scan diff for inline linter/type suppressions")
+    p_supp.add_argument("--diff-file", type=str, help="Path to git diff file")
+    p_supp.add_argument("--diff-text", type=str, help="Raw git diff text")
+
+    # Subcommand: parse-editblocks
+    p_edit = subparsers.add_parser("parse-editblocks", help="Parse anchored search/replace editblocks into Target and Replacement pairs")
+    p_edit.add_argument("--file", "-f", type=str, help="File containing anchored search/replace blocks")
+    p_edit.add_argument("--text", "-t", type=str, help="Raw text containing anchored blocks")
 
     # Subcommand: eval (unified JSON evaluation)
     p_eval = subparsers.add_parser("eval", help="Evaluate any decision via unified JSON payload from argument or stdin")
@@ -636,7 +846,67 @@ def main():
         result = detect_agentic_loop(action_hashes=args.hashes, window=args.window)
 
     elif args.command == "test-integrity":
-        result = get_test_file_checksums(patterns=args.patterns)
+        baseline = None
+        if args.baseline:
+            if not os.path.exists(args.baseline):
+                sys.stderr.write(f"Error: baseline file not found: {args.baseline}\n")
+                sys.exit(1)
+            with open(args.baseline, "r", encoding="utf-8") as f:
+                baseline = json.load(f)
+        result = get_test_file_checksums(patterns=args.patterns, baseline_data=baseline)
+        if baseline and result.get("tampered"):
+            print(json.dumps(result, indent=2))
+            sys.exit(2)
+
+    elif args.command == "check-boundary":
+        diff_text = ""
+        if args.diff_file:
+            if not os.path.exists(args.diff_file):
+                sys.stderr.write(f"Error: diff file not found: {args.diff_file}\n")
+                sys.exit(1)
+            with open(args.diff_file, "r", encoding="utf-8", errors="replace") as f:
+                diff_text = f.read()
+        elif args.diff_text:
+            diff_text = args.diff_text
+        else:
+            diff_text = sys.stdin.read()
+        result = check_diff_boundary(diff_text=diff_text, allowed_files=args.allowed_files)
+        print(json.dumps(result, indent=2))
+        if result.get("status") != "PASSED":
+            sys.exit(2)
+        sys.exit(0)
+
+    elif args.command == "check-suppressions":
+        diff_text = ""
+        if args.diff_file:
+            if not os.path.exists(args.diff_file):
+                sys.stderr.write(f"Error: diff file not found: {args.diff_file}\n")
+                sys.exit(1)
+            with open(args.diff_file, "r", encoding="utf-8", errors="replace") as f:
+                diff_text = f.read()
+        elif args.diff_text:
+            diff_text = args.diff_text
+        else:
+            diff_text = sys.stdin.read()
+        result = check_inline_suppressions(diff_text=diff_text)
+        print(json.dumps(result, indent=2))
+        if result.get("status") != "PASSED":
+            sys.exit(2)
+        sys.exit(0)
+
+    elif args.command == "parse-editblocks":
+        text = ""
+        if args.file:
+            if not os.path.exists(args.file):
+                sys.stderr.write(f"Error: file not found: {args.file}\n")
+                sys.exit(1)
+            with open(args.file, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        elif args.text:
+            text = args.text
+        else:
+            text = sys.stdin.read()
+        result = parse_anchored_editblocks(text=text)
 
     elif args.command == "eval":
         payload_raw = args.payload
@@ -694,7 +964,23 @@ def main():
                 window=payload.get("window", 8)
             )
         elif action in ("test-integrity", "integrity"):
-            result = get_test_file_checksums(patterns=payload.get("patterns"))
+            result = get_test_file_checksums(
+                patterns=payload.get("patterns"),
+                baseline_data=payload.get("baseline")
+            )
+        elif action in ("check-boundary", "boundary"):
+            result = check_diff_boundary(
+                diff_text=payload.get("diff", ""),
+                allowed_files=payload.get("allowed_files")
+            )
+        elif action in ("check-suppressions", "suppressions"):
+            result = check_inline_suppressions(
+                diff_text=payload.get("diff", "")
+            )
+        elif action in ("parse-editblocks", "editblocks"):
+            result = parse_anchored_editblocks(
+                text=payload.get("text", "")
+            )
         else:
             sys.stderr.write(f"Error: Unknown eval action '{action}'\n")
             sys.exit(1)

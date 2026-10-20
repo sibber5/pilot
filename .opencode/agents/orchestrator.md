@@ -45,11 +45,8 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    ```
    Parse the returned `n_auditors` ($N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F_{\text{files}} / 25 \rceil), 4)$) and `strategy` (`DOMAIN_PARTITIONING` vs `ORTHOGONAL_LENSES` vs `SINGLE_AUDITOR`).
 2. If $N_{\text{auditors}} > 1$, partition scope according to the strategy returned by the engine.
-3. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel using `invoke_subagent` (`TypeName: "auditor"`, `Role: "Auditor Agent"`, `Workspace: "inherit"`).
-   - Pass your active conversation ID in the prompt: "Parent Orchestrator Conversation ID: <active_conversation_id>. Return your IndividualAuditReport JSON via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
-   - Pass the unverified tombstone list to `<suppressed_candidates>`.
-4. When all auditors complete, if $N_{\text{auditors}} > 1$, spawn an **Auditor Synthesizer Subagent** (`invoke_subagent` with `TypeName: "auditor-synthesizer"`, `Role: "Auditor Synthesizer Agent"`):
-   - Pass your conversation ID: "Parent Orchestrator Conversation ID: <active_conversation_id>. Return the synthesized RawAuditReport via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
+3. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel using the `subagent` tool (`agent: "auditor"`, passing partition scope, analysis lens, and suppressed candidates list in `prompt`).
+4. When all auditors complete, if $N_{\text{auditors}} > 1$, spawn an **Auditor Synthesizer Subagent** (`subagent(agent: "auditor-synthesizer", prompt: "...")`):
    - Correlate AST intersections, boost corroboration scores, and emit a canonical `RawAuditReport`.
 5. If zero findings are discovered: terminate with `STATUS_NO_FINDINGS_DISCOVERED` (Iteration 1) or `STATUS_CONVERGED` (Iteration > 1).
 
@@ -61,10 +58,10 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    Parse the returned `n_verifiers` ($N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$).
 2. For each candidate finding to verify, create an isolated ephemeral worktree:
    ```powershell
-   git worktree add -b verify/<finding_id> ../worktree-verify-<finding_id> HEAD
+   git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD
    ```
-3. Spawn parallel **Verifier Subagents** (`invoke_subagent` with `TypeName: "verifier"`, `Role: "Verifier Agent"`, `Workspace: "branch"`):
-   - Instruct the Verifier: "Parent Orchestrator Conversation ID: <active_conversation_id>. Workspace: ../worktree-verify-<finding_id>. Return your VerifierHandoffPayload via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
+3. Spawn parallel **Verifier Subagents** using the `subagent` tool (`agent: "verifier"`):
+   - Instruct the Verifier with the isolated directory: `.worktrees/verify-<finding_id>`.
 4. In Zero-Test mode, each Verifier authors a standalone test in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` unpatched $\to$ `exit 0` resolved).
 5. Aggregate results:
    - `verified_findings` $\rightarrow$ proceed to Stage 3.
@@ -73,7 +70,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    - If all candidates are `UNVERIFIED`: Terminate with `STATUS_ALL_CANDIDATES_UNVERIFIED`.
 
 ### Step 4: Stage 3 — Dynamic Planning ($T_C$ Routing) & Sub-Orchestration
-1. **Sub-Orchestrator Trigger:** If verified findings span $\ge 2$ decoupled architectural domains OR total verified findings $M \ge 6$, dynamically spawn **Sub-Orchestrator Subagents** (`invoke_subagent` with `TypeName: "sub-orchestrator"`, `Role: "Sub-Orchestrator Agent"`):
+1. **Sub-Orchestrator Trigger:** If verified findings span $\ge 2$ decoupled architectural domains OR total verified findings $M \ge 6$, dynamically spawn **Sub-Orchestrator Subagents** (`subagent(agent: "sub-orchestrator", prompt: "...")`):
    - Delegate domain partitions to separate Sub-Orchestrators to coordinate Stages 3–5 autonomously.
 2. Run the decision engine to calculate Task Complexity ($T_C$) and determine planning routing:
    ```bash
@@ -82,8 +79,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    Parse the returned `tc` ($T_C = 0.35 F + 0.25 S + 0.25 D + 0.15 A$) and `route`.
 3. Follow the returned `route`:
    - If `DIRECT_IMPLEMENTATION` ($T_C < 1.5$): Bypass planning. Emit `DirectImplementationManifest` directly to Stage 4.
-   - If `PLANNER_DAG` ($T_C \ge 1.5$): Spawn a **Planner Subagent** (`invoke_subagent` with `TypeName: "planner"`, `Role: "Planner Agent"`):
-     - Pass: "Parent Orchestrator Conversation ID: <active_conversation_id>. Return ImplementationPlanDAG JSON via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')". Sizing cap: $\le 3$ files and $\le 5$ symbols per work unit.
+   - If `PLANNER_DAG` ($T_C \ge 1.5$): Spawn a **Planner Subagent** (`subagent(agent: "planner", prompt: "...")`). Sizing cap: $\le 3$ files and $\le 5$ symbols per work unit.
 
 ### Step 5: Stage 4 — Scoped Implementation
 1. If multiple work units exist, run the decision engine to partition units into conflict-free concurrent stages:
@@ -91,9 +87,9 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    python skills/verify-and-fix/scripts/decision_engine.py partition-units --units-file <path_to_units.json>
    ```
 2. For each work unit in the active stage, create an isolated Git worktree:
-   `git worktree add -b feature/<id> ../worktree-<id> HEAD`
-3. Spawn an **Implementer Subagent** (`invoke_subagent` with `TypeName: "implementer"`, `Role: "Implementer Agent"`, `Workspace: "branch"`).
-   - **Isolation Invariant:** Pass the isolated worktree directory path (`../worktree-<id>`) as the Implementer's working target. Instruct the Implementer: "Parent Orchestrator Conversation ID: <active_conversation_id>. All file operations, edits, and verification commands must be executed strictly within the isolated worktree directory `../worktree-<id>`. Return ImplementerOutputContract via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
+   `git worktree add -B feature/<id> .worktrees/feature-<id> HEAD`
+3. Spawn an **Implementer Subagent** (`subagent(agent: "implementer", prompt: "...")`).
+   - **Isolation Invariant:** Pass the isolated worktree directory path (`.worktrees/feature-<id>`) as the Implementer's working target. Instruct the Implementer: All file operations, edits, and verification commands must be executed strictly within the isolated worktree directory `.worktrees/feature-<id>`.
 4. Implementer applies anchored search/replace edit blocks and runs local reproduction tests inside the worktree. Max 8 turns.
 
 ### Step 6: Stage 5 — Adversarial Review & Resolution
@@ -101,8 +97,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    - Gate 1: Reject test file edits (allow `.agent_harness/`).
    - Gate 2: Isolated test runner execution (100% F2P pass, zero P2P regressions).
    - Gate 3: Automated static analysis; zero inline suppressions (`# noqa`, `@ts-ignore`).
-2. Gate 4: Spawn an independent **Reviewer Subagent** (`invoke_subagent` with `TypeName: "reviewer"`, `Role: "Reviewer Agent"`, `Workspace: "branch"`) in a clean context window:
-   - Pass: "Parent Orchestrator Conversation ID: <active_conversation_id>. Return ReviewerReport JSON via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')".
+2. Gate 4: Spawn an independent **Reviewer Subagent** (`subagent(agent: "reviewer", prompt: "...")`) in a clean context window.
 3. If `CHANGES_REQUESTED`: Implementer resolves findings within a 2-round ceiling. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Rebase Queue
@@ -127,7 +122,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
 ---
 
 ## Subagent Invocation Invariant
-When delegating to subagents, you MUST use the `invoke_subagent` tool with the appropriate `TypeName` (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`). In harnesses where custom agent types are not pre-registered (such as standalone Antigravity CLI), declare them first via `define_subagent` or invoke with `TypeName: "self"` passing the specialized agent's role and system instructions. Always instruct subagents to communicate results back using `send_message(Recipient: <orchestrator_conversation_id>)`. Do NOT use `send_message` with a string name as recipient without first invoking the subagent to obtain its conversation ID.
+When delegating to subagents in OpenCode, use the native `subagent` tool with the designated agent name (`agent: "auditor"`, `agent: "auditor-synthesizer"`, `agent: "verifier"`, `agent: "planner"`, `agent: "implementer"`, `agent: "reviewer"`, `agent: "sub-orchestrator"`) and pass the structured task instructions in `prompt`. The subagent returns its output contract directly upon completion.
 
 <invariants_summary>
 1. Never edit source code or author patches directly; delegate exclusively to Implementers in isolated worktrees.

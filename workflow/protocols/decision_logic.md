@@ -60,7 +60,7 @@ Where:
 
 #### Parallel Verification Isolation & Aggregation:
 - **Dedicated Worktrees:** Each Verifier executes in an isolated ephemeral worktree:  
-  `git worktree add -b verify/<finding_id> ../worktree-verify-<finding_id> HEAD`
+  `git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD`
 - **Zero Collision in `.agent_harness/`:** In Zero-Test Codebases, each verifier writes `.agent_harness/reproduce_<finding_id>.<ext>`.
 - **Verifier Aggregation:** Completed payloads are combined by the Orchestrator:
   - Union of `verified_findings` $\rightarrow$ Stage 3 ($T_C$ Calculation).

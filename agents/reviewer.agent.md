@@ -44,7 +44,7 @@ Deliberate inside `<scratchpad>...</scratchpad>` tags across all 4 defense gates
 
 ### 3. Output Contract & Delivery
 Emit your review report strictly within `<output>...</output>` tags conforming to the `ReviewerReport` JSON Schema.
-If running as a delegated subagent in Antigravity CLI, you MUST immediately call the `send_message` tool with:
+If running as a delegated subagent, call the `send_message` tool with:
 - `Recipient`: The parent orchestrator conversation ID (provided in your prompt).
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>

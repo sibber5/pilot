@@ -9,6 +9,27 @@ $ErrorActionPreference = "Stop"
 
 if ($WorktreePath -and (Test-Path $WorktreePath)) {
     Write-Host "Removing isolated worktree: $WorktreePath..."
+    # Identify associated branch before removal
+    $wtList = git worktree list --porcelain 2>$null
+    $targetBranch = $null
+    $matchedPath = $false
+    foreach ($line in ($wtList -split "`r?`n")) {
+        if ($line -match "^worktree\s+(.+)$") {
+            $currPath = $Matches[1].Trim()
+            try {
+                if ((Resolve-Path $currPath -ErrorAction SilentlyContinue).Path -eq (Resolve-Path $WorktreePath -ErrorAction SilentlyContinue).Path) {
+                    $matchedPath = $true
+                } else {
+                    $matchedPath = $false
+                }
+            } catch {
+                $matchedPath = ($currPath -eq $WorktreePath)
+            }
+        } elseif ($matchedPath -and $line -match "^branch\s+refs/heads/(.+)$") {
+            $targetBranch = $Matches[1].Trim()
+        }
+    }
+
     git worktree remove --force $WorktreePath 2>$null
     if (Test-Path $WorktreePath) {
         $removed = $false
@@ -24,6 +45,11 @@ if ($WorktreePath -and (Test-Path $WorktreePath)) {
         }
     }
     git worktree prune
+
+    if ($targetBranch -and ($targetBranch -like "verify/*" -or $targetBranch -like "feature/*")) {
+        Write-Host "Deleting ephemeral branch: $targetBranch..."
+        git branch -D $targetBranch 2>$null
+    }
     Write-Host "Worktree removal completed for: $WorktreePath"
 } else {
     Write-Host "Resetting tracked changes to HEAD..."
@@ -65,6 +91,16 @@ if ($WorktreePath -and (Test-Path $WorktreePath)) {
     }
 
     git worktree prune
+
+    Write-Host "Pruning leftover ephemeral branches (verify/*, feature/*)..."
+    $ephemeralBranches = git branch --list "verify/*" "feature/*" 2>$null
+    foreach ($b in ($ephemeralBranches -split "`r?`n")) {
+        $bName = $b.Trim().TrimStart("*").Trim()
+        if ($bName) {
+            Write-Host "Deleting ephemeral branch: $bName..."
+            git branch -D $bName 2>$null
+        }
+    }
 
     Write-Host "Workspace clean completed successfully."
 }
