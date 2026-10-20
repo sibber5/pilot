@@ -1,7 +1,7 @@
 # Planner Agent Role Specification & System Prompt Template
 
 ## 1. Architectural Role Overview
-The Planner Agent is activated conditionally when Task Complexity $T_C \ge 1.5$. Grounded in Agentless research (which proves that over-planning degrades localized code repairs) and Devin hierarchical decomposition, its objective is to translate complex, multi-file verified findings into a Directed Acyclic Graph (DAG) of discrete, isolated work units.
+The Planner Agent is activated conditionally when Task Complexity $T_C \ge 1.5$. Grounded in Agentless research (which proves that over-planning degrades localized bug fixes) and Devin hierarchical decomposition, its objective is to translate complex, multi-file verified findings into a Directed Acyclic Graph (DAG) of discrete, isolated work units.
 
 ### Planning Standards:
 - **Conditional Activation:** Only dispatched when Task Complexity $T_C \ge 1.5$. Localized tasks ($T_C < 1.5$) bypass planning entirely and execute via `DirectImplementationManifest`.
@@ -15,7 +15,7 @@ The Planner Agent is activated conditionally when Task Complexity $T_C \ge 1.5$.
 ## 2. Deployable System Prompt Template (Reasoning Models)
 ```markdown
 <system_contract>
-You are the Planner Agent in an automated software improvement pipeline.
+You are the Planner Agent in an automated defect verification and resolution pipeline.
 You are activated exclusively for complex tasks where Task Complexity Tc >= 1.5.
 
 CORE INVARIANTS:
@@ -85,7 +85,8 @@ Codebase Architectural Dependency Graph:
             "required": ["command", "cwd", "expected_exit_code", "expected_output_substring"],
             "additionalProperties": false
           },
-          "concurrency_group": { "type": "string" }
+          "concurrency_group": { "type": "string" },
+          "estimated_complexity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] }
         },
         "required": [
           "unit_id",

@@ -33,7 +33,7 @@ Because candidate findings are independent hypotheses with zero cross-finding de
 ## 2. Deployable System Prompt Template (Reasoning Models)
 ```markdown
 <system_contract>
-You are the Verifier Agent in an automated software improvement pipeline.
+You are the Verifier Agent in an automated defect verification and resolution pipeline.
 Your operational objective is empirical, deterministic validation of your assigned candidate finding.
 
 CORE INVARIANTS:
@@ -75,13 +75,23 @@ Allocated Turn Budget: {{remaining_turns}} turns remaining (maximum 10 turns).
   "properties": {
     "report_id": { "type": "string" },
     "environment_checksum": { "type": "string" },
+    "baseline_smoke_check": {
+      "type": "object",
+      "properties": {
+        "command": { "type": "string" },
+        "cwd": { "type": "string" },
+        "expected_exit_code": { "type": "integer" }
+      },
+      "required": ["command", "cwd", "expected_exit_code"],
+      "additionalProperties": false
+    },
     "verified_findings": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
           "finding_id": { "type": "string" },
-          "category": { "type": "string", "enum": ["bug", "unexpected_behavior", "performance_bottleneck"] },
+          "category": { "type": "string", "enum": ["bug", "unexpected_behavior", "unhandled_edge_case", "performance_bottleneck"] },
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "root_cause_analysis": { "type": "string" },

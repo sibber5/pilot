@@ -68,7 +68,7 @@ Separating responsibilities across specialized agents is the single most effecti
 - **Role Objective:** Translate verified audit findings into a Directed Acyclic Graph (DAG) of discrete implementation work units.
 - **Dynamic Planning Decision:**
   As demonstrated by Agentless (Xia et al., 2024, [arXiv:2407.01489](https://arxiv.org/abs/2407.01489)), simple, localized bug fixes suffer when forced through heavy planning cycles. The Planner evaluates whether planning is beneficial or should be bypassed:
-  - *Bypass Planning:* Single-symbol fixes, isolated typos, self-contained unit test updates, localized bug repairs within a single function.
+  - *Bypass Planning:* Single-symbol fixes, isolated typos, self-contained unit test updates, localized bug fixes within a single function.
   - *Enforce Planning:* Multi-file refactors, cross-module API changes, schema alterations, or tasks involving intersecting dependencies.
 - **Work Unit Sizing:** Formulates work units so that each unit touches a disjoint set of files or AST symbols, enabling clean parallel or serialized execution without merge conflicts.
 

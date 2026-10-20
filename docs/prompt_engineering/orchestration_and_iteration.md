@@ -10,7 +10,7 @@ The orchestrator serves as the central brain of the multi-agent system. Rather t
 
 ### 1.1 The "Plan vs. No-Plan" Decision Algorithm
 
-A foundational finding of modern software engineering research (Agentless, Xia et al., 2024, [arXiv:2407.01489](https://arxiv.org/abs/2407.01489)) is that **over-planning harms performance on localized tasks**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function repairs introduces planning churn, increases token costs by $5\times\text{--}10\times$, and leads to speculative over-engineering. Conversely, complex multi-file architectural improvements fail without a formal dependency plan.
+A foundational finding of modern software engineering research (Agentless, Xia et al., 2024, [arXiv:2407.01489](https://arxiv.org/abs/2407.01489)) is that **over-planning harms performance on localized tasks**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function fixes introduces planning churn, increases token costs by $5\times\text{--}10\times$, and leads to speculative over-engineering. Conversely, complex multi-file architectural improvements fail without a formal dependency plan.
 
 #### Complexity Score Formulation
 The orchestrator computes a composite Task Complexity Metric ($T_C$):

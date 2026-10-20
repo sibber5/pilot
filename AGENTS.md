@@ -1,12 +1,12 @@
-# Multi-Agent Software Engineering Workspace Guidelines (`AGENTS.md`)
+# Multi-Agent Defect Verification & Resolution Workspace Guidelines (`AGENTS.md`)
 
-This repository contains the **Automated Multi-Agent Software-Improvement Workflow**. All AI coding agents operating within this workspace (Antigravity CLI, OpenAI Codex, Claude Code, Cursor, OpenHands) must adhere to the rules, safety boundaries, and execution protocols documented below.
+This repository contains the **Automated Defect Verification & Resolution Workflow**. All AI coding agents operating within this workspace (Antigravity CLI, OpenAI Codex, Claude Code, Cursor, OpenCode) must adhere to the rules, safety boundaries, and execution protocols documented below.
 
 ---
 
 ## 1. Primary Workflow Capabilities & Triggering
 
-The multi-agent workflow is an intensive, high-rigor pipeline (Auditor -> Verifier -> Planner -> Implementer -> Reviewer -> Integrator) designed for comprehensive code quality, defect eradication, and deep architectural improvement.
+The multi-agent workflow is an intensive, high-rigor pipeline (Auditor -> Verifier -> Planner -> Implementer -> Reviewer -> Integrator) designed for comprehensive code quality, defect eradication, and deep architectural resolution.
 
 ### Target Scope Invariance (Any Code Subset Supported):
 The workflow is designed to execute against **any subset of code**—scope width is **NEVER** an activation prerequisite:
@@ -17,14 +17,14 @@ The workflow is designed to execute against **any subset of code**—scope width
 ### Activation Gate: Triggered Strictly by "Deepness" (Rigor of Verification):
 The trigger decision is governed entirely by the **depth and rigor** of the requested task, NOT by how many files or lines are involved.
 
-- **Activate `/verify-and-repair` ONLY when:**
-  1. The user explicitly requests `/verify-and-repair`, or asks to launch the multi-agent software verification and repair workflow.
-  2. The user requests a **deep, rigorous verification and repair pass** on the targeted code subset (whether an entire codebase, a single feature/module, or a single commit diff) that requires:
+- **Activate `/verify-and-fix` ONLY when:**
+  1. The user explicitly requests `/verify-and-fix`, or asks to launch the multi-agent defect verification and resolution workflow.
+  2. The user requests a **deep, rigorous verification and resolution pass** on the targeted code subset (whether an entire codebase, a single feature/module, or a single commit diff) that requires:
      - Empirical proof of defects (writing reproduction scripts/tests in `.agent_harness/` with deterministic `exit 1` unpatched -> `exit 0` resolved).
      - Exhaustive edge-case discovery, deep root-cause diagnosis, or systematic defect eradication.
      - Multi-stage lifecycle execution: worktree-isolated implementation, AST symbol locks, and adversarial review gates.
 
-- **Do NOT Activate `/verify-and-repair` for (Bypass for in-turn response):**
+- **Do NOT Activate `/verify-and-fix` for (Bypass for in-turn response):**
   1. Routine, localized, or shallow bug fixes (e.g., typos, simple off-by-one errors, obvious null checks, quick syntax or lint fixes).
   2. Conversational queries, code explanations, or informal inspection requests.
   3. Routine feature additions, straightforward tests, or standard small refactors that do not require empirical test harnesses, worktrees, or adversarial reviewer subagents.
@@ -42,7 +42,7 @@ The trigger decision is governed entirely by the **depth and rigor** of the requ
 ### Rule 2: Specialized Stage Invariants
 - **Auditor:** Passive read-only scanning only. Zero write permissions; no code diffs or implementation plans. Hard ceiling: 15 tool turns.
 - **Verifier:** Empirical reproduction proofs required (`exit 1` unpatched, `exit 0` resolved). In zero-test repositories, author self-contained scripts inside `.agent_harness/`. Hard ceiling: 10 tool turns per finding.
-- **Planner:** Conditionally activated when Task Complexity $T_C \ge 1.5$. Bounds work units to $\le 3$ files and $\le 5$ symbols. Localized repairs ($T_C < 1.5$) bypass planning.
+- **Planner:** Conditionally activated when Task Complexity $T_C \ge 1.5$. Bounds work units to $\le 3$ files and $\le 5$ symbols. Localized fixes ($T_C < 1.5$) bypass planning.
 - **Implementer:** Blast radius containment. Edit only assigned target files and symbols. Emit changes using Anchored Search/Replace blocks (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`). Hard ceiling: 8 edit-and-test turns per unit.
 - **Reviewer:** Adversarial inspection with a blank context window. Audits for logic regressions, test tampering, hardcoded constants, and inline suppressions. Zero write tools.
 
@@ -55,6 +55,7 @@ The trigger decision is governed entirely by the **depth and rigor** of the requ
 
 ## 3. Reference Architecture Map
 - [`workflow.md`](./workflow.md): Complete end-to-end workflow architecture.
+- [`agents/`](./agents/): Native agent declarations (`*.agent.md`).
+- [`skills/verify-and-fix/SKILL.md`](./skills/verify-and-fix/SKILL.md): Orchestrator execution runbook for local sessions and CI pipelines.
 - [`workflow/roles/`](./workflow/roles/): Specialized role system prompts and Draft-07 JSON schemas.
 - [`workflow/protocols/`](./workflow/protocols/): Decision logic ($T_C$), safeguards, multi-iteration convergence, and HITL escalation.
-- [`.agents/skills/verify-and-repair/SKILL.md`](./.agents/skills/verify-and-repair/SKILL.md): Native orchestrator execution runbook for local sessions and CI pipelines.

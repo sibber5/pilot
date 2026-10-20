@@ -1,6 +1,6 @@
-# Multi-Agent Software Improvement Knowledge Base: Research & Best Practices Index
+# Multi-Agent Defect Verification & Resolution Knowledge Base: Research & Best Practices Index
 
-This documentation set serves as the formal engineering reference and empirical foundation for designing automated, multi-agent software improvement workflows. It synthesizes primary research across frontier Large Language Models (LLMs), reasoning models, benchmark evaluations (SWE-bench, HumanEvalFix), and production agent architectures (SWE-agent, Agentless, OpenHands, Devin, Aider).
+This documentation set serves as the formal engineering reference and empirical foundation for designing automated, multi-agent defect verification and resolution workflows. It synthesizes primary research across frontier Large Language Models (LLMs), reasoning models, benchmark evaluations (SWE-bench, HumanEvalFix), and production agent architectures (SWE-agent, Agentless, OpenHands, Devin, Aider).
 
 ---
 
@@ -48,7 +48,7 @@ This matrix maps each phase of an agentic code-improvement lifecycle to its grou
 ### 3.1 Separation of Discovery from Verification Collapses False Positives
 Unassisted LLMs scanning codebases identify numerous "potential bugs" that turn out to be deliberate architectural patterns, dead code, or intended behavior. By enforcing an independent **Verifier Agent** equipped with an isolated test runner and the SWE-bench Fail-to-Pass protocol, false-positive findings are filtered out prior to planning or implementation.
 
-### 3.2 Over-Planning Degrades Localized Code Repairs
+### 3.2 Over-Planning Degrades Localized Bug Fixes
 Empirical evidence from Agentless demonstrates that open-ended planning and autonomous trial-and-error often degrade performance on localized software tasks. The orchestrator must evaluate task complexity dynamically ($T_C$ metric), assigning localized bug fixes directly to implementers while reserving formal DAG planning for multi-file, cross-module refactors.
 
 ### 3.3 Prompt Caching Dictates Prompt Structural Order

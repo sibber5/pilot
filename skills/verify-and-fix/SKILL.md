@@ -1,0 +1,162 @@
+---
+name: verify-and-fix
+description: >-
+  Execute the autonomous multi-agent defect verification and resolution workflow across any scope
+  (full codebase, specific feature/directory, or a commit/diff range). Triggering is governed strictly
+  by the depth and rigor of the requested verification, NEVER by code size or scope width. Use ONLY when
+  explicitly invoked via /verify-and-fix or when the user requests a deep, rigorous verification
+  requiring empirical reproduction proofs, root-cause diagnosis, worktree isolation, and adversarial review.
+  Do NOT use for shallow, routine, or quick in-turn edits (typos, quick fixes, syntax/lint errors, or simple questions).
+---
+
+# Automated Defect Verification & Resolution Skill (`/verify-and-fix`)
+
+This skill equips the active AI agent to bootstrap and spawn the dedicated **Primary Orchestrator Subagent**, driving the end-to-end multi-agent defect verification and resolution lifecycle natively across supported harnesses (Antigravity CLI, OpenCode, Codex CLI, Cursor, Claude Code).
+
+> [!IMPORTANT]
+> **Activation Gate & Scope Invariants:**
+> - **Scope Agnostic:** Operates over **any code subset**—an entire codebase, a specific feature or subsystem path, or just a commit/set of commits (`git diff`). Codebase-wide scope is **NOT** an activation requirement.
+> - **Activation Decider is "Deepness" (Rigor of Analysis):** The sole criterion for activating this workflow is the **depth and rigor** of the verification requested:
+>   - **Activate when:** Explicitly requested via `/verify-and-fix`, or when the user requests a **deep, empirical verification and resolution pass** on the targeted code subset (requiring standalone reproduction harnesses in `.agent_harness/`, deterministic `exit 1` -> `exit 0` proofs, root-cause defect elimination, worktree-isolated patching, and adversarial review).
+>   - **Do NOT activate when (Bypass):** The task is **shallow, routine, or quick** (fixing a typo, simple syntax/lint correction, routine one-liner bug fix, quick explanation, standard small feature work). Address these directly and locally in-turn without spawning the multi-agent workflow.
+
+Grounding specifications:
+- [`workflow.md`](../../workflow.md): Complete architecture and lifecycle stages.
+- [`AGENTS.md`](../../AGENTS.md): Workspace guidelines and action reversibility taxonomy.
+- [`agents/`](../../agents/): Specialized agent role declarations.
+- [`workflow/roles/`](../../workflow/roles/): System prompt templates and JSON schemas.
+- [`workflow/protocols/`](../../workflow/protocols/): Decision logic, safeguards, iteration model, and HITL reversibility gates.
+- Tool mappings: [Antigravity](./references/antigravity-tools.md) | [OpenCode](./references/opencode-tools.md) | [Codex](./references/codex-tools.md) | [Cursor](./references/cursor-tools.md) | [Claude](./references/claude-tools.md).
+
+---
+
+## Operational Execution Protocol
+
+When activated by the user (or via `/verify-and-fix`), execution proceeds in two distinct layers:
+1. **Bootstrap Dispatcher Layer (Root Agent Session):** Ingests scope, initializes workspace hygiene, and spawns the dedicated Primary Orchestrator in a clean, unpolluted context window.
+2. **Orchestrator Execution Layer (Dedicated Spawned Subagent):** Operates under the dedicated system contract in [`agents/orchestrator.agent.md`](../../agents/orchestrator.agent.md) to govern worker subagents (Auditors, Verifiers, Planner, Implementers, Reviewer) across all 8 lifecycle steps.
+
+---
+
+### Layer 1: Bootstrap Dispatcher Protocol (Root Agent)
+
+1. **Scope Parsing:** Identify the requested execution scope from the prompt or arguments:
+   - **Full Codebase Mode:** Ingests global repository AST symbol tree.
+   - **Feature / Section Mode:** Scoped strictly to designated directory or module (e.g., `src/auth/`).
+   - **Commit / Diff Mode:** Scoped to a git diff range (e.g., `main..HEAD` or specific commit).
+2. **Target Workspace Bootstrap:**
+   Run the setup script to validate git hygiene, ensure the integration branch `workflow/candidate-fixes` exists, prepare `.agent_harness/`, and initialize `.workflow_state.json`:
+   - Windows PowerShell: `pwsh -File ./scripts/setup-workspace.ps1`
+   - POSIX: `./scripts/setup-workspace.sh`
+3. **Spawn Dedicated Primary Orchestrator Subagent:**
+   To guarantee a completely clean context window, zero conversational history bleed, and strict enforcement of the Delegation Invariant (preventing the root agent from eagerly writing code), launch the **Primary Orchestrator Subagent**:
+   - **Antigravity CLI:** Call `invoke_subagent` with:
+     - `TypeName`: `"orchestrator"` (or `"self"` passing `agents/orchestrator.agent.md` instructions if custom types are not pre-registered in the active session)
+     - `Role`: `"Primary Orchestrator"`
+     - `Workspace`: `"inherit"`
+     - `Prompt`: Pass the target scope, scope mode, and instruction to orchestrate the lifecycle according to `agents/orchestrator.agent.md`. Include your conversation ID so the Orchestrator can deliver milestone updates and the final review report.
+   - **OpenCode:** Dispatch `@orchestrator` with the target scope.
+   - **Claude Code / Codex / Cursor:** Launch the orchestrator task/agent per harness tool mappings.
+4. **Monitor & Deliver Final Report:**
+   The active root agent monitors the background orchestrator task, surfaces any Tier 3 human escalation modals (`ask_question`) if needed, and delivers the final review report to the user upon convergence.
+
+*(Emergency Inlining Fallback: If executing in a constrained runtime that strictly disallows multi-level subagent nesting, the active agent assumes the Orchestrator role directly and executes Layer 2 below).*
+
+---
+
+### Layer 2: Orchestrator Execution Lifecycle (Spawned Subagent)
+
+The spawned **Primary Orchestrator Subagent** executes the following 8-step lifecycle within its dedicated, isolated context:
+
+### Step 1: Ingest Scope & Profile Environment
+1. Identify the requested execution scope:
+   - **Full Codebase Mode:** Scans entire repository symbol tree.
+   - **Feature / Section Mode:** Scoped to a specific directory or module (e.g. `src/auth/`).
+   - **Commit / Diff Mode:** Scoped to a git diff range (e.g. `main..HEAD`).
+2. Detect directory-scoped toolchains (`pyproject.toml`, `package.json`, `Cargo.toml`, `*.sln`, `go.mod`).
+3. Check for existing test suites. If absent, set `TEST_MODE = SYNTHESIZED_HARNESS`.
+4. Initialize target workspace using [setup-workspace script](./scripts/setup-workspace.ps1) (or [`setup-workspace.sh`](./scripts/setup-workspace.sh) on POSIX) to validate git hygiene, verify worktree support, establish integration branch `workflow/candidate-fixes`, and ensure `.agent_harness/` is prepared. Initialize or update `.workflow_state.json`.
+
+### Step 2: Stage 1 — Passive Audit & Fan-In Synthesis
+1. Execute the decision engine to determine the parallel Auditor pool size and partitioning strategy:
+   ```bash
+   python ./scripts/decision_engine.py auditor-pool --files <F> --domains <D>
+   ```
+   Parse the returned `n_auditors` ($N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F_{\text{files}} / 25 \rceil), 4)$) and `strategy`.
+2. Partition scope according to the returned `strategy` (`DOMAIN_PARTITIONING` vs `ORTHOGONAL_LENSES` vs `SINGLE_AUDITOR`).
+3. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel (`invoke_subagent` with Role: `Auditor Agent`, TypeName: `auditor`) using [`agents/auditor.agent.md`](../../agents/auditor.agent.md). Pass active tombstone registry to `<suppressed_candidates>`.
+4. Enforce passive read-only operations (zero write tools, no diffs). Max 15 turns per auditor.
+5. If $N_{\text{auditors}} > 1$: Spawn **Auditor Synthesizer Subagent** (`invoke_subagent` with Role: `Auditor Synthesizer Agent`, TypeName: `auditor-synthesizer`) using [`agents/auditor-synthesizer.agent.md`](../../agents/auditor-synthesizer.agent.md) to perform AST symbol intersection matching, corroboration score boosting, contradiction handling, and schema validation into a canonical `RawAuditReport`.
+6. If zero findings are discovered: terminate with `STATUS_NO_FINDINGS_DISCOVERED` (Iteration 1) or `STATUS_CONVERGED` (Iteration > 1).
+
+### Step 3: Stage 2 — Deterministic Parallel Verification
+1. Execute the decision engine to determine the Verifier worker pool size:
+   ```bash
+   python ./scripts/decision_engine.py verifier-pool --candidates <M>
+   ```
+   Parse the returned `n_verifiers` ($N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$).
+2. For each candidate finding in `RawAuditReport`, spawn a **Verifier Subagent** (`invoke_subagent` with Role: `Verifier Agent`, TypeName: `verifier`) executing in an isolated Git worktree (`../worktree-verify-<finding_id>`) using [`agents/verifier.agent.md`](../../agents/verifier.agent.md).
+3. If no tests exist: write standalone script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` unpatched, `exit 0` fixed) and establish baseline compilation check.
+4. Execute reproduction $K=3$ times to confirm determinism. Max 10 turns per candidate.
+5. Receive output conforming to `VerifierHandoffPayload` (`CONFIRMED`, `UNVERIFIED`, `BLOCKED`).
+6. Aggregate results:
+   - Union of `verified_findings` $\rightarrow$ proceed to Stage 3 ($T_C$ Calculation).
+   - Union of `unverified_findings` $\rightarrow$ append to Unverified Tombstone Registry.
+   - Union of `blocked_findings` $\rightarrow$ consolidate into a single Human Escalation modal (`ask_question`).
+   - If all candidates are `UNVERIFIED`: Terminate with `STATUS_ALL_CANDIDATES_UNVERIFIED`.
+
+### Step 4: Stage 3 — Dynamic Planning ($T_C$ Routing)
+1. Execute the decision engine to calculate Task Complexity ($T_C$) and determine planning routing:
+   ```bash
+   python ./scripts/decision_engine.py tc --files <F> --symbols <S> --depth <D> --coupling <A>
+   ```
+   Parse the returned `tc` ($T_C = 0.35 F + 0.25 S + 0.25 D + 0.15 A$) and `route`.
+2. Follow the returned `route`:
+   - If `DIRECT_IMPLEMENTATION` ($T_C < 1.5$): Bypass planning. Emit `DirectImplementationManifest` directly to Stage 4.
+   - If `PLANNER_DAG` ($T_C \ge 1.5$): Spawn a **Planner Subagent** (`invoke_subagent` with Role: `Planner Agent`, TypeName: `planner`) using [`agents/planner.agent.md`](../../agents/planner.agent.md) to generate `ImplementationPlanDAG` with AST symbol locks. Sizing cap: $\le 3$ files and $\le 5$ symbols per work unit.
+
+### Step 5: Stage 4 — Scoped Implementation
+1. If multiple work units exist, execute the decision engine to partition units into conflict-free concurrent stages:
+   ```bash
+   python ./scripts/decision_engine.py partition-units --units-file <path_to_units.json>
+   ```
+2. For each work unit in the active stage, create an isolated Git worktree:
+   ```powershell
+   git worktree add -b feature/<id> ../worktree-<id> HEAD
+   ```
+3. Spawn an **Implementer Subagent** (`invoke_subagent` with Role: `Implementer Agent`, TypeName: `implementer`) using [`agents/implementer.agent.md`](../../agents/implementer.agent.md).
+4. Enforce blast-radius containment and anchored search/replace syntax (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
+5. Implementer verifies fix locally with reproduction command. Max 8 turns per unit.
+6. Receive `ImplementerOutputContract`.
+
+### Step 6: Stage 5 — Adversarial Review & Resolution
+1. Run automated Gates 1–3:
+   - **Gate 1:** Diff path validation (reject test edits; whitelist `.agent_harness/`).
+   - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). On bare metal, verify test file SHA256 checksums match pre-test snapshot.
+   - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`).
+2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
+3. If Reviewer issues `CHANGES_REQUESTED`: Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds.
+
+### Step 7: Stage 6 — Two-Stage Integration & Action Reversibility
+1. Candidate branch enters single-lane rebase queue (`git rebase <TargetBranch>`). On conflict, execute `git rebase --abort`.
+2. **Tier 1 (Autonomous):** Fast-forward commit patch to local integration branch `workflow/candidate-fixes`.
+3. **Tier 3 (Mandatory Human Escalation):** Fast-forward merging into `main` or pushing remote requires interactive human confirmation via `ask_question`, unless the user explicitly requested autonomous merging.
+4. Prune worktrees using [clean-workspace script](./scripts/clean-workspace.ps1) (or [`clean-workspace.sh`](./scripts/clean-workspace.sh) on POSIX).
+
+### Step 8: Multi-Iteration Evaluation
+1. Check stopping criteria:
+   - True convergence: $\Delta I = 0$.
+   - Patch oscillation: execute the decision engine:
+     ```bash
+     python ./scripts/decision_engine.py diff-hash --diff-file <candidate_diff> --history-file .workflow_state.json
+     ```
+     If `is_oscillating == true`, halt immediately with `STATUS_OSCILLATION_DETECTED`.
+   - Iteration cap: $X = 3$.
+2. If continuing to Iteration $N+1$:
+   - Compact state delta into `.workflow_state.json`.
+   - For each unverified finding, compute tombstone signature using the decision engine:
+     ```bash
+     python ./scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>
+     ```
+     Record the resulting `signature_hash` in `<suppressed_candidates>`.
+   - Loop back to Step 2.

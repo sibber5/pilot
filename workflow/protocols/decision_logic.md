@@ -70,7 +70,7 @@ Where:
 ---
 
 ## 3. "Plan vs. No-Plan" Task Complexity Metric ($T_C$)
-To eliminate planning churn on localized repairs while enforcing decomposition on complex refactors, the Orchestrator calculates $T_C$:
+To eliminate planning churn on localized bug fixes while enforcing decomposition on complex refactors, the Orchestrator calculates $T_C$:
 
 $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\text{depth}} + w_a \cdot A_{\text{score}}$$
 
@@ -84,6 +84,14 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 - **$T_C < 1.5$ (Bypass Planning):** Single-file fixes, $\le 2$ localized symbols, verified reproduction command exists. Direct dispatch to Implementer Agent via `DirectImplementationManifest`.
 - **$T_C \ge 1.5$ (Enforce Planning):** Multi-file edits, cross-module dependencies, interface/schema changes. Dispatches Planner Agent to construct DAG.
 
+> [!TIP]
+> **Deterministic Evaluation via `decision_engine.py`:**
+> The Orchestrator invokes the zero-dependency Python script to eliminate floating-point calculation drift:
+> ```bash
+> python skills/verify-and-fix/scripts/decision_engine.py tc --files <F> --symbols <S> --depth <D> --coupling <A>
+> ```
+> Outputs structured JSON: `{"tc": 1.72, "requires_planning": true, "route": "PLANNER_DAG"}`.
+
 ### `DirectImplementationManifest` JSON Schema Contract
 ```json
 {
@@ -95,6 +103,15 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
     "finding_id": { "type": "string" },
     "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
     "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "symbol_reservation_locks": {
+      "type": "object",
+      "properties": {
+        "exclusive_write": { "type": "array", "items": { "type": "string" } },
+        "shared_read": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["exclusive_write", "shared_read"],
+      "additionalProperties": false
+    },
     "reproduction": {
       "type": "object",
       "properties": {
@@ -116,7 +133,7 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
       "additionalProperties": false
     }
   },
-  "required": ["manifest_id", "finding_id", "target_files", "target_symbols", "reproduction", "blast_radius_bounds"],
+  "required": ["manifest_id", "finding_id", "target_files", "target_symbols", "symbol_reservation_locks", "reproduction", "blast_radius_bounds"],
   "additionalProperties": false
 }
 ```

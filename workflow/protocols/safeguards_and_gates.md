@@ -14,8 +14,8 @@ To guarantee harness-agnostic execution across both containerized and bare-metal
 1. **Containerized Environments (Docker / Podman):**
    - Repository test directories are mounted into the test runner container as **read-only volumes** (`:ro`), physically preventing test tampering.
 2. **Bare-Metal / Native Host Environments (Local CLI / Antigravity CLI):**
-   - **Pre-Test Checksum Snapshot:** The runtime calculates SHA256 checksums for all files in test directories and applies read-only filesystem attributes (`attrib +R` on Windows, `chmod -w` on POSIX).
-   - **Post-Test Integrity Verification:** Following execution, the runtime re-verifies that test file checksums match the baseline snapshot with 100% byte fidelity. Any modified test file results in immediate patch rejection (`TEST_INTEGRITY_TAMPERED`).
+   - **Pre-Test Checksum Snapshot:** The runtime queries tracked test files via `git ls-files -- "*test*" "*spec*"` and calculates SHA256 checksums for each tracked test file, explicitly ignoring test runner cache directories (`__pycache__`, `.pytest_cache`, `.coverage*`, `node_modules/.cache`, `TestResults`).
+   - **Post-Test Integrity Verification:** Following execution, the runtime re-verifies that tracked test file checksums match the baseline snapshot with 100% byte fidelity. Any modified tracked test file outside `.agent_harness/**` results in immediate patch rejection (`TEST_INTEGRITY_TAMPERED`).
 3. **Dual-Suite Verification Criteria:**
    - **Fail-to-Pass (F2P):** 100% pass (`exit 0`) on the target reproduction test or synthesized `.agent_harness/` script.
    - **Delta Pass-to-Pass (P2P):** Evaluates existing regression suites using delta regression gating to eliminate false positives from pre-existing flaky tests:
@@ -55,7 +55,7 @@ When the Reviewer issues a `CHANGES_REQUESTED` verdict:
 ### 3.1 Automated Rebase Conflict & Rollback Protocol
 Approved candidate patches enter the serialized single-lane rebase merge queue:
 1. The feature worktree branch is rebased onto the tip of the integration branch (`git rebase <TargetBranch>`).
-2. **Automated Conflict Handling:**
+2. **Automated Conflict Handling & Rescheduling Ceiling:**
    If a merge conflict occurs ($LASTEXITCODE \ne 0$), the runtime executes an immediate clean abort:
    ```powershell
    # Automated Rebase Conflict Handler
@@ -63,7 +63,12 @@ Approved candidate patches enter the serialized single-lane rebase merge queue:
    if ($LASTEXITCODE -ne 0) {
        git rebase --abort
        Write-Warning "Rebase conflict detected on work unit $UnitId. Rebase aborted."
-       # Rollback worktree, reset to TargetBranch HEAD, and reschedule for Implementer re-alignment
+       # Rescheduling ceiling: Allow at most 1 re-alignment attempt (R_rebase_max = 1)
+       if ($RealignAttempts -lt 1) {
+           # Reschedule work unit for Implementer re-alignment on updated target branch
+       } else {
+           # Mark FAILED_REBASE_CONFLICT and escalate to human review modal
+       }
    }
    ```
 3. Full regression suite / synthesized smoke check is re-executed on the rebased tree.

@@ -1,0 +1,14 @@
+{
+  "name": "verify-and-fix",
+  "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
+  "version": "1.0.0",
+  "keywords": [
+    "skills",
+    "verify-and-fix",
+    "autonomous-agents",
+    "defect-verification",
+    "bug-fixing",
+    "code-review",
+    "workflows"
+  ]
+}

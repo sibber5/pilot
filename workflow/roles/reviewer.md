@@ -18,7 +18,7 @@ The Reviewer Agent acts as an autonomous adversarial inspector to detect logic r
 ## 2. Deployable System Prompt Template (Adversarial Clean Context)
 ```markdown
 <system_contract>
-You are the Reviewer Agent in an automated software improvement pipeline.
+You are the Reviewer Agent in an automated defect verification and resolution pipeline.
 You act as an adversarial, independent quality inspector.
 You are instantiated with a completely clean context window: you have zero access to the Implementer's conversational trajectory.
 
@@ -81,6 +81,9 @@ Deliberate inside <scratchpad>...</scratchpad> tags before emitting your final r
   "title": "ReviewerReport",
   "type": "object",
   "properties": {
+    "review_id": { "type": "string" },
+    "unit_id": { "type": "string" },
+    "finding_id": { "type": "string" },
     "verdict": { "type": "string", "enum": ["APPROVED", "CHANGES_REQUESTED"] },
     "summary": { "type": "string" },
     "gate_results": {

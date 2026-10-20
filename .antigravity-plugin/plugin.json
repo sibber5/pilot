@@ -1,0 +1,36 @@
+{
+  "name": "verify-and-fix",
+  "displayName": "Automated Defect Verification & Resolution",
+  "version": "1.0.0",
+  "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
+  "suggestedPrompts": [
+    "/verify-and-fix",
+    "Run a deep empirical defect verification and resolution pass on this codebase"
+  ],
+  "skills": [
+    "./skills/"
+  ],
+  "agents": [
+    "./agents/orchestrator.agent.md",
+    "./agents/auditor.agent.md",
+    "./agents/auditor-synthesizer.agent.md",
+    "./agents/verifier.agent.md",
+    "./agents/planner.agent.md",
+    "./agents/implementer.agent.md",
+    "./agents/reviewer.agent.md"
+  ],
+  "rules": [
+    "./rules/AGENTS.md"
+  ],
+  "category": "Developer Tools",
+  "keywords": [
+    "skills",
+    "verify-and-fix",
+    "autonomous-agents",
+    "defect-verification",
+    "bug-fixing",
+    "code-review",
+    "workflows"
+  ],
+  "license": "MIT"
+}

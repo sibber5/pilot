@@ -1,0 +1,21 @@
+{
+  "name": "verify-and-fix",
+  "version": "1.0.0",
+  "description": "Automated Defect Verification & Resolution plugin for coding agents",
+  "type": "module",
+  "main": ".opencode/plugins/verify-and-fix.js",
+  "keywords": [
+    "skills",
+    "verify-and-fix",
+    "autonomous-agents",
+    "defect-verification",
+    "bug-fixing",
+    "code-review",
+    "workflow"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ]
+  }
+}

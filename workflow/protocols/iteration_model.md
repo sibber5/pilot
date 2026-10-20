@@ -17,7 +17,9 @@ Between iteration $N$ and $N+1$, conversational memory, intermediate reasoning t
 1. **Re-Indexed AST Map:** Fresh Tree-sitter PageRank symbol map computed over post-commit repository state.
 2. **Resolved Findings Registry:** List of fixed finding IDs, target files, and commit SHAs.
 3. **Active Regression Test Matrix:** Deterministic test execution commands (both existing test suites and synthesized harnesses in `.agent_harness/`).
-4. **Unverified Tombstone Registry:** List of `(file_path, symbol_name, signature_hash)` tuples representing candidate findings confirmed `UNVERIFIED` in earlier rounds. The Auditor receives this list as an explicit constraint (`<suppressed_candidates>`) to permanently eliminate the "Verify Again" trap.
+4. **Unverified & Exhausted Tombstone Registry:** List of `(file_path, symbol_name, signature_hash)` tuples representing candidate findings confirmed `UNVERIFIED` in Stage 2 or reaching turn ceiling exhaustion (`FAILED_CEILING_REACHED`) in Stage 4. The signature hash is computed deterministically as:
+   $$\text{signature\_hash} = \text{SHA256}(\text{file\_path} \mathbin{\Vert} \text{symbol\_name} \mathbin{\Vert} \text{category})$$
+   The Auditor receives this list as an explicit constraint (`<suppressed_candidates>`) to permanently eliminate the "Verify Again" trap and redundant implementation churn.
 
 ### Deployable Compaction Prompt Template
 ```markdown
@@ -37,24 +39,93 @@ Condense the execution history of Iteration {{current_iteration_number}} into an
 </raw_iteration_history>
 
 <operational_constraints>
-Emit an immutable JSON payload adhering to the following schema:
+Emit an immutable JSON payload strictly conforming to the following Draft-07 JSON Schema:
 {
-  "iteration_completed": {{current_iteration_number}},
-  "active_git_head": "string (commit SHA)",
-  "cumulative_resolved_findings": [
-    {"finding_id": "string", "commit_hash": "string", "resolved_files": ["string"]}
-  ],
-  "unverified_tombstones": [
-    {"file_path": "string", "symbol_name": "string", "signature_hash": "string"}
-  ],
-  "active_regression_test_matrix": [
-    {"test_identifier": "string", "test_type": "EXISTING_P2P | SYNTHESIZED_HARNESS", "command": "string"}
-  ],
-  "cumulative_cost": {
-    "tokens_consumed": "integer",
-    "financial_spend_usd": "number"
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "StateDeltaPayload",
+  "type": "object",
+  "properties": {
+    "iteration_completed": { "type": "integer" },
+    "active_git_head": { "type": "string" },
+    "cumulative_resolved_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "finding_id": { "type": "string" },
+          "commit_hash": { "type": "string" },
+          "resolved_files": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["finding_id", "commit_hash", "resolved_files"],
+        "additionalProperties": false
+      }
+    },
+    "unverified_tombstones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file_path": { "type": "string" },
+          "symbol_name": { "type": "string" },
+          "signature_hash": { "type": "string" }
+        },
+        "required": ["file_path", "symbol_name", "signature_hash"],
+        "additionalProperties": false
+      }
+    },
+    "exhausted_implementation_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "finding_id": { "type": "string" },
+          "file_path": { "type": "string" },
+          "symbol_name": { "type": "string" },
+          "signature_hash": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "required": ["finding_id", "file_path", "symbol_name", "signature_hash", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "active_regression_test_matrix": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "test_identifier": { "type": "string" },
+          "test_type": { "type": "string", "enum": ["EXISTING_P2P", "SYNTHESIZED_HARNESS"] },
+          "command": { "type": "string" }
+        },
+        "required": ["test_identifier", "test_type", "command"],
+        "additionalProperties": false
+      }
+    },
+    "cumulative_cost": {
+      "type": "object",
+      "properties": {
+        "tokens_consumed": { "type": "integer" },
+        "financial_spend_usd": { "type": "number" }
+      },
+      "required": ["tokens_consumed", "financial_spend_usd"],
+      "additionalProperties": false
+    },
+    "canonical_patch_hashes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
   },
-  "canonical_patch_hashes": ["string"]
+  "required": [
+    "iteration_completed",
+    "active_git_head",
+    "cumulative_resolved_findings",
+    "unverified_tombstones",
+    "exhausted_implementation_findings",
+    "active_regression_test_matrix",
+    "cumulative_cost",
+    "canonical_patch_hashes"
+  ],
+  "additionalProperties": false
 }
 Drop all conversational turns, reasoning traces, and intermediate file views.
 </operational_constraints>

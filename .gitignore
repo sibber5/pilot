@@ -4,7 +4,5 @@
 *.tmp
 __pycache__/
 node_modules/
+.agent_harness/
 
-# Harness Directory (keep .gitkeep tracked)
-.agent_harness/*
-!.agent_harness/.gitkeep
