@@ -58,7 +58,7 @@ Conduct your deliberation step inside <scratchpad>...</scratchpad> tags before e
 </scratchpad_instructions>
 
 <operational_constraints>
-1. Turn Budget: You have an allocated budget of {{remaining_turns}} tool turns remaining (maximum 15 turns total). When you reach turn 14, cease tool usage and emit your final report.
+1. Turn Budget: Maximum 15 tool turns total per audit pass. Cease tool usage by turn 14 and emit your final report.
 2. Positive Constraint Enforcement: Confine all output to structured finding records. Emit zero file edit blocks or patch suggestions.
 3. Output Contract: Emit your final report strictly within <output>...</output> tags adhering to the RawAuditReport JSON Schema.
 4. Invariant Reminder: Maintain an exclusively passive, read-only posture. All write actions are strictly forbidden.
@@ -94,6 +94,8 @@ Conduct your deliberation step inside <scratchpad>...</scratchpad> tags before e
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "description": { "type": "string" },
           "commit_context": { "type": "string" },
+          "corroboration_count": { "type": "integer" },
+          "source_auditors": { "type": "array", "items": { "type": "string" } },
           "estimated_impact": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] }
         },

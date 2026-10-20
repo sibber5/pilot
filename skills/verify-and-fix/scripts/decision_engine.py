@@ -283,6 +283,9 @@ def canonicalize_diff(diff_text: str) -> str:
         # Strip timestamp headers in diff
         if re.match(r"^---\s+.*\t\d{4}-\d{2}-\d{2}", line) or re.match(r"^\+\+\+\s+.*\t\d{4}-\d{2}-\d{2}", line):
             line = re.sub(r"\t.*$", "", line)
+        # Normalize chunk hunk headers to prevent line shift hash divergence: e.g. "@@ -12,4 +12,6 @@" -> "@@"
+        if re.match(r"^@@\s+-[0-9,]+\s+\+[0-9,]+\s+@@", line):
+            line = re.sub(r"^@@\s+-[0-9,]+\s+\+[0-9,]+\s+@@.*$", "@@", line)
         canonical_lines.append(line.rstrip())
 
     # Drop empty trailing lines
@@ -343,7 +346,7 @@ def main():
     p_tc.add_argument("--files", "-f", type=int, required=True, help="Number of files touched")
     p_tc.add_argument("--symbols", "-s", type=int, required=True, help="Number of AST symbols touched")
     p_tc.add_argument("--depth", "-d", type=int, required=True, help="Maximum call-graph depth")
-    p_tc.add_argument("--coupling", "-a", type=float, default=0.0, help="Architectural coupling score (0.0 to 1.0)")
+    p_tc.add_argument("--coupling", "--ambiguity", "-a", type=float, default=0.0, help="Architectural coupling / ambiguity score (0.0 to 1.0)")
     p_tc.add_argument("--threshold", "-t", type=float, default=PLANNING_THRESHOLD, help="Planning bypass threshold (default: 1.5)")
 
     # Subcommand: auditor-pool
@@ -437,7 +440,7 @@ def main():
                 with open(args.history_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     if isinstance(data, dict):
-                        history = data.get("patch_history", history)
+                        history = data.get("patch_history", data.get("canonical_patch_hashes", history))
                     elif isinstance(data, list):
                         history = data
             except Exception as e:
@@ -481,7 +484,7 @@ def main():
                 file_count=payload.get("files", 0),
                 symbol_count=payload.get("symbols", 0),
                 call_depth=payload.get("depth", 0),
-                coupling_score=payload.get("coupling", 0.0),
+                coupling_score=payload.get("coupling", payload.get("ambiguity", 0.0)),
                 threshold=payload.get("threshold", PLANNING_THRESHOLD)
             )
         elif action in ("auditor-pool", "auditors"):

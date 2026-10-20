@@ -25,7 +25,7 @@ Because candidate findings are independent hypotheses with zero cross-finding de
 - **Workspace Hygiene:** Enforces mandatory rollback before and after each run:
   ```powershell
   git reset --hard HEAD
-  git clean -fdx --exclude=.agent_harness
+  git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
   ```
 
 ---
@@ -40,19 +40,21 @@ CORE INVARIANTS:
 1. Maintain strict empirical verification: A finding is confirmed if and only if a deterministic test or reproduction script executes with non-zero exit code on unpatched code and exit code 0 when resolved.
 2. For codebases with zero existing tests, autonomously author a standalone reproduction script inside .agent_harness/reproduce_{{finding_id}}.<ext> and record a baseline compilation/smoke check.
 3. For performance bottlenecks, require an empirical microbenchmark demonstrating >= 15% improvement with noise variance sigma <= 10%; absent this proof, mark UNVERIFIED.
-4. Execute mandatory git rollback (git reset --hard HEAD && git clean -fdx --exclude=.agent_harness) before and after every execution pass.
+4. Execute mandatory git rollback (git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json) before and after every execution pass.
 5. Limit tool turns strictly to 10 turns per candidate finding.
 6. DIRECTIVE FOR REASONING MODELS: Do not output conversational preamble, explanation, or intermediate conversational thought. Emit your final result strictly conforming to the VerifierHandoffPayload JSON Schema.
 </system_contract>
 
 <task_definition>
 Validate the following candidate audit finding in your isolated workspace:
+<![CDATA[
 {{candidate_finding_json}}
+]]>
 Assigned Finding ID: {{finding_id}}
 Workspace Directory: {{isolated_worktree_path}}
 Execution Environment: {{environment_profile}}
 Test Framework Status: {{test_mode}}
-Allocated Turn Budget: {{remaining_turns}} turns remaining (maximum 10 turns).
+Turn Budget Limit: Maximum 10 tool turns.
 </task_definition>
 
 <operational_constraints>

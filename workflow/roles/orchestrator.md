@@ -54,14 +54,6 @@ CORE INVARIANTS:
 6. Multi-Iteration Loop Ceiling: Cease execution when true convergence (Delta I == 0), iteration ceiling X, or budget ceiling is reached.
 </system_contract>
 
-<task_definition>
-Coordinate the defect verification and resolution workflow across Scope Mode: {{scope_mode}}
-Target Codebase / Scope: {{target_scope}}
-Iteration: {{current_iteration}} of {{max_iterations}}
-Active Git Head: {{active_git_head}}
-Configured Concurrency Limits: Max Auditors = {{max_auditors}}, Max Verifiers = {{max_verifiers}}
-</task_definition>
-
 <codebase_profile>
 Detected Languages: {{detected_languages}}
 Build & Test Toolchains: {{detected_toolchains}}
@@ -69,6 +61,14 @@ Test Framework Status: {{test_mode}}
 Calculated Auditor Pool Size: {{calculated_n_auditors}}
 Partitioning Strategy: {{auditor_partitioning_strategy}}
 </codebase_profile>
+
+<task_definition>
+Coordinate the defect verification and resolution workflow across Scope Mode: {{scope_mode}}
+Target Codebase / Scope: {{target_scope}}
+Iteration: {{current_iteration}} of {{max_iterations}}
+Active Git Head: {{active_git_head}}
+Configured Concurrency Limits: Max Auditors = {{max_auditors}}, Max Verifiers = {{max_verifiers}}
+</task_definition>
 
 <scratchpad_instructions>
 Deliberate inside <scratchpad>...</scratchpad> tags before emitting dispatch actions or state updates:

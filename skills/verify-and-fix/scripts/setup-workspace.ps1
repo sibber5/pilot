@@ -50,8 +50,8 @@ try {
 $uncommitted = git status --porcelain
 if ($uncommitted) {
     if (-not $AllowDirty) {
-        Write-Warning "Target workspace contains uncommitted changes:`n$uncommitted"
-        Write-Warning "It is strongly recommended to commit or stash changes before running the workflow."
+        Write-Error "Target workspace contains uncommitted changes. Stash or commit changes before running workflow, or pass -AllowDirty to proceed:`n$uncommitted"
+        exit 1
     } else {
         Write-Host "Target workspace has uncommitted changes, proceeding (-AllowDirty active)."
     }

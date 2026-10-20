@@ -138,7 +138,7 @@ Deliberate inside <scratchpad>...</scratchpad> tags before emitting your final r
       }
     }
   },
-  "required": ["verdict", "summary", "gate_results", "findings"],
+  "required": ["unit_id", "finding_id", "verdict", "summary", "gate_results", "findings"],
   "additionalProperties": false
 }
 ```

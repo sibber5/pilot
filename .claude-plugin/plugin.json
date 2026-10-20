@@ -2,6 +2,7 @@
   "name": "verify-and-fix",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
   "version": "1.0.0",
+  "skills": "./skills/",
   "keywords": [
     "skills",
     "verify-and-fix",

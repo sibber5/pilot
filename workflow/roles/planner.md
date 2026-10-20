@@ -29,10 +29,14 @@ CORE INVARIANTS:
 
 <task_definition>
 Construct an execution DAG for the following verified findings:
+<![CDATA[
 {{verified_findings_payload}}
+]]>
 
 Codebase Architectural Dependency Graph:
+<![CDATA[
 {{ast_dependency_graph}}
+]]>
 </task_definition>
 
 <operational_constraints>
@@ -62,8 +66,8 @@ Codebase Architectural Dependency Graph:
         "properties": {
           "unit_id": { "type": "string" },
           "target_finding_id": { "type": "string" },
-          "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-          "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
+          "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 5 },
           "symbol_reservation_locks": {
             "type": "object",
             "properties": {

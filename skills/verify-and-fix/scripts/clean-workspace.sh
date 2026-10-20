@@ -13,8 +13,8 @@ else
     echo "Resetting tracked changes to HEAD..."
     git reset --hard HEAD
 
-    echo "Cleaning untracked files (preserving .agent_harness)..."
-    git clean -fdx --exclude=.agent_harness
+    echo "Cleaning untracked files (preserving .agent_harness and .workflow_state.json)..."
+    git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
 
     echo "Pruning stale worktrees..."
     git worktree prune

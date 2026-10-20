@@ -11,8 +11,17 @@ if ($WorktreePath -and (Test-Path $WorktreePath)) {
     Write-Host "Removing isolated worktree: $WorktreePath..."
     git worktree remove --force $WorktreePath 2>$null
     if (Test-Path $WorktreePath) {
-        Start-Sleep -Milliseconds 500
-        Remove-Item -Recurse -Force $WorktreePath -ErrorAction SilentlyContinue
+        $removed = $false
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Start-Sleep -Milliseconds (500 * $attempt)
+            try {
+                Remove-Item -Recurse -Force $WorktreePath -ErrorAction Stop
+                $removed = $true
+                break
+            } catch {
+                Write-Warning "Attempt $attempt to remove worktree path failed (file lock): $_"
+            }
+        }
     }
     git worktree prune
     Write-Host "Worktree removal completed for: $WorktreePath"
@@ -20,8 +29,8 @@ if ($WorktreePath -and (Test-Path $WorktreePath)) {
     Write-Host "Resetting tracked changes to HEAD..."
     git reset --hard HEAD
 
-    Write-Host "Cleaning untracked files (preserving .agent_harness)..."
-    git clean -fdx --exclude=.agent_harness
+    Write-Host "Cleaning untracked files (preserving .agent_harness and .workflow_state.json)..."
+    git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
 
     Write-Host "Pruning stale worktrees..."
     git worktree prune

@@ -54,59 +54,12 @@ When the verify-and-fix workflow requests actions, use OpenCode native tools:
 - Web fetch / search → \`webfetch\`, \`websearch\`
 - Skills → OpenCode's native \`skill\` tool`;
 
-let _bootstrapCache = null;
-
-const getBootstrapContent = () => {
-  if (_bootstrapCache) return _bootstrapCache;
-
-  const skillPath = path.join(skillsDir, 'verify-and-fix', 'SKILL.md');
-  if (!fs.existsSync(skillPath)) {
-    _bootstrapCache = null;
-    return null;
-  }
-
-  const fullContent = fs.readFileSync(skillPath, 'utf8');
-  const { content } = extractAndStripFrontmatter(fullContent);
-
-  _bootstrapCache = `<EXTREMELY_IMPORTANT>
-You have the Verify and Fix workflow capability.
-
-**WORKFLOW CONTRACT:**
-The Automated Defect Verification & Resolution workflow is an autonomous, high-rigor engineering pipeline.
-Triggering is governed strictly by the DEPTH and RIGOR of the requested verification (empirical reproduction proofs in .agent_harness/, root cause elimination, worktree isolation, adversarial review).
-
-${content}
-
-${OPENCODE_TOOL_MAPPING}
-</EXTREMELY_IMPORTANT>`;
-
-  return _bootstrapCache;
-};
-
-const _childSessionCache = new Map();
-const isChildSession = async (fetchSession, sessionID) => {
-  if (!sessionID) return false;
-  if (_childSessionCache.has(sessionID)) return _childSessionCache.get(sessionID);
-
-  let isChild = false;
-  try {
-    const result = await fetchSession(sessionID);
-    if (!result || typeof result !== 'object') return false;
-    const session = 'data' in result ? result.data : result;
-    isChild = Boolean(session && session.parentID);
-  } catch (err) {
-    return false;
-  }
-  _childSessionCache.set(sessionID, isChild);
-  return isChild;
-};
-
 async function setup(ctx) {
-  if (!ctx || !ctx.skill || typeof ctx.skill.transform !== 'function' || !ctx.session || typeof ctx.session.hook !== 'function') {
+  if (!ctx || !ctx.skill || typeof ctx.skill.transform !== 'function') {
     return;
   }
 
-  // 1. Register skills natively via ctx.skill.transform
+  // 1. Register skills natively via ctx.skill.transform (invoked on-demand when skill is triggered)
   try {
     const skills = [];
     if (fs.existsSync(skillsDir)) {
@@ -135,36 +88,6 @@ async function setup(ctx) {
     });
   } catch (err) {
     console.error('[verify-and-fix] skill registration failed:', err);
-  }
-
-  // 2. Inject bootstrap context via ctx.session.hook('context')
-  try {
-    await ctx.session.hook('context', async (event) => {
-      try {
-        const bootstrap = getBootstrapContent();
-        if (!bootstrap || !event.messages || !event.messages.length) return;
-        const firstUser = event.messages.find(m => m.role === 'user');
-        if (!firstUser || !firstUser.content) return;
-
-        // Skip controller bootstrap when prompt belongs to a task subagent (child session)
-        if (typeof ctx.session.get === 'function' && await isChildSession(
-          (id) => ctx.session.get({ sessionID: id }),
-          event.sessionID,
-        )) return;
-
-        if (typeof firstUser.content === 'string') {
-          if (firstUser.content.includes('EXTREMELY_IMPORTANT')) return;
-          firstUser.content = bootstrap + '\n\n' + firstUser.content;
-        } else if (Array.isArray(firstUser.content)) {
-          if (firstUser.content.some(p => p.type === 'text' && p.text && p.text.includes('EXTREMELY_IMPORTANT'))) return;
-          firstUser.content.unshift({ type: 'text', text: bootstrap });
-        }
-      } catch (err) {
-        console.error('[verify-and-fix] context hook failed:', err);
-      }
-    });
-  } catch (err) {
-    console.error('[verify-and-fix] session hook registration failed:', err);
   }
 }
 

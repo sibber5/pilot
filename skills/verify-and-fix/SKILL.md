@@ -124,9 +124,10 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    ```powershell
    git worktree add -b feature/<id> ../worktree-<id> HEAD
    ```
-3. Spawn an **Implementer Subagent** (`invoke_subagent` with Role: `Implementer Agent`, TypeName: `implementer`) using [`agents/implementer.agent.md`](../../agents/implementer.agent.md).
+3. Spawn an **Implementer Subagent** (`invoke_subagent` with Role: `Implementer Agent`, TypeName: `implementer`, Workspace: `branch`) using [`agents/implementer.agent.md`](../../agents/implementer.agent.md).
+   - **Isolation Invariant:** Target the worktree directory path (`../worktree-<id>`). Instruct the Implementer that all edits and tests must run strictly within the worktree.
 4. Enforce blast-radius containment and anchored search/replace syntax (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
-5. Implementer verifies fix locally with reproduction command. Max 8 turns per unit.
+5. Implementer verifies fix locally inside the worktree with reproduction command. Max 8 turns per unit.
 6. Receive `ImplementerOutputContract`.
 
 ### Step 6: Stage 5 — Adversarial Review & Resolution
@@ -134,11 +135,11 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - **Gate 1:** Diff path validation (reject test edits; whitelist `.agent_harness/`).
    - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). On bare metal, verify test file SHA256 checksums match pre-test snapshot.
    - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`).
-2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
+2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`, Workspace: `branch`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
 3. If Reviewer issues `CHANGES_REQUESTED`: Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Action Reversibility
-1. Candidate branch enters single-lane rebase queue (`git rebase <TargetBranch>`). On conflict, execute `git rebase --abort`.
+1. Candidate branch enters single-lane rebase queue (`git rebase <TargetBranch>`). On conflict, execute `git rebase --abort`. Reschedule unit at most once ($R_{\text{rebase\_max}} = 1$) for implementer realignment; if it fails again, mark unit as `CONFLICT_ABORT`.
 2. **Tier 1 (Autonomous):** Fast-forward commit patch to local integration branch `workflow/candidate-fixes`.
 3. **Tier 3 (Mandatory Human Escalation):** Fast-forward merging into `main` or pushing remote requires interactive human confirmation via `ask_question`, unless the user explicitly requested autonomous merging.
 4. Prune worktrees using [clean-workspace script](./scripts/clean-workspace.ps1) (or [`clean-workspace.sh`](./scripts/clean-workspace.sh) on POSIX).
@@ -154,9 +155,9 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - Iteration cap: $X = 3$.
 2. If continuing to Iteration $N+1$:
    - Compact state delta into `.workflow_state.json`.
-   - For each unverified finding, compute tombstone signature using the decision engine:
+   - For all non-actionable findings (including `UNVERIFIED`, `BLOCKED`, and ceiling-exhausted `FAILED_CEILING_REACHED` candidates), compute deterministic tombstone signatures:
      ```bash
      python ./scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>
      ```
-     Record the resulting `signature_hash` in `<suppressed_candidates>`.
+     Append all resulting `signature_hash` values to `unverified_tombstones` in `.workflow_state.json` so downstream auditors suppress them.
    - Loop back to Step 2.

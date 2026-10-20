@@ -110,7 +110,7 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
       "required": ["tokens_consumed", "financial_spend_usd"],
       "additionalProperties": false
     },
-    "canonical_patch_hashes": {
+    "patch_history": {
       "type": "array",
       "items": { "type": "string" }
     }
@@ -123,7 +123,7 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
     "exhausted_implementation_findings",
     "active_regression_test_matrix",
     "cumulative_cost",
-    "canonical_patch_hashes"
+    "patch_history"
   ],
   "additionalProperties": false
 }

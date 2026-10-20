@@ -30,9 +30,9 @@ fi
 UNCOMMITTED=$(git status --porcelain)
 if [[ -n "$UNCOMMITTED" ]]; then
     if [[ "$ALLOW_DIRTY" != "true" ]]; then
-        echo "WARNING: Target workspace contains uncommitted changes:" >&2
+        echo "ERROR: Target workspace contains uncommitted changes. Stash/commit changes or pass ALLOW_DIRTY=true to proceed:" >&2
         echo "$UNCOMMITTED" >&2
-        echo "WARNING: It is strongly recommended to commit or stash changes before running the workflow." >&2
+        exit 1
     else
         echo "Target workspace has uncommitted changes, proceeding (ALLOW_DIRTY=true)."
     fi
