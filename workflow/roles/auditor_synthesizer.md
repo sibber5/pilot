@@ -33,7 +33,9 @@ Target Scope: {{target_scope}}
 
 <suppressed_candidates>
 <!-- Unverified Tombstones: Reject any candidate matching these known false positives -->
+<![CDATA[
 {{unverified_tombstones_json}}
+]]>
 </suppressed_candidates>
 
 <raw_audit_reports>
@@ -90,6 +92,7 @@ Conduct your deliberation inside <scratchpad>...</scratchpad> tags before emitti
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
           "corroboration_count": { "type": "integer", "default": 1 },
           "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
+          "source_auditors": { "type": "array", "items": { "type": "string" } },
           "requires_strict_verification": { "type": "boolean", "default": false }
         },
         "required": [

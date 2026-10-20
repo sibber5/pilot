@@ -33,7 +33,10 @@ CORE INVARIANTS:
 <task_definition>
 Evaluate the proposed candidate patch:
 Target Finding ID: {{finding_id}}
-Acceptance Criteria: {{acceptance_criteria}}
+Acceptance Criteria:
+<![CDATA[
+{{acceptance_criteria}}
+]]>
 </task_definition>
 
 <review_inputs>

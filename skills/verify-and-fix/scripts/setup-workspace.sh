@@ -56,6 +56,10 @@ if [[ "$SKIP_HARNESS" != "true" ]]; then
     else
         echo "Target .agent_harness/ directory is present."
     fi
+    if [[ ! -f ".agent_harness/.gitkeep" ]]; then
+        touch ".agent_harness/.gitkeep"
+        git add -f ".agent_harness/.gitkeep" 2>/dev/null || true
+    fi
 fi
 
 # 7. Initialize .workflow_state.json if absent
@@ -64,14 +68,16 @@ if [[ ! -f ".workflow_state.json" ]]; then
     cat <<EOF > ".workflow_state.json"
 {
   "\$schema": "http://json-schema.org/draft-07/schema#",
-  "version": "1.0.0",
-  "iteration": 1,
-  "max_iterations": 3,
-  "status": "INITIALIZED",
+  "iteration_completed": 0,
   "active_git_head": "$HEAD_SHA",
-  "resolved_findings": [],
+  "cumulative_resolved_findings": [],
   "unverified_tombstones": [],
-  "active_regression_suite": [],
+  "exhausted_implementation_findings": [],
+  "active_regression_test_matrix": [],
+  "cumulative_cost": {
+    "tokens_consumed": 0,
+    "financial_spend_usd": 0.0
+  },
   "patch_history": []
 }
 EOF

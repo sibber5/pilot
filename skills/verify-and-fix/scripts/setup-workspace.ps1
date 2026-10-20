@@ -76,6 +76,10 @@ if (-not $SkipHarnessDir) {
     } else {
         Write-Host "Target .agent_harness/ directory is present."
     }
+    if (-not (Test-Path ".agent_harness/.gitkeep")) {
+        New-Item -ItemType File -Path ".agent_harness/.gitkeep" -Force | Out-Null
+        git add -f ".agent_harness/.gitkeep" 2>$null
+    }
 }
 
 # 7. Initialize .workflow_state.json if absent
@@ -84,14 +88,16 @@ if (-not (Test-Path ".workflow_state.json")) {
     if ($headSha) { $headSha = $headSha.Trim() } else { $headSha = "HEAD" }
     $stateSkeleton = @{
         "`$schema" = "http://json-schema.org/draft-07/schema#"
-        version = "1.0.0"
-        iteration = 1
-        max_iterations = 3
-        status = "INITIALIZED"
+        iteration_completed = 0
         active_git_head = $headSha
-        resolved_findings = @()
+        cumulative_resolved_findings = @()
         unverified_tombstones = @()
-        active_regression_suite = @()
+        exhausted_implementation_findings = @()
+        active_regression_test_matrix = @()
+        cumulative_cost = @{
+            tokens_consumed = 0
+            financial_spend_usd = 0.0
+        }
         patch_history = @()
     } | ConvertTo-Json -Depth 5
     Set-Content -Path ".workflow_state.json" -Value $stateSkeleton -Encoding utf8

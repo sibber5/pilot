@@ -12,6 +12,7 @@
   ],
   "agents": [
     "./agents/orchestrator.agent.md",
+    "./agents/sub-orchestrator.agent.md",
     "./agents/auditor.agent.md",
     "./agents/auditor-synthesizer.agent.md",
     "./agents/verifier.agent.md",

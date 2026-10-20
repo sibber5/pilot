@@ -46,7 +46,7 @@ const extractAndStripFrontmatter = (content) => {
 
 export const OPENCODE_TOOL_MAPPING = `**Tool Mapping for OpenCode:**
 When the verify-and-fix workflow requests actions, use OpenCode native tools:
-- Dispatch worker subagent → \`subagent\` with \`agent: "<name>"\` (auditor, auditor-synthesizer, verifier, planner, implementer, reviewer)
+- Dispatch worker subagent → \`subagent\` with \`agent: "<name>"\` (auditor, auditor-synthesizer, verifier, planner, implementer, reviewer, sub-orchestrator)
 - Read files → \`read\`
 - Edit or patch files → \`patch\` or \`edit\`
 - Run shell commands / tests → \`shell\`

@@ -45,6 +45,14 @@ CORE INVARIANTS:
 6. DIRECTIVE FOR REASONING MODELS: Do not output conversational preamble, explanation, or intermediate conversational thought. Emit your final result strictly conforming to the VerifierHandoffPayload JSON Schema.
 </system_contract>
 
+<scratchpad_instructions>
+For standard instruction models: Deliberate inside <scratchpad>...</scratchpad> before executing commands:
+1. Deduce minimal triggering conditions for the candidate defect.
+2. Structure the reproduction command or .agent_harness/ script.
+3. Record pre-existing baseline test suite results to enable delta regression gating.
+4. Verify expected baseline vs patched exit codes.
+</scratchpad_instructions>
+
 <task_definition>
 Validate the following candidate audit finding in your isolated workspace:
 <![CDATA[
@@ -85,6 +93,17 @@ Turn Budget Limit: Maximum 10 tool turns.
         "expected_exit_code": { "type": "integer" }
       },
       "required": ["command", "cwd", "expected_exit_code"],
+      "additionalProperties": false
+    },
+    "p2p_baseline_results": {
+      "type": "object",
+      "properties": {
+        "command": { "type": "string" },
+        "total_tests": { "type": "integer" },
+        "passed_tests": { "type": "integer" },
+        "pre_existing_failures": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["command", "total_tests", "passed_tests", "pre_existing_failures"],
       "additionalProperties": false
     },
     "verified_findings": {

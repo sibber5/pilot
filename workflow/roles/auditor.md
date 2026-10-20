@@ -46,7 +46,9 @@ Turn Budget: 15 maximum tool turns.
 
 <suppressed_candidates>
 <!-- Unverified Tombstones: Do NOT re-audit or flag these previously unverified candidates -->
+<![CDATA[
 {{unverified_tombstones_json}}
+]]>
 </suppressed_candidates>
 
 <scratchpad_instructions>
@@ -67,16 +69,17 @@ Conduct your deliberation step inside <scratchpad>...</scratchpad> tags before e
 
 ---
 
-## 3. `RawAuditReport` JSON Schema Contract
+## 3. `IndividualAuditReport` JSON Schema Contract
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "RawAuditReport",
+  "title": "IndividualAuditReport",
   "type": "object",
   "properties": {
     "audit_id": { "type": "string" },
     "auditor_instance_id": { "type": "string" },
     "scope_mode": { "type": "string", "enum": ["FULL_CODEBASE", "FEATURE_PATH", "COMMIT_RANGE"] },
+    "target_scope": { "type": "string" },
     "assigned_partition": { "type": "string" },
     "analysis_lens": { "type": "string" },
     "timestamp": { "type": "string", "format": "date-time" },
@@ -94,8 +97,10 @@ Conduct your deliberation step inside <scratchpad>...</scratchpad> tags before e
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "description": { "type": "string" },
           "commit_context": { "type": "string" },
-          "corroboration_count": { "type": "integer" },
+          "corroboration_count": { "type": "integer", "default": 1 },
+          "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
           "source_auditors": { "type": "array", "items": { "type": "string" } },
+          "requires_strict_verification": { "type": "boolean", "default": false },
           "estimated_impact": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] }
         },
@@ -112,7 +117,7 @@ Conduct your deliberation step inside <scratchpad>...</scratchpad> tags before e
       }
     }
   },
-  "required": ["audit_id", "scope_mode", "timestamp", "findings"],
+  "required": ["audit_id", "scope_mode", "target_scope", "timestamp", "findings"],
   "additionalProperties": false
 }
 ```

@@ -101,8 +101,8 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
   "properties": {
     "manifest_id": { "type": "string" },
     "finding_id": { "type": "string" },
-    "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-    "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2 },
+    "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
     "symbol_reservation_locks": {
       "type": "object",
       "properties": {
@@ -153,17 +153,26 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 
 ## 5. Infinite Agentic Loop (IAL) Breakers & Cycle Detection
 1. **Multi-Cycle Rolling Loop Detection:**  
-   To intercept 1-cycle ($A \rightarrow A$), 2-cycle ($A \rightarrow B \rightarrow A \rightarrow B$), and 3-cycle alternating tool churn, the runtime monitors an 8-turn sliding history:
+   To intercept 1-cycle ($A \rightarrow A$), 2-cycle ($A \rightarrow B \rightarrow A \rightarrow B$), and 3-cycle alternating tool churn, the runtime monitors an 8-turn sliding history and returns structured loop metadata:
    ```python
-   def detect_agentic_loop(action_hashes: list[str], window: int = 8) -> bool:
-       recent = action_hashes[-window:]
+   def detect_agentic_loop(action_hashes: list[str], window: int = 8) -> dict:
+       clean_hashes = [str(h).strip().lower() for h in action_hashes if str(h).strip()]
+       recent = clean_hashes[-window:]
        for period in [1, 2, 3]:
            if len(recent) >= period * 2:
-               if recent[-period:] == recent[-2*period:-period]:
-                   return True
-       return False
+               if recent[-period:] == recent[-2 * period : -period]:
+                   return {
+                       "is_looping": True,
+                       "loop_cycle_length": period,
+                       "detected_pattern": recent[-period:]
+                   }
+       return {
+           "is_looping": False,
+           "loop_cycle_length": None,
+           "detected_pattern": []
+       }
    ```
-   If a cycle is confirmed, execution halts and forces a strategy switch or marks the item incomplete.
+   If a cycle is confirmed (`is_looping == True`), execution halts and forces a strategy switch or marks the item incomplete.
 2. **Structured Error Payloads:** Tools return `"retryable": false` on deterministic errors to prevent parameter-fiddling loops.
 
 ---

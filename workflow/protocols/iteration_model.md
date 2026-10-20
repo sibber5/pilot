@@ -17,7 +17,7 @@ Between iteration $N$ and $N+1$, conversational memory, intermediate reasoning t
 1. **Re-Indexed AST Map:** Fresh Tree-sitter PageRank symbol map computed over post-commit repository state.
 2. **Resolved Findings Registry:** List of fixed finding IDs, target files, and commit SHAs.
 3. **Active Regression Test Matrix:** Deterministic test execution commands (both existing test suites and synthesized harnesses in `.agent_harness/`).
-4. **Unverified & Exhausted Tombstone Registry:** List of `(file_path, symbol_name, signature_hash)` tuples representing candidate findings confirmed `UNVERIFIED` in Stage 2 or reaching turn ceiling exhaustion (`FAILED_CEILING_REACHED`) in Stage 4. The signature hash is computed deterministically as:
+4. **Unverified & Exhausted Tombstone Registry:** List of `(file_path, symbol_name, category, signature_hash)` tuples representing candidate findings confirmed `UNVERIFIED` in Stage 2, reaching turn ceiling exhaustion (`FAILED_CEILING_REACHED`) in Stage 4, permanently rejected after 2 review rounds (`FAILED_REVIEW`), or aborting rebase realignment (`CONFLICT_ABORT`). The signature hash is computed deterministically as:
    $$\text{signature\_hash} = \text{SHA256}(\text{file\_path} \mathbin{\Vert} \text{symbol\_name} \mathbin{\Vert} \text{category})$$
    The Auditor receives this list as an explicit constraint (`<suppressed_candidates>`) to permanently eliminate the "Verify Again" trap and redundant implementation churn.
 
@@ -28,17 +28,8 @@ You are the Workflow State Compaction Controller.
 Your objective is to purge conversational memory, tool traces, and terminal logs between iteration rounds while synthesizing an immutable State Delta Payload for Iteration {{next_iteration_number}}.
 </system_contract>
 
-<task_definition>
-Condense the execution history of Iteration {{current_iteration_number}} into an immutable state delta.
-</task_definition>
-
-<raw_iteration_history>
-<![CDATA[
-{{raw_iteration_logs}}
-]]>
-</raw_iteration_history>
-
 <operational_constraints>
+<!-- Static instructions and Draft-07 JSON Schema placed ahead of volatile history for KV prefix caching -->
 Emit an immutable JSON payload strictly conforming to the following Draft-07 JSON Schema:
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -67,9 +58,10 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
         "properties": {
           "file_path": { "type": "string" },
           "symbol_name": { "type": "string" },
+          "category": { "type": "string" },
           "signature_hash": { "type": "string" }
         },
-        "required": ["file_path", "symbol_name", "signature_hash"],
+        "required": ["file_path", "symbol_name", "category", "signature_hash"],
         "additionalProperties": false
       }
     },
@@ -81,10 +73,11 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
           "finding_id": { "type": "string" },
           "file_path": { "type": "string" },
           "symbol_name": { "type": "string" },
+          "category": { "type": "string" },
           "signature_hash": { "type": "string" },
           "reason": { "type": "string" }
         },
-        "required": ["finding_id", "file_path", "symbol_name", "signature_hash", "reason"],
+        "required": ["finding_id", "file_path", "symbol_name", "category", "signature_hash", "reason"],
         "additionalProperties": false
       }
     },
@@ -129,6 +122,16 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
 }
 Drop all conversational turns, reasoning traces, and intermediate file views.
 </operational_constraints>
+
+<task_definition>
+Condense the execution history of Iteration {{current_iteration_number}} into an immutable state delta.
+</task_definition>
+
+<raw_iteration_history>
+<![CDATA[
+{{raw_iteration_logs}}
+]]>
+</raw_iteration_history>
 ```
 
 ---

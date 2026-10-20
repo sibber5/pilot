@@ -15,6 +15,7 @@ import math
 import hashlib
 import re
 import argparse
+import subprocess
 from typing import Dict, List, Any, Optional, Set, Tuple
 
 
@@ -43,12 +44,13 @@ def calculate_auditor_pool(
     raw_size = max(domain_count, file_based_size)
     n_auditors = max(1, min(raw_size, max_auditors))
 
-    if domain_count >= 2 and n_auditors > 1:
+    if domain_count >= 2:
         strategy = "DOMAIN_PARTITIONING"
-        description = "Partition codebase by architectural subsystems / top-level modules."
-    elif file_count >= 10 and n_auditors > 1:
+        description = f"Partition codebase across {n_auditors} architectural subsystems / top-level modules."
+    elif file_count >= 10:
         strategy = "ORTHOGONAL_LENSES"
-        description = "Scan target module with up to 4 specialized analysis lenses: Correctness, Performance, Concurrency, Security."
+        n_auditors = min(4, max_auditors)
+        description = f"Scan target module with {n_auditors} specialized analysis lenses: Correctness, Performance, Concurrency, Security."
     else:
         strategy = "SINGLE_AUDITOR"
         n_auditors = 1
@@ -163,16 +165,28 @@ def partition_work_units(
 ) -> Dict[str, Any]:
     """
     Validates work unit sizing (<= 3 files, <= 5 symbols) and partitions units into
-    conflict-free parallel execution stages using greedy graph coloring over shared
-    file and symbol locks.
+    conflict-free parallel execution stages using topological sorting over dependencies
+    and reader-writer AST symbol reservation locks.
     """
     validation_errors = []
     normalized_units = []
+    unit_by_id = {}
 
     for idx, unit in enumerate(work_units):
-        unit_id = unit.get("unit_id") or f"UNIT-{idx+1:03d}"
+        unit_id = unit.get("unit_id") or unit.get("id") or f"UNIT-{idx+1:03d}"
         files = [str(f).strip().replace("\\", "/") for f in unit.get("target_files", []) if str(f).strip()]
         symbols = [str(s).strip() for s in unit.get("target_symbols", []) if str(s).strip()]
+        dependencies = [str(d).strip() for d in unit.get("dependencies", []) if str(d).strip()]
+
+        locks = unit.get("symbol_reservation_locks", {})
+        exclusive_write = locks.get("exclusive_write")
+        if exclusive_write is None:
+            exclusive_write = list(symbols)
+        else:
+            exclusive_write = [str(s).strip() for s in exclusive_write if str(s).strip()]
+
+        shared_read = locks.get("shared_read", [])
+        shared_read = [str(s).strip() for s in shared_read if str(s).strip()]
 
         # Sizing checks
         if len(files) > MAX_FILES_PER_UNIT:
@@ -186,47 +200,123 @@ def partition_work_units(
         if len(files) == 0:
             validation_errors.append(f"{unit_id}: specifies 0 target files")
 
-        normalized_units.append({
+        norm_item = {
             "unit_id": unit_id,
             "target_files": sorted(list(set(files))),
             "target_symbols": sorted(list(set(symbols))),
+            "dependencies": sorted(list(set(dependencies))),
+            "exclusive_write": sorted(list(set(exclusive_write))),
+            "shared_read": sorted(list(set(shared_read))),
             "original_data": unit
-        })
+        }
+        normalized_units.append(norm_item)
+        unit_by_id[unit_id] = norm_item
 
-    # Partition into conflict-free stages
-    stages: List[List[str]] = []
-    stage_resources: List[Tuple[Set[str], Set[str]]] = []
-
+    # Check dependency existence
     for unit in normalized_units:
-        u_files = set(unit["target_files"])
-        u_symbols = set(unit["target_symbols"])
+        for dep in unit["dependencies"]:
+            if dep not in unit_by_id:
+                validation_errors.append(f"{unit['unit_id']}: references unknown dependency '{dep}'")
 
-        placed = False
-        for s_idx, (stg_files, stg_symbols) in enumerate(stage_resources):
-            # Check for intersection
-            if len(stages[s_idx]) < max_concurrency:
-                if not (u_files & stg_files) and not (u_symbols & stg_symbols):
-                    stages[s_idx].append(unit["unit_id"])
-                    stg_files.update(u_files)
-                    stg_symbols.update(u_symbols)
-                    placed = True
-                    break
+    if validation_errors:
+        return {
+            "valid": False,
+            "total_units": len(normalized_units),
+            "validation_errors": validation_errors,
+            "total_stages": 0,
+            "execution_stages": []
+        }
 
-        if not placed:
-            stages.append([unit["unit_id"]])
-            stage_resources.append((set(u_files), set(u_symbols)))
+    # Partition into conflict-free stages respecting DAG dependencies and reader-writer locks
+    stages: List[List[Dict[str, Any]]] = []
+    scheduled_ids: Set[str] = set()
+    remaining_units = list(normalized_units)
+
+    iteration_guard = 0
+    max_iterations = len(normalized_units) * 2 + 10
+
+    while remaining_units:
+        iteration_guard += 1
+        if iteration_guard > max_iterations:
+            validation_errors.append("Cyclic dependency or unresolvable lock contention in work units")
+            return {
+                "valid": False,
+                "total_units": len(normalized_units),
+                "validation_errors": validation_errors,
+                "total_stages": 0,
+                "execution_stages": []
+            }
+
+        current_stage: List[Dict[str, Any]] = []
+        stg_files: Set[str] = set()
+        stg_exclusive_write: Set[str] = set()
+        stg_shared_read: Set[str] = set()
+        unaccommodated: List[Dict[str, Any]] = []
+
+        for unit in remaining_units:
+            # Check DAG dependencies: all dependencies must have been placed in an EARLIER stage
+            deps = set(unit["dependencies"])
+            if not deps.issubset(scheduled_ids):
+                unaccommodated.append(unit)
+                continue
+
+            u_files = set(unit["target_files"])
+            u_writes = set(unit["exclusive_write"])
+            u_reads = set(unit["shared_read"])
+
+            # Check for file overlap
+            if stg_files & u_files:
+                unaccommodated.append(unit)
+                continue
+
+            # Check write-write overlap
+            if stg_exclusive_write & u_writes:
+                unaccommodated.append(unit)
+                continue
+
+            # Check write-read overlap
+            if (stg_exclusive_write & u_reads) or (stg_shared_read & u_writes):
+                unaccommodated.append(unit)
+                continue
+
+            # Check concurrency ceiling
+            if len(current_stage) >= max_concurrency:
+                unaccommodated.append(unit)
+                continue
+
+            # Unit can be scheduled in this stage
+            current_stage.append(unit)
+            stg_files.update(u_files)
+            stg_exclusive_write.update(u_writes)
+            stg_shared_read.update(u_reads)
+
+        if not current_stage:
+            validation_errors.append("Deadlock: Unable to schedule remaining work units due to dependency cycles or resource contention")
+            return {
+                "valid": False,
+                "total_units": len(normalized_units),
+                "validation_errors": validation_errors,
+                "total_stages": 0,
+                "execution_stages": []
+            }
+
+        for u in current_stage:
+            scheduled_ids.add(u["unit_id"])
+
+        stages.append(current_stage)
+        remaining_units = unaccommodated
 
     return {
-        "valid": len(validation_errors) == 0,
+        "valid": True,
         "total_units": len(normalized_units),
-        "validation_errors": validation_errors,
+        "validation_errors": [],
         "total_stages": len(stages),
         "execution_stages": [
             {
                 "stage_index": idx + 1,
                 "mode": "PARALLEL" if len(stage_units) > 1 else "SEQUENTIAL",
                 "concurrency": len(stage_units),
-                "work_unit_ids": stage_units
+                "work_unit_ids": [u["unit_id"] for u in stage_units]
             }
             for idx, stage_units in enumerate(stages)
         ]
@@ -271,7 +361,9 @@ def canonicalize_diff(diff_text: str) -> str:
     Strips non-deterministic git diff lines:
       - index <hash>..<hash> <mode>
       - whitespace variances and line-ending mismatches (CRLF -> LF)
-      - trailing whitespace on each line
+      - chunk line numbers
+      - pure comment additions/deletions
+      - leading and trailing whitespace on addition/deletion lines
     """
     lines = diff_text.replace("\r\n", "\n").split("\n")
     canonical_lines = []
@@ -286,13 +378,72 @@ def canonicalize_diff(diff_text: str) -> str:
         # Normalize chunk hunk headers to prevent line shift hash divergence: e.g. "@@ -12,4 +12,6 @@" -> "@@"
         if re.match(r"^@@\s+-[0-9,]+\s+\+[0-9,]+\s+@@", line):
             line = re.sub(r"^@@\s+-[0-9,]+\s+\+[0-9,]+\s+@@.*$", "@@", line)
-        canonical_lines.append(line.rstrip())
+
+        trimmed = line.strip()
+        # Drop pure comment additions/deletions
+        if trimmed.startswith(("+#", "+//", "+/*", "+*", "-#", "-//", "-/*", "-*")):
+            continue
+
+        # Strip leading whitespace on addition/deletion lines
+        if line.startswith("+") or line.startswith("-"):
+            canonical_lines.append(line[0] + line[1:].strip())
+        else:
+            canonical_lines.append(trimmed)
 
     # Drop empty trailing lines
     while canonical_lines and not canonical_lines[-1]:
         canonical_lines.pop()
 
     return "\n".join(canonical_lines)
+
+
+def detect_agentic_loop(action_hashes: List[str], window: int = 8) -> Dict[str, Any]:
+    """
+    Multi-Cycle Rolling Loop Detection (window <= 8):
+      - 1-cycle: A -> A
+      - 2-cycle: A -> B -> A -> B
+      - 3-cycle: A -> B -> C -> A -> B -> C
+    """
+    clean_hashes = [str(h).strip().lower() for h in action_hashes if str(h).strip()]
+    recent = clean_hashes[-window:]
+    for period in [1, 2, 3]:
+        if len(recent) >= period * 2:
+            if recent[-period:] == recent[-2 * period : -period]:
+                return {
+                    "is_looping": True,
+                    "loop_cycle_length": period,
+                    "detected_pattern": recent[-period:]
+                }
+
+    return {
+        "is_looping": False,
+        "loop_cycle_length": None,
+        "detected_pattern": []
+    }
+
+
+def get_test_file_checksums(patterns: Optional[List[str]] = None) -> Dict[str, Any]:
+    """
+    Computes SHA256 hashes of tracked test files for Gate 2 verification.
+    """
+    search_patterns = patterns if patterns else ["*test*", "*spec*"]
+    cmd = ["git", "ls-files", "--"] + search_patterns
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        files = [f.strip() for f in proc.stdout.splitlines() if f.strip()]
+    except Exception as e:
+        return {"error": f"Failed to list test files: {e}", "checksums": {}}
+
+    checksums = {}
+    for fpath in files:
+        if os.path.isfile(fpath):
+            try:
+                with open(fpath, "rb") as f:
+                    checksums[fpath.replace("\\", "/")] = hashlib.sha256(f.read()).hexdigest()
+            except Exception as e:
+                checksums[fpath.replace("\\", "/")] = f"ERROR: {e}"
+
+    return {"total_files": len(checksums), "checksums": checksums}
 
 
 def detect_patch_oscillation(
@@ -378,6 +529,15 @@ def main():
     p_part.add_argument("--units-file", type=str, help="Path to JSON file containing array of work units")
     p_part.add_argument("--units-json", type=str, help="Inline JSON string containing array of work units")
     p_part.add_argument("--max-concurrency", "-m", type=int, default=MAX_PARALLEL_IMPLEMENTERS, help="Max parallel implementers (default: 4)")
+
+    # Subcommand: loop-detect
+    p_loop = subparsers.add_parser("loop-detect", help="Detect cyclic tool-call or action oscillation")
+    p_loop.add_argument("--hashes", type=str, nargs="+", default=[], help="Ordered list of action hashes")
+    p_loop.add_argument("--window", "-w", type=int, default=8, help="Sliding window size (default: 8)")
+
+    # Subcommand: test-integrity
+    p_integ = subparsers.add_parser("test-integrity", help="Calculate SHA256 checksums of test files for Gate 2 verification")
+    p_integ.add_argument("--patterns", type=str, nargs="*", default=["*test*", "*spec*"], help="Glob patterns for test files")
 
     # Subcommand: eval (unified JSON evaluation)
     p_eval = subparsers.add_parser("eval", help="Evaluate any decision via unified JSON payload from argument or stdin")
@@ -467,6 +627,16 @@ def main():
                 units = data.get("work_units", data) if isinstance(data, dict) else data
 
         result = partition_work_units(units, max_concurrency=args.max_concurrency)
+        print(json.dumps(result, indent=2))
+        if not result.get("valid", True):
+            sys.exit(2)
+        sys.exit(0)
+
+    elif args.command == "loop-detect":
+        result = detect_agentic_loop(action_hashes=args.hashes, window=args.window)
+
+    elif args.command == "test-integrity":
+        result = get_test_file_checksums(patterns=args.patterns)
 
     elif args.command == "eval":
         payload_raw = args.payload
@@ -514,6 +684,17 @@ def main():
                 work_units=payload.get("work_units", []),
                 max_concurrency=payload.get("max_concurrency", MAX_PARALLEL_IMPLEMENTERS)
             )
+            print(json.dumps(result, indent=2))
+            if not result.get("valid", True):
+                sys.exit(2)
+            sys.exit(0)
+        elif action in ("loop-detect", "loop"):
+            result = detect_agentic_loop(
+                action_hashes=payload.get("hashes", []),
+                window=payload.get("window", 8)
+            )
+        elif action in ("test-integrity", "integrity"):
+            result = get_test_file_checksums(patterns=payload.get("patterns"))
         else:
             sys.stderr.write(f"Error: Unknown eval action '{action}'\n")
             sys.exit(1)

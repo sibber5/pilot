@@ -112,15 +112,15 @@ If running as a delegated subagent in Antigravity CLI, you MUST immediately call
       }
     }
   },
-  "required": ["unit_id", "finding_id", "verdict", "summary", "gate_results", "findings"],
+  "required": ["review_id", "unit_id", "finding_id", "verdict", "summary", "gate_results", "findings"],
   "additionalProperties": false
 }
 ```
 
 ---
 
-## Operational Invariants Recap
+<invariants_summary>
 1. Zero code modifications: maintain a strictly passive, adversarial inspection posture.
 2. Reject test tampering, inline static suppressions, and hardcoded constants unconditionally.
 3. Conclude with an unambiguous binary verdict: APPROVED or CHANGES_REQUESTED.
-```
+</invariants_summary>

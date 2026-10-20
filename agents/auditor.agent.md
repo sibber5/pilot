@@ -50,12 +50,13 @@ If running as a delegated subagent in Antigravity CLI, you MUST immediately call
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "RawAuditReport",
+  "title": "IndividualAuditReport",
   "type": "object",
   "properties": {
     "audit_id": { "type": "string" },
     "auditor_instance_id": { "type": "string" },
     "scope_mode": { "type": "string", "enum": ["FULL_CODEBASE", "FEATURE_PATH", "COMMIT_RANGE"] },
+    "target_scope": { "type": "string" },
     "assigned_partition": { "type": "string" },
     "analysis_lens": { "type": "string" },
     "timestamp": { "type": "string", "format": "date-time" },
@@ -73,8 +74,10 @@ If running as a delegated subagent in Antigravity CLI, you MUST immediately call
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "description": { "type": "string" },
           "commit_context": { "type": "string" },
-          "corroboration_count": { "type": "integer" },
+          "corroboration_count": { "type": "integer", "default": 1 },
+          "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
           "source_auditors": { "type": "array", "items": { "type": "string" } },
+          "requires_strict_verification": { "type": "boolean", "default": false },
           "estimated_impact": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] }
         },
@@ -91,15 +94,15 @@ If running as a delegated subagent in Antigravity CLI, you MUST immediately call
       }
     }
   },
-  "required": ["audit_id", "scope_mode", "timestamp", "findings"],
+  "required": ["audit_id", "scope_mode", "target_scope", "timestamp", "findings"],
   "additionalProperties": false
 }
 ```
 
 ---
 
-## Operational Invariants Recap
+<invariants_summary>
 1. Zero write permissions: limit all operations exclusively to read-only AST queries and windowed file viewing.
 2. Confine analysis strictly to your assigned partition and focus lens; suppress any finding in `<suppressed_candidates>`.
-3. Cease tool execution by turn 14 (maximum 15 turns total) and emit your final report.
-```
+3. Cease tool execution by turn 14 (maximum 15 turns total) and emit your final report inside <output>...</output>.
+</invariants_summary>

@@ -92,10 +92,14 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 ### Step 3: Stage 2 — Deterministic Parallel Verification
 1. Execute the decision engine to determine the Verifier worker pool size:
    ```bash
-   python ./scripts/decision_engine.py verifier-pool --candidates <M>
+   python skills/verify-and-fix/scripts/decision_engine.py verifier-pool --candidates <M>
    ```
    Parse the returned `n_verifiers` ($N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$).
-2. For each candidate finding in `RawAuditReport`, spawn a **Verifier Subagent** (`invoke_subagent` with Role: `Verifier Agent`, TypeName: `verifier`) executing in an isolated Git worktree (`../worktree-verify-<finding_id>`) using [`agents/verifier.agent.md`](../../agents/verifier.agent.md).
+2. For each candidate finding in `RawAuditReport`, create an isolated ephemeral worktree:
+   ```powershell
+   git worktree add -b verify/<finding_id> ../worktree-verify-<finding_id> HEAD
+   ```
+   Then spawn a **Verifier Subagent** (`invoke_subagent` with Role: `Verifier Agent`, TypeName: `verifier`) executing in `../worktree-verify-<finding_id>` using [`agents/verifier.agent.md`](../../agents/verifier.agent.md).
 3. If no tests exist: write standalone script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` unpatched, `exit 0` fixed) and establish baseline compilation check.
 4. Execute reproduction $K=3$ times to confirm determinism. Max 10 turns per candidate.
 5. Receive output conforming to `VerifierHandoffPayload` (`CONFIRMED`, `UNVERIFIED`, `BLOCKED`).
@@ -105,20 +109,21 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - Union of `blocked_findings` $\rightarrow$ consolidate into a single Human Escalation modal (`ask_question`).
    - If all candidates are `UNVERIFIED`: Terminate with `STATUS_ALL_CANDIDATES_UNVERIFIED`.
 
-### Step 4: Stage 3 — Dynamic Planning ($T_C$ Routing)
-1. Execute the decision engine to calculate Task Complexity ($T_C$) and determine planning routing:
+### Step 4: Stage 3 — Dynamic Planning ($T_C$ Routing) & Sub-Orchestration
+1. **Sub-Orchestrator Trigger:** If verified findings span $\ge 2$ decoupled architectural domains OR total verified findings $M \ge 6$, dynamically spawn **Sub-Orchestrator Subagents** (`invoke_subagent` with TypeName: `sub-orchestrator`, Role: `Sub-Orchestrator Agent`) using [`agents/sub-orchestrator.agent.md`](../../agents/sub-orchestrator.agent.md) for each domain partition.
+2. Execute the decision engine to calculate Task Complexity ($T_C$) and determine planning routing:
    ```bash
-   python ./scripts/decision_engine.py tc --files <F> --symbols <S> --depth <D> --coupling <A>
+   python skills/verify-and-fix/scripts/decision_engine.py tc --files <F> --symbols <S> --depth <D> --coupling <A>
    ```
    Parse the returned `tc` ($T_C = 0.35 F + 0.25 S + 0.25 D + 0.15 A$) and `route`.
-2. Follow the returned `route`:
+3. Follow the returned `route`:
    - If `DIRECT_IMPLEMENTATION` ($T_C < 1.5$): Bypass planning. Emit `DirectImplementationManifest` directly to Stage 4.
    - If `PLANNER_DAG` ($T_C \ge 1.5$): Spawn a **Planner Subagent** (`invoke_subagent` with Role: `Planner Agent`, TypeName: `planner`) using [`agents/planner.agent.md`](../../agents/planner.agent.md) to generate `ImplementationPlanDAG` with AST symbol locks. Sizing cap: $\le 3$ files and $\le 5$ symbols per work unit.
 
 ### Step 5: Stage 4 — Scoped Implementation
 1. If multiple work units exist, execute the decision engine to partition units into conflict-free concurrent stages:
    ```bash
-   python ./scripts/decision_engine.py partition-units --units-file <path_to_units.json>
+   python skills/verify-and-fix/scripts/decision_engine.py partition-units --units-file <path_to_units.json>
    ```
 2. For each work unit in the active stage, create an isolated Git worktree:
    ```powershell
@@ -133,10 +138,10 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 ### Step 6: Stage 5 — Adversarial Review & Resolution
 1. Run automated Gates 1–3:
    - **Gate 1:** Diff path validation (reject test edits; whitelist `.agent_harness/`).
-   - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). On bare metal, verify test file SHA256 checksums match pre-test snapshot.
+   - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). On bare metal, verify test file SHA256 checksums match pre-test snapshot via `python skills/verify-and-fix/scripts/decision_engine.py test-integrity`.
    - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`).
 2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`, Workspace: `branch`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
-3. If Reviewer issues `CHANGES_REQUESTED`: Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds.
+3. If Reviewer issues `CHANGES_REQUESTED`: Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Action Reversibility
 1. Candidate branch enters single-lane rebase queue (`git rebase <TargetBranch>`). On conflict, execute `git rebase --abort`. Reschedule unit at most once ($R_{\text{rebase\_max}} = 1$) for implementer realignment; if it fails again, mark unit as `CONFLICT_ABORT`.
@@ -149,15 +154,17 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - True convergence: $\Delta I = 0$.
    - Patch oscillation: execute the decision engine:
      ```bash
-     python ./scripts/decision_engine.py diff-hash --diff-file <candidate_diff> --history-file .workflow_state.json
+     python skills/verify-and-fix/scripts/decision_engine.py diff-hash --diff-file <candidate_diff> --history-file .workflow_state.json
      ```
      If `is_oscillating == true`, halt immediately with `STATUS_OSCILLATION_DETECTED`.
    - Iteration cap: $X = 3$.
-2. If continuing to Iteration $N+1$:
+2. State update & tracking:
+   - Capture `current_hash` from `diff-hash` and append it to `"patch_history"` in `.workflow_state.json`.
+3. If continuing to Iteration $N+1$:
    - Compact state delta into `.workflow_state.json`.
-   - For all non-actionable findings (including `UNVERIFIED`, `BLOCKED`, and ceiling-exhausted `FAILED_CEILING_REACHED` candidates), compute deterministic tombstone signatures:
+   - For all non-actionable findings (including `UNVERIFIED`, `BLOCKED`, `FAILED_CEILING_REACHED`, `FAILED_REVIEW`, and `CONFLICT_ABORT`), compute deterministic tombstone signatures:
      ```bash
-     python ./scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>
+     python skills/verify-and-fix/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>
      ```
-     Append all resulting `signature_hash` values to `unverified_tombstones` in `.workflow_state.json` so downstream auditors suppress them.
+     Append all resulting objects `{"file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json` so downstream auditors suppress them.
    - Loop back to Step 2.

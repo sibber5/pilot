@@ -54,13 +54,13 @@ Every SEARCH block must match existing file content byte-for-byte including whit
 - Run the designated reproduction command within the isolated worktree.
 - If reproduction fails: Inspect output, refine the patch in `<scratchpad>`, and re-test (within the 8-turn ceiling).
 - If reproduction passes: Verify that no lint or syntax errors were introduced.
-</instructions>
 
 ### 4. Output Contract & Delivery
 Emit your final result strictly within `<output>...</output>` tags conforming to the `ImplementerOutputContract` JSON Schema.
 If running as a delegated subagent in Antigravity CLI, you MUST immediately call the `send_message` tool with:
 - `Recipient`: The parent orchestrator conversation ID (provided in your prompt).
 - `Message`: The exact JSON payload emitted inside `<output>`.
+</instructions>
 
 ```json
 {
@@ -95,6 +95,7 @@ If running as a delegated subagent in Antigravity CLI, you MUST immediately call
     "work_unit_id",
     "finding_id",
     "modified_files",
+    "modified_symbols",
     "unified_diff",
     "test_verification",
     "turns_consumed"
@@ -105,8 +106,8 @@ If running as a delegated subagent in Antigravity CLI, you MUST immediately call
 
 ---
 
-## Operational Invariants Recap
+<invariants_summary>
 1. Confine modifications strictly to assigned files and AST symbols; preserve all existing comments and formatting.
 2. Emit code edits strictly as anchored search/replace blocks (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
 3. Verify fixes empirically within the isolated worktree; rollback and exit if the 8-turn ceiling is reached.
-```
+</invariants_summary>

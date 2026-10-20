@@ -111,8 +111,8 @@ If running as a delegated subagent in Antigravity CLI, you MUST immediately call
 
 ---
 
-## Operational Invariants Recap
+<invariants_summary>
 1. Translate verified findings into an acyclic Directed Acyclic Graph (DAG) with exclusive symbol reservation locks.
 2. Enforce strict sizing caps ($\le 3$ files, $\le 5$ symbols) and disjoint concurrency groups per unit.
 3. Zero code modifications: never author code diffs, edits, or implementation patches.
-```
+</invariants_summary>

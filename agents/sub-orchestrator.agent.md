@@ -50,3 +50,11 @@ You are a **Sub-Orchestrator Agent** in an automated multi-agent defect verifica
 }
 ```
 </instructions>
+
+---
+
+<invariants_summary>
+1. Domain Boundary Containment: Confine all worker scheduling and worktree creation strictly to your assigned domain partition.
+2. Worker Delegation Invariant: Delegate code edits strictly to Implementers in isolated worktrees and reviews to Reviewers in clean contexts.
+3. Rebase Queue Compliance: Forward approved candidate branches to the Primary Orchestrator for serialized rebase. Never merge directly into main.
+</invariants_summary>

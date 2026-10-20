@@ -4,5 +4,7 @@
 *.tmp
 __pycache__/
 node_modules/
-.agent_harness/
+# Allow tracking of synthesized test harnesses in zero-test repositories
+!.agent_harness/
+!.agent_harness/**
 
