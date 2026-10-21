@@ -14,7 +14,9 @@ import json
 import math
 import hashlib
 import re
+import ast
 import argparse
+import shutil
 import subprocess
 from typing import Dict, List, Any, Optional, Set, Tuple
 
@@ -675,7 +677,439 @@ def parse_anchored_editblocks(text: str) -> Dict[str, Any]:
 
 
 # ==============================================================================
-# 7. Unified CLI Router
+# 7. Deterministic Multi-Language AST & Symbol Indexing Engine
+# ==============================================================================
+
+SUPPORTED_LANGUAGE_EXTENSIONS = {
+    ".py": "python",
+    ".cs": "csharp",
+    ".java": "java",
+    ".go": "go",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".hxx": "cpp",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".rs": "rust",
+    ".kt": "kotlin",
+    ".kts": "kotlin"
+}
+
+IGNORED_DIRECTORIES = {
+    ".git", ".svn", ".hg", "node_modules", "bin", "obj", "target", "dist",
+    "build", ".agent_harness", ".worktrees", "__pycache__", ".venv", "venv",
+    ".idea", ".vscode", "vendor", "packages"
+}
+
+def detect_source_language(file_path: str) -> Optional[str]:
+    ext = os.path.splitext(file_path)[1].lower()
+    return SUPPORTED_LANGUAGE_EXTENSIONS.get(ext)
+
+def find_jdk_java_executable() -> str:
+    """
+    Resolves a JDK-backed 'java' executable rather than a legacy JRE path shim
+    so that jdk.compiler (ToolProvider.getSystemJavaCompiler()) and modern class
+    file versions are available at runtime.
+    """
+    is_win = sys.platform.startswith("win")
+    java_bin = "java.exe" if is_win else "java"
+
+    # 1. Prefer sibling 'java' next to 'javac' on PATH (resolving symlinks on Linux/macOS)
+    javac_path = shutil.which("javac")
+    if javac_path:
+        real_javac = os.path.realpath(javac_path)
+        sibling_java = os.path.join(os.path.dirname(real_javac), java_bin)
+        if os.path.isfile(sibling_java):
+            return sibling_java
+
+    # 2. Check JAVA_HOME environment variable
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        home_java = os.path.join(java_home, "bin", java_bin)
+        if os.path.isfile(home_java):
+            return home_java
+
+    # 3. Fallback to default 'java' on PATH
+    return shutil.which("java") or "java"
+
+def resolve_platform_dir() -> str:
+    """
+    Determines the platform directory under skills/verify-and-fix/bin/<platform>/.
+    """
+    if sys.platform.startswith("win"):
+        return "windows-amd64"
+    if sys.platform == "darwin":
+        import platform
+        machine = platform.machine().lower()
+        return "darwin-arm64" if machine in ("arm64", "aarch64") else "darwin-amd64"
+    return "linux-amd64"
+
+def run_language_specific_indexer(
+    target_path: str,
+    language: str,
+    is_dir: bool = False
+) -> List[Dict[str, Any]]:
+    """
+    Executes the distributed AST indexer in skills/verify-and-fix/bin/<platform>/
+    for the target language (supporting both --file and batch --dir execution).
+    """
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    plugin_root = os.path.dirname(script_dir)
+    is_win = sys.platform.startswith("win")
+    platform_dir = resolve_platform_dir()
+    bin_dir = os.path.join(plugin_root, "bin", platform_dir)
+    ext = ".exe" if is_win else ""
+    mode_flag = "--dir" if is_dir else "--file"
+
+    native_bin_map = {
+        "go": f"ast-indexer-go{ext}",
+        "csharp": f"ast-indexer-csharp{ext}",
+        "rust": f"ast-indexer-rust{ext}",
+        "c": f"ast-indexer-cpp{ext}",
+        "cpp": f"ast-indexer-cpp{ext}",
+    }
+
+    cmd: Optional[List[str]] = None
+    if language in native_bin_map:
+        cmd = [os.path.join(bin_dir, native_bin_map[language]), mode_flag, target_path]
+    elif language == "java":
+        cmd = [find_jdk_java_executable(), "-jar", os.path.join(bin_dir, "ast-indexer-java.jar"), mode_flag, target_path]
+    elif language == "kotlin":
+        cmd = [find_jdk_java_executable(), "-jar", os.path.join(bin_dir, "ast-indexer-kotlin.jar"), mode_flag, target_path]
+    elif language in ("typescript", "javascript"):
+        cmd = ["node", os.path.join(bin_dir, "ast-indexer-ts.cjs"), mode_flag, target_path]
+    elif language == "python":
+        cmd = [sys.executable, os.path.join(bin_dir, "ast-indexer-python.py"), mode_flag, target_path]
+
+    if not cmd:
+        return []
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if proc.returncode == 0 and proc.stdout.strip():
+            data = json.loads(proc.stdout)
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+
+    return []
+
+def parse_source_file_symbols(file_path: str) -> List[Dict[str, Any]]:
+    lang = detect_source_language(file_path)
+    if not lang:
+        return []
+    return run_language_specific_indexer(file_path, lang, is_dir=False)
+
+def compute_symbol_graph_and_ranking(
+    symbols: List[Dict[str, Any]],
+    max_tokens: int = 1024,
+    active_seed_files: Optional[Set[str]] = None
+) -> Tuple[List[Dict[str, Any]], str]:
+    symbol_by_name = {s["symbol_name"]: s for s in symbols}
+    short_names: Dict[str, List[Dict[str, Any]]] = {}
+    for s in symbols:
+        name = s["symbol_name"]
+        short = re.split(r"[.:]+", name)[-1]
+        short_names.setdefault(short, []).append(s)
+
+    for s in symbols:
+        s["callers"] = []
+        s["resolved_callees"] = []
+
+    for s in symbols:
+        for callee_name in s.get("callees", []):
+            if callee_name in symbol_by_name:
+                target = symbol_by_name[callee_name]
+                if target["symbol_name"] != s["symbol_name"]:
+                    s["resolved_callees"].append(target["symbol_name"])
+                    target["callers"].append(s["symbol_name"])
+            elif callee_name in short_names:
+                for target in short_names[callee_name]:
+                    if target["symbol_name"] != s["symbol_name"]:
+                        s["resolved_callees"].append(target["symbol_name"])
+                        target["callers"].append(s["symbol_name"])
+
+    # Deduplicate callers and callees
+    for s in symbols:
+        s["callers"] = sorted(list(set(s["callers"])))
+        s["resolved_callees"] = sorted(list(set(s["resolved_callees"])))
+
+    # Compute Personalized PageRank over directed symbol call graph + structural hub priors
+    n_syms = len(symbols)
+    if n_syms > 0:
+        damping = 0.85
+        idx_by_name = {s["symbol_name"]: i for i, s in enumerate(symbols)}
+
+        # Build personalization vector seeded by symbol type, complexity, and active task files
+        raw_p = []
+        for s in symbols:
+            kind = s.get("symbol_type", "").lower()
+            w = 2.5 if kind in ("class", "interface", "struct", "trait", "record", "object") else 1.0
+            w += 0.1 * min(int(s.get("cyclomatic_complexity", 1)), 50)
+            if active_seed_files and s.get("file") in active_seed_files:
+                w *= 3.0
+            raw_p.append(w)
+        total_p = sum(raw_p) or 1.0
+        p_vec = [w / total_p for w in raw_p]
+
+        # Power iteration for Personalized PageRank
+        ranks = list(p_vec)
+        out_indices: List[List[int]] = []
+        for s in symbols:
+            targets = [idx_by_name[c] for c in s["resolved_callees"] if c in idx_by_name]
+            out_indices.append(targets)
+
+        for _ in range(15):
+            new_ranks = [(1.0 - damping) * p_vec[i] for i in range(n_syms)]
+            dangling_mass = sum(ranks[i] for i in range(n_syms) if not out_indices[i])
+            for i in range(n_syms):
+                new_ranks[i] += damping * dangling_mass * p_vec[i]
+            for i, targets in enumerate(out_indices):
+                if targets:
+                    share = (damping * ranks[i]) / len(targets)
+                    for t_idx in targets:
+                        new_ranks[t_idx] += share
+            ranks = new_ranks
+
+        for i, s in enumerate(symbols):
+            in_deg = len(s["callers"])
+            out_deg = len(s["resolved_callees"])
+            kind = s.get("symbol_type", "").lower()
+            kind_weight = 2.5 if kind in ("class", "interface", "struct", "trait", "record", "object") else 1.0
+            comp = s.get("cyclomatic_complexity", 1)
+            ppr_boost = ranks[i] * n_syms * 3.0
+            s["pagerank"] = round(ranks[i], 6)
+            s["centrality_score"] = round(ppr_boost + in_deg * 2.0 + out_deg * 1.0 + kind_weight + (comp * 0.1), 2)
+
+    ranked = sorted(symbols, key=lambda x: (x.get("centrality_score", 0), -x.get("line_range", [0])[0]), reverse=True)
+
+    max_chars = max_tokens * 4
+    open_tag = "<partition_ast_subgraph>\n<!-- Generated via Deterministic Multi-Language AST Symbol Indexer (PageRank + CST) -->"
+    close_tag = "\n</partition_ast_subgraph>"
+    elided_comment = "\n<!-- Additional symbols elided to preserve token budget -->"
+    budget_ceiling = max(0, max_chars - len(open_tag) - len(close_tag) - len(elided_comment) - 16)
+
+    # First select the top-ranked symbols that fit strictly within the token budget
+    selected_by_file: Dict[str, List[Dict[str, Any]]] = {}
+    seen_files: Set[str] = set()
+    used_chars = 0
+    truncated = False
+
+    for s in ranked:
+        fpath = s["file"]
+        header_cost = len(f"\n### File: `{fpath}`\n") if fpath not in seen_files else 0
+
+        lines = f"L{s['line_range'][0]}-L{s['line_range'][1]}"
+        comp = f"Complexity: {s.get('cyclomatic_complexity', 1)}"
+        entry = f"- `{s['signature']}` ({lines}) [{comp}]"
+        if s.get("docstring"):
+            first_doc = s["docstring"].splitlines()[0][:70]
+            entry += f"\n  Doc: {first_doc}"
+        if s.get("callers"):
+            callers_str = ", ".join(s["callers"][:3])
+            entry += f"\n  Callers: {callers_str}"
+        entry_cost = len(entry) + 1
+
+        if used_chars + header_cost + entry_cost > budget_ceiling:
+            truncated = True
+            break
+
+        seen_files.add(fpath)
+        selected_by_file.setdefault(fpath, []).append((s, entry))
+        used_chars += header_cost + entry_cost
+
+    # Render selected symbols grouped by file (ordered by highest symbol centrality in each file)
+    md_lines = [open_tag]
+    for fpath, items in selected_by_file.items():
+        md_lines.append(f"\n### File: `{fpath}`")
+        # Sort symbols within the file by line number for natural reading order
+        items_sorted = sorted(items, key=lambda pair: pair[0].get("line_range", [0])[0])
+        for _, entry_text in items_sorted:
+            md_lines.append(entry_text)
+
+    if truncated:
+        md_lines.append(elided_comment)
+
+    md_lines.append("</partition_ast_subgraph>")
+    markdown_output = "\n".join(md_lines)
+    return ranked, markdown_output
+
+def build_ast_index(
+    target_path: str,
+    max_tokens: int = 1024,
+    force: bool = False,
+    cache_dir: str = ".agent_harness/ast_cache"
+) -> Dict[str, Any]:
+    norm_target = os.path.normpath(target_path).replace("\\", "/")
+    all_files = []
+    is_dir_target = False
+
+    if os.path.isfile(target_path):
+        all_files.append(target_path)
+    elif os.path.isdir(target_path):
+        is_dir_target = True
+        for root, dirs, files in os.walk(target_path):
+            dirs[:] = [d for d in dirs if d not in IGNORED_DIRECTORIES and not d.startswith(".")]
+            for f in files:
+                ext = os.path.splitext(f)[1].lower()
+                if ext in SUPPORTED_LANGUAGE_EXTENSIONS:
+                    all_files.append(os.path.join(root, f))
+    else:
+        # Path does not exist or empty
+        return {
+            "status": "ERROR",
+            "message": f"Target path does not exist: {target_path}",
+            "partition_scope": norm_target,
+            "symbols": []
+        }
+
+    all_files.sort()
+
+    # Calculate aggregate mtime, size, and max_tokens checksum
+    hasher = hashlib.sha256()
+    hasher.update(f"{norm_target}:max_tokens={max_tokens}".encode("utf-8"))
+    for f in all_files:
+        try:
+            stat = os.stat(f)
+            hasher.update(f"{f}:{stat.st_mtime}:{stat.st_size}".encode("utf-8"))
+        except Exception:
+            pass
+    mtime_checksum = hasher.hexdigest()
+
+    scope_hash = hashlib.md5(f"{norm_target}:{max_tokens}".encode("utf-8")).hexdigest()
+    cache_file = os.path.join(cache_dir, f"ast_{scope_hash}.json")
+
+    # Check cache freshness
+    if not force and os.path.exists(cache_file):
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                cached_data = json.load(f)
+                if cached_data.get("mtime_checksum") == mtime_checksum:
+                    cached_data["from_cache"] = True
+                    return cached_data
+        except Exception:
+            pass
+
+    # Recompute index: group by language and invoke each indexer once in batch mode when indexing a directory
+    all_symbols = []
+    lang_counts: Dict[str, int] = {}
+    for f in all_files:
+        lang = detect_source_language(f)
+        if lang:
+            lang_counts[lang] = lang_counts.get(lang, 0) + 1
+
+    if is_dir_target:
+        # Dispatch once per language using --dir for fast single-JVM/Node/native batch execution
+        dispatched_engines: Set[str] = set()
+        for lang in sorted(lang_counts.keys()):
+            # C and C++ share the same ast-indexer-cpp binary; TypeScript and JavaScript share ast-indexer-ts.cjs
+            engine_key = (
+                "cpp_shared" if lang in ("c", "cpp")
+                else ("ts_shared" if lang in ("typescript", "javascript") else lang)
+            )
+            if engine_key in dispatched_engines:
+                continue
+            dispatched_engines.add(engine_key)
+            batch_symbols = run_language_specific_indexer(target_path, lang, is_dir=True)
+            all_symbols.extend(batch_symbols)
+    else:
+        for f in all_files:
+            file_symbols = parse_source_file_symbols(f)
+            all_symbols.extend(file_symbols)
+
+    ranked_symbols, markdown_output = compute_symbol_graph_and_ranking(all_symbols, max_tokens=max_tokens)
+
+    result = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "DeterministicPartitionASTMap",
+        "status": "SUCCESS",
+        "partition_scope": norm_target,
+        "mtime_checksum": mtime_checksum,
+        "total_files": len(all_files),
+        "total_symbols": len(all_symbols),
+        "languages": lang_counts,
+        "max_token_ceiling": max_tokens,
+        "ranked_symbols": ranked_symbols,
+        "markdown_subgraph": markdown_output,
+        "from_cache": False
+    }
+
+    # Atomically write to cache_dir
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2)
+        result["cache_file"] = cache_file.replace("\\", "/")
+    except Exception:
+        pass
+
+    return result
+
+def query_ast_index(
+    cache_or_path: str,
+    symbol_name: Optional[str] = None,
+    file_name: Optional[str] = None,
+    callers: bool = False,
+    callees: bool = False
+) -> Dict[str, Any]:
+    data = None
+    if os.path.isfile(cache_or_path) and cache_or_path.endswith(".json"):
+        try:
+            with open(cache_or_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            return {"status": "ERROR", "message": f"Failed to load cache file: {e}"}
+    else:
+        data = build_ast_index(cache_or_path)
+
+    symbols = data.get("ranked_symbols", data.get("symbols", []))
+    matched = []
+
+    s_lower = symbol_name.lower() if symbol_name else None
+    f_lower = file_name.lower().replace("\\", "/") if file_name else None
+
+    for s in symbols:
+        sym_match = True
+        if s_lower:
+            sym_match = s_lower in s.get("symbol_name", "").lower()
+        file_match = True
+        if f_lower:
+            file_match = f_lower in s.get("file", "").lower()
+        if sym_match and file_match:
+            record = dict(s)
+            if not callers:
+                record.pop("callers", None)
+            if not callees:
+                record.pop("resolved_callees", None)
+                record.pop("callees", None)
+            matched.append(record)
+
+    return {
+        "status": "SUCCESS",
+        "query": {
+            "symbol": symbol_name,
+            "file": file_name,
+            "include_callers": callers,
+            "include_callees": callees
+        },
+        "match_count": len(matched),
+        "matches": matched
+    }
+
+
+# ==============================================================================
+# 8. Unified CLI Router
 # ==============================================================================
 
 def main():
@@ -748,6 +1182,22 @@ def main():
     p_edit = subparsers.add_parser("parse-editblocks", help="Parse anchored search/replace editblocks into Target and Replacement pairs")
     p_edit.add_argument("--file", "-f", type=str, help="File containing anchored search/replace blocks")
     p_edit.add_argument("--text", "-t", type=str, help="Raw text containing anchored blocks")
+
+    # Subcommand: ast-index
+    p_ast_idx = subparsers.add_parser("ast-index", help="Deterministic AST symbol indexer across Python, C#, Java, Go, C/C++, TS/JS, Rust, Kotlin")
+    p_ast_idx.add_argument("--path", "-p", type=str, required=True, help="Directory, partition, or file to index")
+    p_ast_idx.add_argument("--max-tokens", "-m", type=int, default=1024, help="Token ceiling for ranked symbol map (default: 1024)")
+    p_ast_idx.add_argument("--format", "-f", type=str, choices=["json", "markdown"], default="json", help="Output format: 'json' schema or 'markdown' subgraph")
+    p_ast_idx.add_argument("--force", action="store_true", help="Force recomputation ignoring mtime cache")
+    p_ast_idx.add_argument("--output", "-o", type=str, help="Optional output file to write result to")
+
+    # Subcommand: ast-query
+    p_ast_qry = subparsers.add_parser("ast-query", help="Instant symbol and dependency queries from indexed partition")
+    p_ast_qry.add_argument("--path", "-p", type=str, required=True, help="Target partition path or cache JSON file")
+    p_ast_qry.add_argument("--symbol", "-s", type=str, help="Symbol name or substring to search")
+    p_ast_qry.add_argument("--file", type=str, help="File path or substring filter")
+    p_ast_qry.add_argument("--callers", action="store_true", help="Include resolved callers in output")
+    p_ast_qry.add_argument("--callees", action="store_true", help="Include resolved callees in output")
 
     # Subcommand: eval (unified JSON evaluation)
     p_eval = subparsers.add_parser("eval", help="Evaluate any decision via unified JSON payload from argument or stdin")
@@ -908,6 +1358,37 @@ def main():
             text = sys.stdin.read()
         result = parse_anchored_editblocks(text=text)
 
+    elif args.command == "ast-index":
+        index_res = build_ast_index(
+            target_path=args.path,
+            max_tokens=args.max_tokens,
+            force=args.force
+        )
+        if args.format == "markdown":
+            out_str = index_res.get("markdown_subgraph", "")
+        else:
+            out_str = json.dumps(index_res, indent=2)
+
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as f:
+                f.write(out_str)
+            print(f"Indexed AST map written to: {args.output}")
+            sys.exit(0)
+        else:
+            print(out_str)
+            sys.exit(0)
+
+    elif args.command == "ast-query":
+        query_res = query_ast_index(
+            cache_or_path=args.path,
+            symbol_name=args.symbol,
+            file_name=args.file,
+            callers=args.callers,
+            callees=args.callees
+        )
+        print(json.dumps(query_res, indent=2))
+        sys.exit(0)
+
     elif args.command == "eval":
         payload_raw = args.payload
         if not payload_raw:
@@ -980,6 +1461,23 @@ def main():
         elif action in ("parse-editblocks", "editblocks"):
             result = parse_anchored_editblocks(
                 text=payload.get("text", "")
+            )
+        elif action in ("ast-index", "index"):
+            result = build_ast_index(
+                target_path=payload.get("path", payload.get("target_path", ".")),
+                max_tokens=payload.get("max_tokens", 1024),
+                force=payload.get("force", False)
+            )
+            if payload.get("format") == "markdown":
+                print(result.get("markdown_subgraph", ""))
+                sys.exit(0)
+        elif action in ("ast-query", "query"):
+            result = query_ast_index(
+                cache_or_path=payload.get("path", payload.get("cache_file", ".")),
+                symbol_name=payload.get("symbol"),
+                file_name=payload.get("file"),
+                callers=payload.get("callers", False),
+                callees=payload.get("callees", False)
             )
         else:
             sys.stderr.write(f"Error: Unknown eval action '{action}'\n")

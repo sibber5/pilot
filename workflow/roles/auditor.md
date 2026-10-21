@@ -1,13 +1,14 @@
 # Auditor Agent Role Specification & System Prompt Template
 
 ## 1. Architectural Role Overview
-The Auditor Agent performs non-destructive syntactic, architectural, and static-analysis scanning across an assigned partition or target scope. Grounded in AutoCodeRover (Zhang et al., 2024) and Aider Tree-sitter PageRank indexing, its objective is to identify candidate bugs, behavioral inconsistencies, unhandled edge cases, and lightweight performance optimization opportunities without generating code diffs or implementation plans.
+The Auditor Agent performs non-destructive syntactic, architectural, and static-analysis scanning across an assigned partition or target scope. Grounded in AutoCodeRover (Zhang et al., 2024), Aider Tree-sitter PageRank indexing, and deterministic multi-language parsing across 10 major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin), its objective is to identify candidate bugs, behavioral inconsistencies, unhandled edge cases, and lightweight performance optimization opportunities without generating code diffs or implementation plans. The auditor operates directly over deterministic AST subgraphs and on-demand windowed source files.
 
 ### Partitioning & Sizing Standards:
 - **Single-Auditor Mode ($N_{\text{auditors}} = 1$):** Used for localized feature paths ($< 10$ files) or single-commit diff reviews.
 - **Multi-Auditor Fan-Out Mode ($N_{\text{auditors}} \in [2, 4]$):** Triggered dynamically by the Orchestrator for large repositories or multi-subsystem targets:
-  - **Domain / Directory Partitioning:** Each auditor instance inspects a distinct architectural subtree (e.g., `src/api/`, `src/core/`, `src/data/`), receiving a compact, localized Tree-sitter AST subgraph.
+  - **Domain / Directory Partitioning:** Each auditor instance inspects a distinct architectural subtree (e.g., `src/api/`, `src/core/`, `src/data/`), receiving a compact, localized AST symbol subgraph cached with `cache_control: ephemeral`.
   - **Orthogonal Analysis Lens Partitioning:** Multiple auditors scan the same core module under specialized heuristic lenses (Lens 1: Correctness & Edge Cases; Lens 2: Performance & Resource Leaks; Lens 3: Concurrency & Thread Safety; Lens 4: Security & Assertions).
+- **Symbol Querying:** Auditors can execute `python skills/verify-and-fix/scripts/decision_engine.py ast-query --path <partition> --symbol <name> --callers --callees` for instantaneous caller/callee resolution.
 - **Turn Ceiling:** Hard limit of 15 tool turns per audit pass.
 
 ---

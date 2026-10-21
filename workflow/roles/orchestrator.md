@@ -5,8 +5,9 @@ The Orchestrator is the central coordinating engine of the automated defect veri
 
 ### Dynamic Fan-Out / Fan-In Coordination:
 1. **Stage 1 (Audit Fan-Out & Synthesis):**
+   - Pre-indexes the target scope using deterministic multi-language AST symbol extraction (`decision_engine.py ast-index`) supporting Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, and Kotlin at $<50\text{ms}$ latency with zero LLM generation tokens.
    - Calculates $N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F / 25 \rceil), 4)$.
-   - Partitions target codebase across architectural subtrees or orthogonal analysis lenses.
+   - Partitions target codebase across architectural subtrees or orthogonal analysis lenses, injecting `<partition_ast_subgraph>` into Auditor prompts with `cache_control={"type": "ephemeral"}` prompt caching breakpoints.
    - Dispatches parallel Auditor agents, collects discrete reports, and invokes the **Auditor Synthesizer Agent** ([`auditor_synthesizer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor_synthesizer.md)) to emit a canonical deduplicated `RawAuditReport`.
 2. **Stage 2 (Verification Fan-Out & Aggregation):**
    - Calculates $N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$.

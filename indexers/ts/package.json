@@ -1,0 +1,11 @@
+{
+  "name": "ast-indexer-ts",
+  "version": "1.0.0",
+  "description": "TypeScript and JavaScript AST symbol indexer using the official TypeScript Compiler API",
+  "main": "indexer.js",
+  "type": "commonjs",
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  }
+}

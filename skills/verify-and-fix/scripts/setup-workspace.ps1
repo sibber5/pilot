@@ -68,13 +68,19 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "Local integration branch '$IntegrationBranch' is present."
 }
 
-# 6. Ensure .agent_harness/ directory exists
+# 6. Ensure .agent_harness/ and .agent_harness/ast_cache/ directories exist
 if (-not $SkipHarnessDir) {
     if (-not (Test-Path ".agent_harness")) {
         Write-Host "Creating target .agent_harness/ directory for zero-test reproduction scripts..."
         New-Item -ItemType Directory -Path ".agent_harness" -Force | Out-Null
     } else {
         Write-Host "Target .agent_harness/ directory is present."
+    }
+    if (-not (Test-Path ".agent_harness/ast_cache")) {
+        Write-Host "Creating target .agent_harness/ast_cache/ directory for deterministic AST caching..."
+        New-Item -ItemType Directory -Path ".agent_harness/ast_cache" -Force | Out-Null
+    } else {
+        Write-Host "Target .agent_harness/ast_cache/ directory is present."
     }
 }
 

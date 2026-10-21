@@ -93,7 +93,7 @@ Autonomous execution of untrusted reproduction code presents security and enviro
   ```powershell
   # Windows PowerShell Workspace Clean
   git reset --hard HEAD
-  git clean -fdx --exclude=.agent_cache
+  git clean -fdx --exclude=.agent_cache --exclude=.agent_harness --exclude=.workflow_state.json
   ```
   Implementers should always operate on temporary Git branches or dedicated Git worktrees (`git worktree add ../temp-worktree`) to eliminate collateral blast radius on the primary branch.
 

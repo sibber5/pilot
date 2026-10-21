@@ -26,7 +26,7 @@ The architecture is organized modularly into specialized role specifications and
 The workflow is launchable natively via the [`skills/verify-and-fix/SKILL.md`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md) skill (invoked via `/verify-and-fix` in conversational sessions or `--prompt "/verify-and-fix"` in CI) and powered by specialized harness subagents in [`agents/`](file:///C:/Users/ghass/Desktop/workflow-setup/agents/), decoupled from specific IDEs through Model Context Protocol (MCP) tool interfaces, universal JSON agent contracts, and a durable state machine.
 
 ### Core Lifecycle Stages
-1. **Stage 1: Audit Fan-Out & Deduplication Synthesis:** Dynamically partitions the codebase and spawns up to 4 parallel Auditor agents. An Auditor Synthesizer correlates AST symbol intersections, boosts confidence on corroborated issues, suppresses known false-positive tombstones, and outputs a canonical `RawAuditReport`.
+1. **Stage 1: Deterministic Multi-Language AST Pre-Indexing, Audit Fan-Out & Deduplication Synthesis:** Deterministically pre-indexes target partitions across 10 major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin) into `.agent_harness/ast_cache/` in $<50\text{ms}$ with zero LLM generation tokens. Dynamically partitions the codebase and spawns up to 4 parallel Auditor agents with cached `<partition_ast_subgraph>` prefixes. An Auditor Synthesizer correlates AST symbol intersections, boosts confidence on corroborated issues, suppresses known false-positive tombstones, and outputs a canonical `RawAuditReport`.
 2. **Stage 2: Parallel Empirical Verification Pool:** Spawns up to 4 concurrent Verifier agents in dedicated isolated worktrees. Uses existing test runners or autonomously authors standalone scripts in `.agent_harness/`. Results are unified: `CONFIRMED` advance to Stage 3; `UNVERIFIED` are permanently dropped and added to the Unverified Tombstone Registry; `BLOCKED` findings trigger human escalation.
 3. **Stage 3: Planning & Sub-Orchestration (Dynamic Complexity Routing):** Evaluates the composite Task Complexity Metric ($T_C$). Localized fixes ($T_C < 1.5$) bypass planning entirely for direct implementation via `DirectImplementationManifest`. Complex cross-module refactors ($T_C \ge 1.5$) trigger a Planner Agent to construct an acyclic DAG with AST symbol reservations. When confirmed findings span $\ge 2$ decoupled architectural domains or workload volume $M \ge 6$, the Primary Orchestrator dynamically instantiates Sub-Orchestrator agents to oversee worker dispatch and review across domain partitions.
 4. **Stage 4: Implementation (Scoped Patching):** Concurrent or serialized Implementer agents apply anchored search/replace edits within isolated Git worktrees, strictly bounded by blast-radius limits ($\le 3$ files, $\le 5$ symbols) and AST symbol locks.
@@ -149,12 +149,13 @@ Every agent role is defined with explicit operational boundaries, tool access co
 
 ## 3. End-to-End Flow
 
-### Stage 1: Audit Fan-Out & Deduplication Synthesis
+### Stage 1: Deterministic Multi-Language AST Pre-Indexing, Audit Fan-Out & Deduplication Synthesis
 - **Input:** Target codebase, feature directory, or commit range (`git diff A..B`).
 - **Execution:**
-  1. The Orchestrator calculates $N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F / 25 \rceil), 4)$ and selects partitioning strategy (Subsystems vs. Analysis Lenses).
-  2. Dispatches $N_{\text{auditors}}$ concurrent Auditor agents with localized AST subgraphs and the `<suppressed_candidates>` tombstone list.
-  3. When all auditors complete, the **Auditor Synthesizer Agent** correlates AST symbol intersections, merges duplicate findings, boosts corroborated confidence scores, and emits a single canonical `RawAuditReport`.
+  1. The Orchestrator pre-indexes the target scope via `decision_engine.py ast-index`, building the symbol graph, computing centrality, and generating ephemeral cached symbol subgraphs across 10 major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin) into `.agent_harness/ast_cache/`.
+  2. The Orchestrator calculates $N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F / 25 \rceil), 4)$ and selects partitioning strategy (Subsystems vs. Analysis Lenses).
+  3. Dispatches $N_{\text{auditors}}$ concurrent Auditor agents with localized `<partition_ast_subgraph>` blocks (cached with `cache_control: ephemeral` at a 90% read discount) and the `<suppressed_candidates>` tombstone list. Auditors utilize `decision_engine.py ast-query` for targeted symbol/caller lookups.
+  4. When all auditors complete, the **Auditor Synthesizer Agent** correlates AST symbol intersections, merges duplicate findings, boosts corroborated confidence scores, and emits a single canonical `RawAuditReport`.
 - **Transition Contract:**
   - If `len(RawAuditReport.findings) == 0`:
     - In Iteration 1: Immediately terminates with `STATUS_NO_FINDINGS_DISCOVERED`.

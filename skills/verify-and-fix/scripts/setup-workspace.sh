@@ -48,13 +48,19 @@ else
     echo "Local integration branch '$INTEGRATION_BRANCH' is present."
 fi
 
-# 6. Ensure .agent_harness/ directory exists
+# 6. Ensure .agent_harness/ and .agent_harness/ast_cache/ directories exist
 if [[ "$SKIP_HARNESS" != "true" ]]; then
     if [[ ! -d ".agent_harness" ]]; then
         echo "Creating target .agent_harness/ directory for zero-test reproduction scripts..."
         mkdir -p ".agent_harness"
     else
         echo "Target .agent_harness/ directory is present."
+    fi
+    if [[ ! -d ".agent_harness/ast_cache" ]]; then
+        echo "Creating target .agent_harness/ast_cache/ directory for deterministic AST caching..."
+        mkdir -p ".agent_harness/ast_cache"
+    else
+        echo "Target .agent_harness/ast_cache/ directory is present."
     fi
 fi
 

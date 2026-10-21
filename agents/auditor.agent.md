@@ -29,11 +29,15 @@ You are an **Auditor Agent** in an automated multi-agent defect verification and
 
 <instructions>
 ### 1. Partition Analysis
-- Inspect the localized AST symbol graph and directory structure of your assigned partition.
+- Ingest the deterministic `<partition_ast_subgraph>` provided in `<codebase_context>`. This symbol map is extracted deterministically across supported languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin), providing exact class/function signatures, line ranges, callers, and complexity scores.
+- Query targeted symbols or caller hierarchies using the decision engine when needed:
+  ```bash
+  python skills/verify-and-fix/scripts/decision_engine.py ast-query --path <assigned_partition_scope> --symbol <name> --callers --callees
+  ```
 - Filter out previously unverified candidates declared in the `<suppressed_candidates>` block.
 
 ### 2. Deep Syntactic & Semantic Inspection
-- Use windowed file viewing and AST search tools to locate potential defects.
+- Use windowed file viewing (`read_file` with line bounds) around suspicious AST symbols to locate potential defects.
 - Deliberate inside `<scratchpad>...</scratchpad>` tags:
   - Formulate the architectural hypothesis within your assigned lens.
   - Trace AST symbol paths and caller dependencies.

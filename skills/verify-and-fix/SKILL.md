@@ -75,7 +75,13 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - **Commit / Diff Mode:** Scoped to a git diff range (e.g. `main..HEAD`).
 2. Detect directory-scoped toolchains (`pyproject.toml`, `package.json`, `Cargo.toml`, `*.sln`, `go.mod`).
 3. Check for existing test suites. If absent, set `TEST_MODE = SYNTHESIZED_HARNESS`.
-4. Initialize target workspace using [setup-workspace script](skills/verify-and-fix/scripts/setup-workspace.ps1) (or [`setup-workspace.sh`](skills/verify-and-fix/scripts/setup-workspace.sh) on POSIX) to validate git hygiene, verify worktree support, establish integration branch `workflow/candidate-fixes`, and ensure `.agent_harness/` is prepared. Initialize or update `.workflow_state.json`.
+4. Initialize target workspace using [setup-workspace script](skills/verify-and-fix/scripts/setup-workspace.ps1) (or [`setup-workspace.sh`](skills/verify-and-fix/scripts/setup-workspace.sh) on POSIX) to validate git hygiene, verify worktree support, establish integration branch `workflow/candidate-fixes`, ensure `.agent_harness/` and `.agent_harness/ast_cache/` are prepared, and initialize or update `.workflow_state.json`.
+5. **Deterministic Multi-Language AST Pre-Indexing (Zero LLM Tokens):**
+   Execute the decision engine to parse and index the target scope across all supported major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin):
+   ```bash
+   python skills/verify-and-fix/scripts/decision_engine.py ast-index --path <target_scope> --max-tokens 1024
+   ```
+   This constructs the symbol graph, computes PageRank centrality, and caches the ephemeral symbol map in `.agent_harness/ast_cache/` at $<50\text{ms}$ latency.
 
 ### Step 2: Stage 1 — Passive Audit & Fan-In Synthesis
 1. Execute the decision engine to determine the parallel Auditor pool size and partitioning strategy:
@@ -84,10 +90,15 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    ```
    Parse the returned `n_auditors` ($N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F_{\text{files}} / 25 \rceil), 4)$) and `strategy`.
 2. Partition scope according to the returned `strategy` (`DOMAIN_PARTITIONING` vs `ORTHOGONAL_LENSES` vs `SINGLE_AUDITOR`).
-3. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel (`invoke_subagent` with Role: `Auditor Agent`, TypeName: `auditor`) using [`agents/auditor.agent.md`](../../agents/auditor.agent.md). Pass active tombstone registry to `<suppressed_candidates>`.
-4. Enforce passive read-only operations (zero write tools, no diffs). Max 15 turns per auditor.
-5. If $N_{\text{auditors}} > 1$: Spawn **Auditor Synthesizer Subagent** (`invoke_subagent` with Role: `Auditor Synthesizer Agent`, TypeName: `auditor-synthesizer`) using [`agents/auditor-synthesizer.agent.md`](../../agents/auditor-synthesizer.agent.md) to perform AST symbol intersection matching, corroboration score boosting, contradiction handling, and schema validation into a canonical `RawAuditReport`.
-6. If zero findings are discovered: terminate with `STATUS_NO_FINDINGS_DISCOVERED` (Iteration 1) or `STATUS_CONVERGED` (Iteration > 1).
+3. For each partition, extract its compact AST subgraph:
+   ```bash
+   python skills/verify-and-fix/scripts/decision_engine.py ast-index --path <assigned_partition_scope> --format markdown --max-tokens 1024
+   ```
+   Inject the rendered `<partition_ast_subgraph>` into the Auditor's `<codebase_context>` with `cache_control={"type": "ephemeral"}` prefix breakpoint (unlocking 90% prompt caching discounts).
+4. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel (`invoke_subagent` with Role: `Auditor Agent`, TypeName: `auditor`) using [`agents/auditor.agent.md`](../../agents/auditor.agent.md). Pass active tombstone registry to `<suppressed_candidates>`. Auditors use `decision_engine.py ast-query` for targeted symbol and caller lookup.
+5. Enforce passive read-only operations (zero write tools, no diffs). Max 15 turns per auditor.
+6. If $N_{\text{auditors}} > 1$: Spawn **Auditor Synthesizer Subagent** (`invoke_subagent` with Role: `Auditor Synthesizer Agent`, TypeName: `auditor-synthesizer`) using [`agents/auditor-synthesizer.agent.md`](../../agents/auditor-synthesizer.agent.md) to perform AST symbol intersection matching, corroboration score boosting, contradiction handling, and schema validation into a canonical `RawAuditReport`.
+7. If zero findings are discovered: terminate with `STATUS_NO_FINDINGS_DISCOVERED` (Iteration 1) or `STATUS_CONVERGED` (Iteration > 1).
 
 ### Step 3: Stage 2 — Deterministic Parallel Verification
 1. Execute the decision engine to determine the Verifier worker pool size:

@@ -140,7 +140,36 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 
 ---
 
-## 4. Dynamic Concurrency & Symbol Reservation Locks
+## 4. Deterministic Multi-Language AST Symbol Indexing & Cache Protocol
+
+To provide structured architectural context without context saturation, the workflow employs a **Deterministic AST & Symbol Indexing Protocol** natively integrated into `decision_engine.py`.
+
+### 4.1 Supported Languages & Grammar Extraction
+The engine supports 10 major programming languages without external runtime dependencies:
+- **Python (`.py`):** Standard library `ast` parsing for classes, async/sync functions, decorators, arguments, docstrings, and call references.
+- **C# (`.cs`):** Namespaces, classes, interfaces, structs, records, enums, async/sync methods, properties, and XML `/// <summary>` docstrings.
+- **Java (`.java`):** Packages, classes, interfaces, records, enums, constructors, methods, and Javadoc `/** ... */` comments.
+- **Go (`.go`):** Package declarations, structs, interfaces, standalone functions, receiver methods (`func (r *Receiver) Method(...)`), and `//` doc comments.
+- **C / C++ (`.c`, `.h`, `.cpp`, `.hpp`, `.cc`, `.cxx`, `.hxx`):** Namespaces, classes, structs, functions, methods, operator overloads, and header declarations.
+- **TypeScript / JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`):** Classes, interfaces, type aliases, enums, functions, class methods, exported arrow functions, and JSDoc blocks.
+- **Rust (`.rs`):** Modules, structs, enums, traits, `impl` blocks, `fn` / `pub fn` functions, generics, and `///` doc comments.
+- **Kotlin (`.kt`, `.kts`):** Packages, classes, data classes, interfaces, objects, `fun` / `suspend fun` methods, and KDoc blocks.
+
+### 4.2 Centrality Ranking & Token-Budgeted Subgraphs
+1. **Symbol Dependency Graph:** Constructs directed caller/callee edges across all partition symbols.
+2. **Centrality Scoring:** Computes architectural hub importance:
+   $$\text{Score}(s) = 2.0 \cdot \text{InDegree}(s) + 1.0 \cdot \text{OutDegree}(s) + W_{\text{kind}}(s) + 0.1 \cdot \text{Complexity}(s)$$
+   where $W_{\text{kind}} = 2.5$ for classes, interfaces, traits, and structs ($1.0$ for functions/methods).
+3. **Token-Budget Packing:** Sorts symbols by score descending and formats a compact markdown block (`<partition_ast_subgraph>`) fitted strictly within the configured ceiling (default: 1,024 tokens $\approx 4,096$ characters).
+4. **Prompt Caching Placement:** Injected into Auditor system prompt `<codebase_context>` with `cache_control={"type": "ephemeral"}` prefix breakpoint (yielding a 90% read cost discount).
+
+### 4.3 Invalidation & Ephemeral Caching Lifecycle
+- Symbol indices are cached at `.agent_harness/ast_cache/ast_<partition_hash>.json`.
+- Cache validity is governed by an aggregate SHA256 checksum of file paths, modification times (`mtime`), and file sizes. Any file edit by an Implementer or external tool automatically invalidates the cache on the next run ($<35\text{ms}$ rebuild time).
+
+---
+
+## 5. Dynamic Concurrency & Symbol Reservation Locks
 1. **AST Symbol Reservation Lock:** Before dispatching an Implementer, the Orchestrator reserves write locks on target AST symbols and read locks on immediate callers.
 2. **Work Unit Sizing Cap:** Every individual work unit is strictly capped at $\le 3$ files and $\le 5$ AST symbols to prevent LLM focus degradation and context rot. Tasks exceeding these thresholds must be partitioned into sequential units by the Planner.
 3. **Execution Partitioning:**
@@ -151,7 +180,7 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 
 ---
 
-## 5. Infinite Agentic Loop (IAL) Breakers & Cycle Detection
+## 6. Infinite Agentic Loop (IAL) Breakers & Cycle Detection
 1. **Multi-Cycle Rolling Loop Detection:**  
    To intercept 1-cycle ($A \rightarrow A$), 2-cycle ($A \rightarrow B \rightarrow A \rightarrow B$), and 3-cycle alternating tool churn, the runtime monitors an 8-turn sliding history and returns structured loop metadata:
    ```python
@@ -177,7 +206,7 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 
 ---
 
-## 6. Prompt Caching Prefix Layout & Byte-Order Stability
+## 7. Prompt Caching Prefix Layout & Byte-Order Stability
 To maximize KV cache hit rates (90% input cost reduction, 85% TTFT reduction) on Anthropic and OpenAI models, prompts must follow an exact static-to-dynamic prefix order:
 ```
 ┌─────────────────────────────────────────────────────────────┐
