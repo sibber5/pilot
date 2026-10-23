@@ -56,6 +56,7 @@ If running as a delegated subagent, call the `send_message` tool with:
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>
 
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -70,7 +71,7 @@ If running as a delegated subagent, call the `send_message` tool with:
         "type": "object",
         "properties": {
           "unit_id": { "type": "string" },
-          "target_finding_id": { "type": "string" },
+          "finding_id": { "type": "string" },
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 5 },
           "symbol_reservation_locks": {
@@ -99,7 +100,7 @@ If running as a delegated subagent, call the `send_message` tool with:
         },
         "required": [
           "unit_id",
-          "target_finding_id",
+          "finding_id",
           "target_files",
           "target_symbols",
           "symbol_reservation_locks",
@@ -116,6 +117,7 @@ If running as a delegated subagent, call the `send_message` tool with:
   "additionalProperties": false
 }
 ```
+</output_contract>
 
 ---
 

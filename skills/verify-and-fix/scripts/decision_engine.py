@@ -175,7 +175,7 @@ def partition_work_units(
     unit_by_id = {}
 
     for idx, unit in enumerate(work_units):
-        unit_id = unit.get("unit_id") or unit.get("id") or f"UNIT-{idx+1:03d}"
+        unit_id = unit.get("unit_id") or unit.get("manifest_id") or unit.get("id") or f"UNIT-{idx+1:03d}"
         files = [str(f).strip().replace("\\", "/") for f in unit.get("target_files", []) if str(f).strip()]
         symbols = [str(s).strip() for s in unit.get("target_symbols", []) if str(s).strip()]
         dependencies = [str(d).strip() for d in unit.get("dependencies", []) if str(d).strip()]
@@ -847,8 +847,12 @@ def run_language_specific_indexer(
                 data = json.loads(proc.stdout)
                 if isinstance(data, list):
                     return data
-        except Exception:
-            pass
+            elif proc.returncode != 0 and proc.stderr:
+                sys.stderr.write(f"[WARN] AST indexer for {language} exited with code {proc.returncode}: {proc.stderr.strip()[:200]}\n")
+        except Exception as e:
+            sys.stderr.write(f"[WARN] Error executing AST indexer for {language}: {e}\n")
+    else:
+        sys.stderr.write(f"[WARN] No AST indexer binary found for language '{language}' in {bin_dir}\n")
 
     return []
 

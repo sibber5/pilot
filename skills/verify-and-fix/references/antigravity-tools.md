@@ -5,7 +5,7 @@ When the workflow specifies actions, use the corresponding Antigravity CLI nativ
 | Workflow Action | Antigravity CLI Tool | Usage Notes |
 | :--- | :--- | :--- |
 | **Register Subagent Type** | `define_subagent` | Dynamically register custom subagent types (`auditor`, `verifier`, etc.) if not pre-registered in harness configuration. |
-| **Dispatch Subagent** | `invoke_subagent` | Pass `TypeName` (registered type or `"self"` with role overrides), `Role`, `Prompt`, and `Workspace` (`"inherit"` for read-only auditor, `"branch"` for verifier/implementer). |
+| **Dispatch Subagent** | `invoke_subagent` | Pass `TypeName` (registered type or `"self"` with role overrides), `Role`, `Prompt`, and `Workspace` (`"inherit"` for access to repository root and `.worktrees/`, `"branch"` for isolated external clone). |
 | **Communicate with Subagent** | `send_message` | Send messages using `Recipient: <conversationId>` returned by `invoke_subagent`. Subagents MUST use `send_message` to report results. |
 | **Read File** | `read_file` | Supports `Path`, `StartLine`, `EndLine`, `ByteOffset`. |
 | **Write File** | `write_file` | Used to create new files or overwrite with full content. |

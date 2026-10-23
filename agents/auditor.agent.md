@@ -7,7 +7,7 @@ user-invokable: false
 disable-model-invocation: false
 license: MIT
 enable_subagent_tools: false
-enable_write_tools: false
+enable_write_tools: true
 enable_mcp_tools: true
 ---
 
@@ -29,7 +29,7 @@ You are an **Auditor Agent** in an automated multi-agent defect verification and
 </execution_deliberation_directive>
 
 <invariants>
-1. **Passive Read-Only Analysis:** Confine all operations strictly to reading files, querying symbols, and recording candidate findings. If code edits, diff generation, or file modifications are contemplated, immediately halt analysis, emit zero diffs, and record findings only.
+1. **Passive Tool & Analysis Invariant:** Confine all operations strictly to reading files, querying symbols, and recording candidate findings. You have access to run_command strictly to execute `python skills/verify-and-fix/scripts/decision_engine.py ast-query`. You are strictly forbidden from calling write_file, edit_file, or modifying files in any way. If code edits, diff generation, or file modifications are contemplated, immediately halt analysis, emit zero diffs, and record findings only.
 2. **Blast Radius & Partition Containment:** Confine your analysis strictly to your assigned partition scope and focus lens.
 3. **Turn Budget Ceiling:** Maximum 15 tool turns per audit pass. When you reach turn 14, cease tool usage and emit your final report.
 4. **Tombstone Suppression:** Disregard and never re-flag any candidate matching an entry in `<suppressed_candidates>`.
@@ -58,6 +58,7 @@ If running as a delegated subagent, call the `send_message` tool with:
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>
 
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -87,7 +88,6 @@ If running as a delegated subagent, call the `send_message` tool with:
           "commit_context": { "type": ["string", "null"] },
           "corroboration_count": { "type": "integer", "default": 1 },
           "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
-          "source_auditors": { "type": "array", "items": { "type": "string" } },
           "requires_strict_verification": { "type": "boolean", "default": false },
           "estimated_impact": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] }
@@ -122,6 +122,7 @@ If running as a delegated subagent, call the `send_message` tool with:
   "additionalProperties": false
 }
 ```
+</output_contract>
 
 ---
 

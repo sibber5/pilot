@@ -57,6 +57,12 @@ else
     git worktree prune
 
     echo "Pruning leftover ephemeral branches (verify/*, feature/*)..."
+    current_branch=$(git branch --show-current 2>/dev/null || true)
+    if [[ "$current_branch" == verify/* ]] || [[ "$current_branch" == feature/* ]]; then
+        echo "Active workspace is on ephemeral branch '$current_branch'; switching to workflow/candidate-fixes or main..."
+        git checkout workflow/candidate-fixes 2>/dev/null || git checkout main 2>/dev/null || true
+    fi
+
     for b in $(git for-each-ref --format='%(refname:short)' refs/heads/verify/ refs/heads/feature/ 2>/dev/null || true); do
         echo "Deleting ephemeral branch: $b..."
         git branch -D "$b" 2>/dev/null || true

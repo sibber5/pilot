@@ -131,7 +131,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
   - *When tests exist:* Executes targeted reproduction test ($K=3$ consecutive runs to verify determinism) and records existing Pass-to-Pass baseline.
   - *When ZERO tests exist:* Autonomously authors standalone reproduction script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` on unpatched code, `exit 0` when fixed) and records an ephemeral baseline compilation/smoke check.
 - **Performance Verification:** Enforces microbenchmarks requiring $\ge 15\%$ gain with noise variance $\sigma \le 10\%$; unproven claims marked `UNVERIFIED`.
-- **Strict Invariants:** Output strictly categorized into `CONFIRMED`, `UNVERIFIED`, or `BLOCKED` conforming to `VerifierHandoffPayload` JSON Schema; workspace clean rollback (`git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json`) before and after runs; hard ceiling of 10 tool turns per finding.
+- **Strict Invariants:** Output strictly categorized into `CONFIRMED`, `UNVERIFIED`, or `BLOCKED` conforming to `VerifierHandoffPayload` JSON Schema; workspace clean rollback (`git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees && git worktree prune`) before and after runs; hard ceiling of 10 tool turns per finding.
 
 ### 2.5 Planner Agent ([`planner.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/planner.md))
 - **Objective:** Decompose verified audit findings into a Directed Acyclic Graph (DAG) of discrete, isolated work units with explicit AST symbol reservations.
@@ -214,7 +214,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
 - **Execution:**
   1. Candidate branch enters the serialized single-lane rebase queue.
   2. Branch is rebased onto the target branch tip (`git rebase <TargetBranch>`).
-     - If rebase conflict occurs: executes `git rebase --abort`, records `GIT_REBASE_CONFLICT`, and reschedules work unit for Implementer re-alignment.
+     - If rebase conflict occurs: executes `git rebase --abort`, records `CONFLICT_ABORT`, and reschedules work unit for Implementer re-alignment.
   3. Full regression suite / synthesized smoke check re-executed on rebased tree.
   4. **Two-Stage Integration:**
      - **Tier 1 (Autonomous):** Patch is fast-forward committed autonomously onto the local integration branch (`workflow/candidate-fixes`).

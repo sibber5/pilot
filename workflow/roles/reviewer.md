@@ -91,6 +91,7 @@ Acceptance Criteria:
 ---
 
 ## 3. `ReviewerReport` JSON Schema Contract
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -158,3 +159,4 @@ Acceptance Criteria:
   "additionalProperties": false
 }
 ```
+</output_contract>

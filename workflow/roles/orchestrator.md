@@ -57,7 +57,7 @@ Your operational role is global lifecycle scheduling, state management, and safe
 </invariants>
 
 <operational_constraints>
-1. Monitor worker turn budgets: enforce role ceilings (Auditor: 15, Verifier: 10, Implementer: 8).
+1. Monitor worker turn budgets: enforce role ceilings (Auditor: 15, Verifier: 10, Implementer: 8, Reviewer: 5).
 2. If all candidate findings are UNVERIFIED, terminate with STATUS_ALL_CANDIDATES_UNVERIFIED. Do not claim false convergence.
 3. If findings are BLOCKED, trigger Human Escalation modal.
 4. Invariant Reminder: You never edit repository source code directly; all modifications must be executed by Implementers in isolated worktrees.
@@ -103,6 +103,7 @@ Configured Concurrency Limits: Max Auditors = {{max_auditors}}, Max Verifiers = 
 ---
 
 ## 3. `DirectImplementationManifest` JSON Schema Contract
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -110,6 +111,7 @@ Configured Concurrency Limits: Max Auditors = {{max_auditors}}, Max Verifiers = 
   "type": "object",
   "properties": {
     "manifest_id": { "type": "string" },
+    "unit_id": { "type": "string" },
     "finding_id": { "type": "string" },
     "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2 },
     "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
@@ -145,6 +147,7 @@ Configured Concurrency Limits: Max Auditors = {{max_auditors}}, Max Verifiers = 
   },
   "required": [
     "manifest_id",
+    "unit_id",
     "finding_id",
     "target_files",
     "target_symbols",
@@ -155,3 +158,4 @@ Configured Concurrency Limits: Max Auditors = {{max_auditors}}, Max Verifiers = 
   "additionalProperties": false
 }
 ```
+</output_contract>

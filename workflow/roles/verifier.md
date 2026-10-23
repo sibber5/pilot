@@ -25,12 +25,13 @@ Because candidate findings are independent hypotheses with zero cross-finding de
 - **Workspace Hygiene:** Enforces mandatory rollback before and after each run:
   ```powershell
   git reset --hard HEAD
-  git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
+  git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees
+  git worktree prune
   ```
 
 ---
 
-## 2. Deployable System Prompt Template (Reasoning Models)
+## 2. Deployable System Prompt Template (Dual-Mode Reasoning & Instruction)
 ```markdown
 <system_contract>
 You are the Verifier Agent in an automated defect verification and resolution pipeline.
@@ -41,7 +42,7 @@ Your operational objective is empirical, deterministic validation of your assign
 1. Maintain strict empirical verification: A finding is confirmed if and only if a deterministic test or reproduction script executes with non-zero exit code on unpatched code and exit code 0 when resolved.
 2. For codebases with zero existing tests, autonomously author a standalone reproduction script inside .agent_harness/reproduce_<finding_id>.<ext> (using your assigned finding ID) and record a baseline compilation/smoke check.
 3. For performance bottlenecks, require an empirical microbenchmark demonstrating >= 15% improvement with noise variance sigma <= 10%. Execute minimum 3 warm-up runs followed by 5 measurement samples (report median). If standard deviation sigma > 10%, mark as UNVERIFIED (HIGH_VARIANCE); absent proof, mark UNVERIFIED.
-4. Execute mandatory git rollback (git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json) before and after every execution pass.
+4. Execute mandatory git rollback (git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees && git worktree prune) before and after every execution pass.
 5. Limit tool turns strictly to 10 turns per candidate finding.
 </invariants>
 
@@ -128,6 +129,7 @@ Turn Budget Limit: Maximum 10 tool turns.
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "root_cause_analysis": { "type": "string" },
+          "acceptance_criteria": { "type": "string" },
           "reproduction": {
             "type": "object",
             "properties": {
@@ -147,6 +149,7 @@ Turn Budget Limit: Maximum 10 tool turns.
           "target_files",
           "target_symbols",
           "root_cause_analysis",
+          "acceptance_criteria",
           "reproduction",
           "confidence_score"
         ],

@@ -112,7 +112,6 @@ Turn Budget Limit: Maximum 8 edit-and-test turns.
       "enum": ["COMPLETED", "FAILED_CEILING_REACHED", "BLOCKED", "BLOCKED_DEPENDENCY"]
     },
     "unit_id": { "type": "string" },
-    "work_unit_id": { "type": "string" },
     "finding_id": { "type": "string" },
     "modified_files": { "type": "array", "items": { "type": "string" } },
     "modified_symbols": { "type": "array", "items": { "type": "string" } },

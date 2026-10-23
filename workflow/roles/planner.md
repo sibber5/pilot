@@ -12,7 +12,7 @@ The Planner Agent is activated conditionally when Task Complexity $T_C \ge 1.5$.
 
 ---
 
-## 2. Deployable System Prompt Template (Reasoning Models)
+## 2. Deployable System Prompt Template (Dual-Mode Reasoning & Instruction)
 ```markdown
 <system_contract>
 You are the Planner Agent in an automated defect verification and resolution pipeline.
@@ -71,6 +71,7 @@ Codebase Architectural Dependency Graph:
 ---
 
 ## 3. `ImplementationPlanDAG` JSON Schema Contract
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -85,7 +86,7 @@ Codebase Architectural Dependency Graph:
         "type": "object",
         "properties": {
           "unit_id": { "type": "string" },
-          "target_finding_id": { "type": "string" },
+          "finding_id": { "type": "string" },
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 5 },
           "symbol_reservation_locks": {
@@ -114,7 +115,7 @@ Codebase Architectural Dependency Graph:
         },
         "required": [
           "unit_id",
-          "target_finding_id",
+          "finding_id",
           "target_files",
           "target_symbols",
           "symbol_reservation_locks",
@@ -131,3 +132,4 @@ Codebase Architectural Dependency Graph:
   "additionalProperties": false
 }
 ```
+</output_contract>

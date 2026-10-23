@@ -93,6 +93,7 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 > Outputs structured JSON: `{"tc": 1.72, "requires_planning": true, "route": "PLANNER_DAG"}`.
 
 ### `DirectImplementationManifest` JSON Schema Contract
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -100,6 +101,7 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
   "type": "object",
   "properties": {
     "manifest_id": { "type": "string" },
+    "unit_id": { "type": "string" },
     "finding_id": { "type": "string" },
     "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2 },
     "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
@@ -133,10 +135,20 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
       "additionalProperties": false
     }
   },
-  "required": ["manifest_id", "finding_id", "target_files", "target_symbols", "symbol_reservation_locks", "reproduction", "blast_radius_bounds"],
+  "required": [
+    "manifest_id",
+    "unit_id",
+    "finding_id",
+    "target_files",
+    "target_symbols",
+    "symbol_reservation_locks",
+    "reproduction",
+    "blast_radius_bounds"
+  ],
   "additionalProperties": false
 }
 ```
+</output_contract>
 
 ---
 

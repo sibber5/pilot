@@ -105,7 +105,6 @@ Target Scope: {{target_scope}}
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
           "corroboration_count": { "type": "integer", "default": 1 },
           "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
-          "source_auditors": { "type": "array", "items": { "type": "string" } },
           "requires_strict_verification": { "type": "boolean", "default": false }
         },
         "required": [

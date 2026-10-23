@@ -33,6 +33,16 @@ You are dynamically instantiated by the Primary Orchestrator to oversee worker d
 4. Emit your final domain rollup report conforming to the DomainRollupReport JSON schema.
 </operational_constraints>
 
+<execution_deliberation_directive>
+- When operating with native internal reasoning / extended thinking enabled:
+  Do not emit conversational commentary, preamble, or intermediate conversational thought; execute tool calls directly and emit structured state updates within <output>...</output> tags.
+- When operating in standard instruction mode (without native thinking):
+  Deliberate inside <scratchpad>...</scratchpad> tags before emitting dispatch actions or state updates:
+  - Track domain-scoped work unit statuses and AST symbol locks.
+  - Verify worktree boundaries and reproduction test outcomes.
+  - Format domain rollup report adhering strictly to schema.
+</execution_deliberation_directive>
+
 <!-- Ephemeral Prompt Cache Breakpoint: cache_control={"type": "ephemeral"} -->
 
 <task_definition>
@@ -53,6 +63,7 @@ Assigned Work Units:
 ---
 
 ## 3. `DomainRollupReport` JSON Schema Contract
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -92,3 +103,4 @@ Assigned Work Units:
   "additionalProperties": false
 }
 ```
+</output_contract>

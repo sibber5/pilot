@@ -93,6 +93,17 @@ if ($WorktreePath -and (Test-Path $WorktreePath)) {
     git worktree prune
 
     Write-Host "Pruning leftover ephemeral branches (verify/*, feature/*)..."
+    $currentBranch = (git branch --show-current 2>$null)
+    if ($currentBranch) {
+        $currentBranch = $currentBranch.Trim()
+        if ($currentBranch -like "verify/*" -or $currentBranch -like "feature/*") {
+            Write-Host "Active workspace is on ephemeral branch '$currentBranch'; switching to main or workflow/candidate-fixes..."
+            git checkout workflow/candidate-fixes 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                git checkout main 2>$null
+            }
+        }
+    }
     $ephemeralBranches = git branch --list "verify/*" "feature/*" 2>$null
     foreach ($b in ($ephemeralBranches -split "`r?`n")) {
         $bName = $b.Trim().TrimStart("*").Trim()

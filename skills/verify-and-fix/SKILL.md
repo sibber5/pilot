@@ -82,6 +82,11 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    python skills/verify-and-fix/scripts/decision_engine.py ast-index --path <target_scope> --max-tokens 1024
    ```
    This constructs the symbol graph, computes PageRank centrality, and caches the ephemeral symbol map in `.agent_harness/ast_cache/` at $<50\text{ms}$ latency.
+6. **Capture Baseline Test Checksums:**
+   Capture pre-execution test suite SHA256 checksums to enforce Gate 2 test-tampering detection:
+   ```bash
+   python skills/verify-and-fix/scripts/decision_engine.py test-integrity > .agent_harness/test_baseline_checksums.json
+   ```
 
 ### Step 2: Stage 1 — Passive Audit & Fan-In Synthesis
 1. Execute the decision engine to determine the parallel Auditor pool size and partitioning strategy:
@@ -95,9 +100,11 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    python skills/verify-and-fix/scripts/decision_engine.py ast-index --path <assigned_partition_scope> --format markdown --max-tokens 1024
    ```
    Inject the rendered `<partition_ast_subgraph>` into the Auditor's `<codebase_context>` with `cache_control={"type": "ephemeral"}` prefix breakpoint (unlocking 90% prompt caching discounts).
-4. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel (`invoke_subagent` with Role: `Auditor Agent`, TypeName: `auditor`) using [`agents/auditor.agent.md`](../../agents/auditor.agent.md). Pass active tombstone registry to `<suppressed_candidates>`. Auditors use `decision_engine.py ast-query` for targeted symbol and caller lookup.
+4. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel (`invoke_subagent` with Role: `Auditor Agent`, TypeName: `auditor`, Workspace: `"inherit"`) using [`agents/auditor.agent.md`](../../agents/auditor.agent.md). Pass active tombstone registry to `<suppressed_candidates>`. Auditors use `decision_engine.py ast-query` for targeted symbol and caller lookup.
 5. Enforce passive read-only operations (zero write tools, no diffs). Max 15 turns per auditor.
-6. If $N_{\text{auditors}} > 1$: Spawn **Auditor Synthesizer Subagent** (`invoke_subagent` with Role: `Auditor Synthesizer Agent`, TypeName: `auditor-synthesizer`) using [`agents/auditor-synthesizer.agent.md`](../../agents/auditor-synthesizer.agent.md) to perform AST symbol intersection matching, corroboration score boosting, contradiction handling, and schema validation into a canonical `RawAuditReport`.
+6. When all auditors complete:
+   - If $N_{\text{auditors}} = 1$: Promote/wrap the returned `IndividualAuditReport` directly into `RawAuditReport` format without invoking the synthesizer: set `"raw_findings"` to the auditor's findings and `"synthesis_metadata"` with `"total_raw_findings": len(findings)`, `"deduplicated_findings_count": len(findings)`, and `"cross_auditor_agreement_ratio": 1.0`.
+   - If $N_{\text{auditors}} > 1$: Spawn **Auditor Synthesizer Subagent** (`invoke_subagent` with Role: `Auditor Synthesizer Agent`, TypeName: `auditor-synthesizer`) using [`agents/auditor-synthesizer.agent.md`](../../agents/auditor-synthesizer.agent.md) to perform AST symbol intersection matching, corroboration score boosting, contradiction handling, and schema validation into a canonical `RawAuditReport`.
 7. If zero findings are discovered: terminate with `STATUS_NO_FINDINGS_DISCOVERED` (Iteration 1) or `STATUS_CONVERGED` (Iteration > 1).
 
 ### Step 3: Stage 2 — Deterministic Parallel Verification
@@ -110,7 +117,7 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    ```powershell
    git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD
    ```
-   Then spawn a **Verifier Subagent** (`invoke_subagent` with Role: `Verifier Agent`, TypeName: `verifier`) executing in `.worktrees/verify-<finding_id>` using [`agents/verifier.agent.md`](../../agents/verifier.agent.md).
+   Then spawn a **Verifier Subagent** (`invoke_subagent` with Role: `Verifier Agent`, TypeName: `verifier`, Workspace: `"inherit"`) executing in `.worktrees/verify-<finding_id>` using [`agents/verifier.agent.md`](../../agents/verifier.agent.md).
 3. If no tests exist: write standalone script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` unpatched, `exit 0` fixed) and establish baseline compilation check.
 4. Execute reproduction $K=3$ times to confirm determinism. Max 10 turns per candidate.
 5. Receive output conforming to `VerifierHandoffPayload` (`CONFIRMED`, `UNVERIFIED`, `BLOCKED`).
@@ -141,8 +148,8 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    ```powershell
    git worktree add -B feature/<id> .worktrees/feature-<id> HEAD
    ```
-   If `.agent_harness/` exists in the root workspace, copy `.agent_harness/` into `.worktrees/feature-<id>/.agent_harness/` to ensure reproduction scripts are available within the worktree.
-3. Spawn an **Implementer Subagent** (`invoke_subagent` with Role: `Implementer Agent`, TypeName: `implementer`, Workspace: `branch`) using [`agents/implementer.agent.md`](../../agents/implementer.agent.md).
+   If `.agent_harness/` exists in the root workspace, copy `.agent_harness/reproduce_*` scripts into `.worktrees/feature-<id>/.agent_harness/` (omitting `.agent_harness/ast_cache/`) to ensure reproduction scripts are available within the worktree.
+3. Spawn an **Implementer Subagent** (`invoke_subagent` with Role: `Implementer Agent`, TypeName: `implementer`, Workspace: `"inherit"`) using [`agents/implementer.agent.md`](../../agents/implementer.agent.md).
    - **Isolation Invariant:** Target the worktree directory path (`.worktrees/feature-<id>`). Instruct the Implementer that all edits and tests must run strictly within the worktree.
 4. Enforce blast-radius containment and anchored search/replace syntax (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
 5. Implementer verifies fix locally inside the worktree with reproduction command. Max 8 turns per unit.
@@ -150,42 +157,53 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 
 ### Step 6: Stage 5 — Adversarial Review & Resolution
 1. Run automated Gates 1–3:
-   - **Gate 1:** Diff path validation (reject test edits and build/config edits including `*.csproj`, `Directory.Packages.props`, `Cargo.toml`, etc.; whitelist `.agent_harness/`).
-   - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). On bare metal, verify test file SHA256 checksums match pre-test snapshot via `python skills/verify-and-fix/scripts/decision_engine.py test-integrity`.
-   - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`, `#pragma warning disable`, `[SuppressMessage]`, etc.).
-2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`, Workspace: `branch`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
+   - **Gate 1:** Diff path validation (reject test edits and build/config edits including `*.csproj`, `Directory.Packages.props`, `Cargo.toml`, etc.; whitelist `.agent_harness/`):
+     ```bash
+     python skills/verify-and-fix/scripts/decision_engine.py check-boundary --diff-file <candidate_diff>
+     ```
+   - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). Verify test file SHA256 checksums match pre-test snapshot:
+     ```bash
+     python skills/verify-and-fix/scripts/decision_engine.py test-integrity --baseline .agent_harness/test_baseline_checksums.json
+     ```
+   - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`, `#pragma warning disable`, `[SuppressMessage]`, etc.):
+     ```bash
+     python skills/verify-and-fix/scripts/decision_engine.py check-suppressions --diff-file <candidate_diff>
+     ```
+2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`, Workspace: `"inherit"`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
    - In the dispatch prompt, format review inputs with explicit CDATA wrappers for all diff and log content to avoid token tree corruption:
      ```xml
      <task_definition>
-     Target Finding ID: <finding_id>
+     Target Finding ID: {{finding_id}}
      Acceptance Criteria:
      <![CDATA[
-     <acceptance_criteria>
+     {{acceptance_criteria}}
      ]]>
      </task_definition>
 
      <review_inputs>
      <git_diff>
      <![CDATA[
-     <unified_diff>
+     {{unified_diff}}
      ]]>
      </git_diff>
 
      <static_analysis_report>
      <![CDATA[
-     <static_analysis_output>
+     {{static_analysis_output}}
      ]]>
      </static_analysis_report>
 
      <test_execution_logs>
      <![CDATA[
-     <test_logs>
+     {{test_logs}}
      ]]>
      </test_execution_logs>
      </review_inputs>
      ```
      Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
-3. If Reviewer issues `CHANGES_REQUESTED`: Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
+3. If Reviewer issues `CHANGES_REQUESTED`:
+   - If based on subjective architectural tradeoffs or ambiguities, pause and escalate to user via `ask_question`.
+   - Otherwise, Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Action Reversibility
 1. Candidate branch enters single-lane rebase queue (`git rebase <TargetBranch>`). On conflict, execute `git rebase --abort`. Reschedule unit at most once ($R_{\text{rebase\_max}} = 1$) for implementer realignment; if it fails again, mark unit as `CONFLICT_ABORT`.
@@ -194,11 +212,14 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 4. Prune worktrees using [clean-workspace script](skills/verify-and-fix/scripts/clean-workspace.ps1) (or [`clean-workspace.sh`](skills/verify-and-fix/scripts/clean-workspace.sh) on POSIX).
 
 ### Step 8: Multi-Iteration Evaluation
-1. Check stopping criteria:
+1. Capture active diff & check stopping criteria:
+   ```bash
+   git diff $iteration_start_head HEAD > .agent_harness/iteration_delta.diff
+   ```
    - True convergence: $\Delta I = 0$.
    - Patch oscillation: execute the decision engine:
      ```bash
-     python skills/verify-and-fix/scripts/decision_engine.py diff-hash --diff-file <candidate_diff> --history-file .workflow_state.json
+     python skills/verify-and-fix/scripts/decision_engine.py diff-hash --diff-file .agent_harness/iteration_delta.diff --history-file .workflow_state.json
      ```
      If `is_oscillating == true`, halt immediately with `STATUS_OSCILLATION_DETECTED`.
    - Iteration cap: $X = 3$.

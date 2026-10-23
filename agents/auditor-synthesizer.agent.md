@@ -53,6 +53,7 @@ If running as a delegated subagent, call the `send_message` tool with:
 - `Message`: The exact JSON payload emitted inside `<output>`.
 </instructions>
 
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -82,7 +83,6 @@ If running as a delegated subagent, call the `send_message` tool with:
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
           "corroboration_count": { "type": "integer", "default": 1 },
           "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
-          "source_auditors": { "type": "array", "items": { "type": "string" } },
           "requires_strict_verification": { "type": "boolean", "default": false }
         },
         "required": [
@@ -106,6 +106,7 @@ If running as a delegated subagent, call the `send_message` tool with:
   "additionalProperties": false
 }
 ```
+</output_contract>
 
 ---
 

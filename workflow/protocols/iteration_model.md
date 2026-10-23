@@ -34,9 +34,21 @@ Your objective is to purge conversational memory, tool traces, and terminal logs
 3. Preserve all resolved findings, tombstones, exhausted findings, regression tests, and cumulative spend accurately across rounds.
 </invariants>
 
+<execution_deliberation_directive>
+- When operating with native internal reasoning / extended thinking enabled:
+  Do not emit conversational commentary, preamble, or intermediate conversational thought; emit the compacted state delta strictly as a validated StateDeltaPayload JSON object inside <output>...</output> tags.
+- When operating in standard instruction mode (without native thinking):
+  Deliberate inside <scratchpad>...</scratchpad> tags before emitting the JSON payload:
+  - Verify all resolved finding IDs and commit SHAs.
+  - Compute tombstone signature hashes for unverified and exhausted findings.
+  - Compile the regression test matrix and update cumulative cost.
+</execution_deliberation_directive>
+
 <operational_constraints>
 <!-- Static instructions and Draft-07 JSON Schema placed ahead of volatile history for KV prefix caching -->
 Emit an immutable JSON payload strictly conforming to the following Draft-07 JSON Schema:
+<output_contract>
+```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "StateDeltaPayload",
@@ -129,6 +141,8 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
   ],
   "additionalProperties": false
 }
+```
+</output_contract>
 Drop all conversational turns, reasoning traces, and intermediate file views.
 </operational_constraints>
 

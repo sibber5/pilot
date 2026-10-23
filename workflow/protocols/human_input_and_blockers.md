@@ -65,14 +65,21 @@ Execution pauses to ask the user exclusively under these four non-negotiable con
 ## 4. State-Managed Pause-and-Resume Protocol
 When a human query or Tier 3 escalation is triggered:
 1. **Interception & Serialization:** The active agent pauses, and the complete execution snapshot (state memory, AST map, active finding ID, step index, pending tool arguments) is serialized to durable storage (SQLite/JSON).
-2. **Context Delivery Payload:** A structured question modal (`ask_question`) is presented to the user with the exact decision point, context, technical trade-offs, and actionable options conforming to the `HumanEscalationPayload` JSON Schema.
+2. **Context Delivery Payload:** A structured question modal (e.g. `ask_question` in Antigravity CLI, `ask_user` in OpenCode and Codex, `AskUserQuestion` in Claude Code) is presented to the user with the exact decision point, context, technical trade-offs, and actionable options conforming to the `HumanEscalationPayload` JSON Schema.
 3. **Resumption Handling:**
    - **User Approved / Option Selected:** Orchestrator injects the user's decision into the serialized checkpoint and resumes the agent loop without losing prior progress.
    - **User Rejected / Cancelled:** Finding state transitions to `REJECTED_BY_USER`. The item is permanently dropped from the active queue, rationale is logged in the iteration audit report, and remaining independent pipeline tasks resume execution.
 
+### 4.1 Non-Interactive & CI Pipeline Escalation Rule
+When executing in automated non-interactive environments (e.g. GitHub Actions, headless CI/CD runners, or whenever `CI=true` / `--no-interaction` / `-NonInteractive` flags are present):
+- Interactive modals (`ask_question`, `ask_user`) are strictly bypassed to prevent indefinite CI pipeline hangs.
+- Tier 3 actions (merging to default branch, pushing to remote origin) are marked as pending merge recommendations on branch `workflow/candidate-fixes`.
+- Findings requiring missing context (`BLOCKED`) or subjective decisions are recorded with status `STATUS_BLOCKED_IN_CI` in `.workflow_state.json` and emitted in the step summary. The workflow proceeds cleanly to completion without blocking stdin.
+
 ---
 
 ## 5. Human Escalation Payload JSON Schema Contract
+<output_contract>
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -130,3 +137,4 @@ When a human query or Tier 3 escalation is triggered:
   "additionalProperties": false
 }
 ```
+</output_contract>
