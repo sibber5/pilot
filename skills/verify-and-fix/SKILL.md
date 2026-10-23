@@ -150,11 +150,41 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 
 ### Step 6: Stage 5 — Adversarial Review & Resolution
 1. Run automated Gates 1–3:
-   - **Gate 1:** Diff path validation (reject test edits; whitelist `.agent_harness/`).
+   - **Gate 1:** Diff path validation (reject test edits and build/config edits including `*.csproj`, `Directory.Packages.props`, `Cargo.toml`, etc.; whitelist `.agent_harness/`).
    - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). On bare metal, verify test file SHA256 checksums match pre-test snapshot via `python skills/verify-and-fix/scripts/decision_engine.py test-integrity`.
-   - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`).
+   - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`, `#pragma warning disable`, `[SuppressMessage]`, etc.).
 2. **Gate 4:** Spawn an independent **Reviewer Subagent** (`invoke_subagent` with Role: `Reviewer Agent`, TypeName: `reviewer`, Workspace: `branch`) in a clean context window using [`agents/reviewer.agent.md`](../../agents/reviewer.agent.md).
-   - In the dispatch prompt, inject the review inputs: Target Finding ID, Acceptance Criteria, unified git diff (`git diff`), static analysis report, and test execution logs (F2P/P2P). Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
+   - In the dispatch prompt, format review inputs with explicit CDATA wrappers for all diff and log content to avoid token tree corruption:
+     ```xml
+     <task_definition>
+     Target Finding ID: <finding_id>
+     Acceptance Criteria:
+     <![CDATA[
+     <acceptance_criteria>
+     ]]>
+     </task_definition>
+
+     <review_inputs>
+     <git_diff>
+     <![CDATA[
+     <unified_diff>
+     ]]>
+     </git_diff>
+
+     <static_analysis_report>
+     <![CDATA[
+     <static_analysis_output>
+     ]]>
+     </static_analysis_report>
+
+     <test_execution_logs>
+     <![CDATA[
+     <test_logs>
+     ]]>
+     </test_execution_logs>
+     </review_inputs>
+     ```
+     Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
 3. If Reviewer issues `CHANGES_REQUESTED`: Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Action Reversibility
@@ -180,5 +210,14 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
      ```bash
      python skills/verify-and-fix/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>
      ```
-     Append all resulting objects `{"file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json` so downstream auditors suppress them.
+     Append all resulting objects `{"canonical_key": "<key>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json` so downstream auditors suppress them.
    - Loop back to Step 2.
+
+---
+
+### Multi-Harness Subagent Invocation Reference
+When delegating to subagents across different agentic runtime environments, map orchestration commands according to the active harness:
+- **Google Antigravity CLI (AGY):** Use `invoke_subagent` with `TypeName` (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`), `Role`, and `Workspace: "branch"` (or `"inherit"` for auditors). Communicate results back using `send_message(Recipient: <orchestrator_conversation_id>)`. In environments where custom agent types are not pre-registered, declare them via `define_subagent` or invoke with `TypeName: "self"` passing specialized instructions.
+- **Claude Code:** Use the `Task` tool to spawn subagents in an isolated context window with the corresponding system instructions.
+- **OpenCode:** Use the `subagent` tool with the designated agent name (`agent: "auditor"`, `agent: "implementer"`, etc.).
+- **Codex CLI:** Use the `task` tool to spawn background subagents.

@@ -86,6 +86,14 @@ async function setup(ctx) {
         }
       }
     });
+
+    // 2. Inject bootstrap tool mapping context for root sessions
+    if (ctx.session && typeof ctx.session.hook === 'function') {
+      ctx.session.hook('context', async (session) => {
+        if (session && session.parentSessionId) return null;
+        return OPENCODE_TOOL_MAPPING;
+      });
+    }
   } catch (err) {
     console.error('[verify-and-fix] skill registration failed:', err);
   }

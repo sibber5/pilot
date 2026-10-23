@@ -14,13 +14,14 @@ $RepoRoot = Split-Path -Parent $IndexersDir
 $PluginRoot = Join-Path $RepoRoot "skills\verify-and-fix"
 
 if ([string]::IsNullOrWhiteSpace($Platform)) {
+    $Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    $isArm = $Arch -in @("arm64", "arm")
     if ($IsLinux) {
-        $Platform = "linux-amd64"
+        $Platform = if ($isArm) { "linux-arm64" } else { "linux-amd64" }
     } elseif ($IsMacOS) {
-        $Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-        $Platform = if ($Arch -eq "arm64") { "darwin-arm64" } else { "darwin-amd64" }
+        $Platform = if ($isArm) { "darwin-arm64" } else { "darwin-amd64" }
     } else {
-        $Platform = "windows-amd64"
+        $Platform = if ($isArm) { "windows-arm64" } else { "windows-amd64" }
     }
 }
 
@@ -83,9 +84,13 @@ try {
     # -------------------------------------------------------------------------
     $GoSrcDir = Join-Path $IndexersDir "go"
     $GoOut = Join-Path $BinDir "ast-indexer-go$ExeExt"
-    Write-Host "==> [1/8] Compiling Go AST indexer ($GoSrcDir/indexer.go)..."
+    $goOs = if ($Platform.StartsWith("windows")) { "windows" } elseif ($Platform.StartsWith("darwin")) { "darwin" } else { "linux" }
+    $goArch = if ($Platform.EndsWith("-arm64")) { "arm64" } else { "amd64" }
+    Write-Host "==> [1/8] Compiling Go AST indexer for $goOs-$goArch ($GoSrcDir/indexer.go)..."
     Push-Location $GoSrcDir
     try {
+        $env:GOOS = $goOs
+        $env:GOARCH = $goArch
         & go build -ldflags="-s -w" -o $GoOut indexer.go
         if ($LASTEXITCODE -ne 0) { throw "Go build failed with exit code $LASTEXITCODE" }
     } finally {
@@ -120,7 +125,15 @@ try {
     $CsSrc = Join-Path $IndexersDir "csharp\indexer.cs"
     $CsTempOut = Join-Path $TempBuildRoot "csharp-publish"
     $CsOut = Join-Path $BinDir "ast-indexer-csharp$ExeExt"
-    $DotnetRid = if ($Platform -eq "linux-amd64") { "linux-x64" } elseif ($Platform -eq "darwin-amd64") { "osx-x64" } elseif ($Platform -eq "darwin-arm64") { "osx-arm64" } else { "win-x64" }
+    $DotnetRid = switch ($Platform) {
+        "windows-amd64" { "win-x64" }
+        "windows-arm64" { "win-arm64" }
+        "linux-amd64"   { "linux-x64" }
+        "linux-arm64"   { "linux-arm64" }
+        "darwin-amd64"  { "osx-x64" }
+        "darwin-arm64"  { "osx-arm64" }
+        default         { "win-x64" }
+    }
     Write-Host "==> [4/8] Compiling C# AST indexer ($CsSrc) for $DotnetRid..."
     & dotnet publish $CsSrc -c Release -r $DotnetRid -p:SelfContained=false -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o $CsTempOut
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish for C# indexer failed with exit code $LASTEXITCODE" }

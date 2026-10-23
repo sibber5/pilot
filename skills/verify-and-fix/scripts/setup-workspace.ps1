@@ -108,8 +108,14 @@ if (-not (Test-Path ".workflow_state.json")) {
     Write-Host "Target .workflow_state.json is present."
 }
 
-# 8. Prune any stale worktree metadata
+# 8. Clean stale worktree directories and prune worktree metadata
 Write-Host "Pruning stale worktrees..."
+if (Test-Path ".worktrees") {
+    Get-ChildItem -Path ".worktrees" -Directory | ForEach-Object {
+        Write-Host "Cleaning stale worktree directory: $($_.FullName)..."
+        Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+    }
+}
 git worktree prune
 
 Write-Host "==> Target workspace setup completed successfully."

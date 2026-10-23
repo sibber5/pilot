@@ -88,8 +88,16 @@ else
     echo "Target .workflow_state.json is present."
 fi
 
-# 8. Prune stale worktrees
+# 8. Clean stale worktree directories and prune worktrees
 echo "Pruning stale worktrees..."
+if [[ -d ".worktrees" ]]; then
+    for wt in .worktrees/*; do
+        if [[ -d "$wt" ]]; then
+            echo "Cleaning stale worktree directory: $wt..."
+            rm -rf "$wt" || true
+        fi
+    done
+fi
 git worktree prune
 
 echo "==> Target workspace setup completed successfully."

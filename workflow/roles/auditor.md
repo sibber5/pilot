@@ -125,7 +125,6 @@ Turn Budget: 15 maximum tool turns.
           "commit_context",
           "corroboration_count",
           "reporting_auditor_ids",
-          "source_auditors",
           "requires_strict_verification",
           "estimated_impact",
           "estimated_effort"

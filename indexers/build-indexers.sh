@@ -12,7 +12,13 @@ if [[ -z "$PLATFORM" ]]; then
     OS_NAME="$(uname -s)"
     ARCH_NAME="$(uname -m)"
     case "$OS_NAME" in
-        Linux*)  PLATFORM="linux-amd64" ;;
+        Linux*)
+            if [[ "$ARCH_NAME" == "aarch64" || "$ARCH_NAME" == "arm64" || "$ARCH_NAME" == armv8* ]]; then
+                PLATFORM="linux-arm64"
+            else
+                PLATFORM="linux-amd64"
+            fi
+            ;;
         Darwin*)
             if [[ "$ARCH_NAME" == "arm64" || "$ARCH_NAME" == "aarch64" ]]; then
                 PLATFORM="darwin-arm64"
@@ -20,7 +26,16 @@ if [[ -z "$PLATFORM" ]]; then
                 PLATFORM="darwin-amd64"
             fi
             ;;
-        *)       PLATFORM="windows-amd64" ;;
+        CYGWIN*|MINGW*|MSYS*)
+            if [[ "$ARCH_NAME" == "aarch64" || "$ARCH_NAME" == "arm64" ]]; then
+                PLATFORM="windows-arm64"
+            else
+                PLATFORM="windows-amd64"
+            fi
+            ;;
+        *)
+            PLATFORM="linux-amd64"
+            ;;
     esac
 fi
 
@@ -60,10 +75,20 @@ trap cleanup_artifacts EXIT
 echo "==> Target binary output directory: $BIN_DIR"
 
 # 1. Go AST Indexer
-echo "==> [1/8] Compiling Go AST indexer ($INDEXERS_DIR/go/indexer.go)..."
+GO_OS="linux"
+if [[ "$PLATFORM" == windows* ]]; then
+    GO_OS="windows"
+elif [[ "$PLATFORM" == darwin* ]]; then
+    GO_OS="darwin"
+fi
+GO_ARCH="amd64"
+if [[ "$PLATFORM" == *-arm64 ]]; then
+    GO_ARCH="arm64"
+fi
+echo "==> [1/8] Compiling Go AST indexer for $GO_OS-$GO_ARCH ($INDEXERS_DIR/go/indexer.go)..."
 (
     cd "$INDEXERS_DIR/go"
-    go build -ldflags="-s -w" -o "$BIN_DIR/ast-indexer-go$EXE_EXT" indexer.go
+    GOOS="$GO_OS" GOARCH="$GO_ARCH" go build -ldflags="-s -w" -o "$BIN_DIR/ast-indexer-go$EXE_EXT" indexer.go
 )
 
 # 2. Rust AST Indexer
@@ -78,13 +103,15 @@ cp -f "$INDEXERS_DIR/cpp/target/release/ast-indexer-cpp$EXE_EXT" "$BIN_DIR/ast-i
 
 # 4. C# AST Indexer
 DOTNET_RID="linux-x64"
-if [[ "$PLATFORM" == "windows-amd64" ]]; then
-    DOTNET_RID="win-x64"
-elif [[ "$PLATFORM" == "darwin-amd64" ]]; then
-    DOTNET_RID="osx-x64"
-elif [[ "$PLATFORM" == "darwin-arm64" ]]; then
-    DOTNET_RID="osx-arm64"
-fi
+case "$PLATFORM" in
+    windows-amd64) DOTNET_RID="win-x64" ;;
+    windows-arm64) DOTNET_RID="win-arm64" ;;
+    linux-amd64)   DOTNET_RID="linux-x64" ;;
+    linux-arm64)   DOTNET_RID="linux-arm64" ;;
+    darwin-amd64)  DOTNET_RID="osx-x64" ;;
+    darwin-arm64)  DOTNET_RID="osx-arm64" ;;
+    *)             DOTNET_RID="linux-x64" ;;
+esac
 echo "==> [4/8] Compiling C# AST indexer ($INDEXERS_DIR/csharp/indexer.cs) for $DOTNET_RID..."
 mkdir -p "$TEMP_BUILD_ROOT/csharp-publish"
 dotnet publish "$INDEXERS_DIR/csharp/indexer.cs" -c Release -r "$DOTNET_RID" -p:SelfContained=false -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o "$TEMP_BUILD_ROOT/csharp-publish"

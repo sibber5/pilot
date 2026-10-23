@@ -156,18 +156,41 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
 
 ### Step 6: Stage 5 — Adversarial Review & Resolution
 1. Automated Gates 1–3:
-   - Gate 1: Reject test file edits (allow `.agent_harness/`).
+   - Gate 1: Reject test file edits and build configuration edits (`*.csproj`, `Directory.Packages.props`, etc.; allow `.agent_harness/`).
    - Gate 2: Isolated test runner execution (100% F2P pass, zero P2P regressions).
-   - Gate 3: Automated static analysis; zero inline suppressions (`# noqa`, `@ts-ignore`).
+   - Gate 3: Automated static analysis; zero inline suppressions (`# noqa`, `@ts-ignore`, `#pragma warning disable`, `[SuppressMessage]`, etc.).
 2. Gate 4: Spawn an independent **Reviewer Subagent** (`invoke_subagent` with `TypeName: "reviewer"`, `Role: "Reviewer Agent"`, `Workspace: "branch"`) in a clean context window:
-   - Provide the complete review payload in the prompt:
-     - `Parent Orchestrator Conversation ID`: `<active_conversation_id>`
-     - `Target Finding ID`: Finding identifier being reviewed
-     - `Acceptance Criteria`: Expected behavior and verification criteria
-     - `Git Diff`: Complete unified diff of candidate patch (`git diff HEAD~1..HEAD` or worktree diff)
-     - `Static Analysis Output`: Output from linter / type checker
-     - `Test Execution Logs`: Full test execution logs demonstrating F2P pass and zero P2P regressions
-   - Instruct the Reviewer: "Return ReviewerReport JSON via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')". Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
+   - Provide the complete review payload in the prompt formatted with explicit CDATA wrappers for all code and log content:
+     ```xml
+     <task_definition>
+     Target Finding ID: <finding_id>
+     Acceptance Criteria:
+     <![CDATA[
+     <acceptance_criteria>
+     ]]>
+     </task_definition>
+
+     <review_inputs>
+     <git_diff>
+     <![CDATA[
+     <unified_diff>
+     ]]>
+     </git_diff>
+
+     <static_analysis_report>
+     <![CDATA[
+     <static_analysis_output>
+     ]]>
+     </static_analysis_report>
+
+     <test_execution_logs>
+     <![CDATA[
+     <test_logs>
+     ]]>
+     </test_execution_logs>
+     </review_inputs>
+     ```
+   - Instruct the Reviewer: "Parent Orchestrator Conversation ID: <active_conversation_id>. Return ReviewerReport JSON via send_message(Recipient: '<active_conversation_id>', Message: '<output>...')". Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
 3. If `CHANGES_REQUESTED`: Implementer resolves findings within a 2-round ceiling. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Rebase Queue
@@ -185,14 +208,20 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    - Capture `current_hash` from `diff-hash` and append it to `"patch_history"` in `.workflow_state.json`.
 3. If iterating to Round $N+1$:
    - Compact state delta into `.workflow_state.json`.
-   - For all non-actionable findings (including `UNVERIFIED`, `BLOCKED`, `FAILED_CEILING_REACHED`, `FAILED_REVIEW`, and `CONFLICT_ABORT`), run `python skills/verify-and-fix/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>` and append the resulting object `{"file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json`.
+   - For all non-actionable findings (including `UNVERIFIED`, `BLOCKED`, `FAILED_CEILING_REACHED`, `FAILED_REVIEW`, and `CONFLICT_ABORT`), run `python skills/verify-and-fix/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>` and append the resulting object `{"canonical_key": "<key>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json`.
    - Proceed to Step 2.
 </instructions>
 
 ---
 
-## Subagent Invocation Invariant
-When delegating to subagents, you MUST use the `invoke_subagent` tool with the appropriate `TypeName` (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`). In harnesses where custom agent types are not pre-registered (such as standalone Antigravity CLI), declare them first via `define_subagent` or invoke with `TypeName: "self"` passing the specialized agent's role and system instructions. Always instruct subagents to communicate results back using `send_message(Recipient: <orchestrator_conversation_id>)`. Do NOT use `send_message` with a string name as recipient without first invoking the subagent to obtain its conversation ID.
+## Subagent Invocation & Multi-Harness Guidelines
+When delegating to subagents across different agentic runtime environments, map orchestration commands according to the active harness:
+- **Google Antigravity CLI (AGY):** Use the `invoke_subagent` tool with the appropriate `TypeName` (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`), `Role`, and `Workspace: "branch"` (or `"inherit"` for auditors). Communicate results back using `send_message(Recipient: <orchestrator_conversation_id>)`. In environments where custom agent types are not pre-registered, declare them via `define_subagent` or invoke with `TypeName: "self"` passing specialized instructions.
+- **Claude Code:** Use the `Task` tool to spawn subagents in an isolated context window with the corresponding system instructions.
+- **OpenCode:** Use the `subagent` tool with the designated agent name (`agent: "auditor"`, `agent: "implementer"`, etc.).
+- **Codex CLI:** Use the `task` tool to spawn background subagents.
+
+Always instruct subagents to deliver structured outputs adhering strictly to the respective JSON schema contracts. Do NOT use `send_message` with a string name as recipient without first invoking the subagent to obtain its conversation ID.
 
 <invariants_summary>
 1. Strictly coordinate and delegate all edits exclusively to Implementers in isolated worktrees; never edit source code directly.

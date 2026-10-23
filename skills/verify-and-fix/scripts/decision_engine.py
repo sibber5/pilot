@@ -554,10 +554,21 @@ def check_diff_boundary(
     ]
     forbidden_build_patterns = [
         r"(^|/)package\.json$",
+        r"(^|/)package-lock\.json$",
+        r"(^|/)pnpm-lock\.yaml$",
+        r"(^|/)yarn\.lock$",
         r"(^|/)pyproject\.toml$",
         r"(^|/)Makefile$",
         r"(^|/)conftest\.py$",
-        r"(^|/)CMakeLists\.txt$"
+        r"(^|/)CMakeLists\.txt$",
+        r"(^|/)Cargo\.toml$",
+        r"(^|/)Cargo\.lock$",
+        r"(^|/)go\.mod$",
+        r"(^|/)go\.sum$",
+        r"(^|/)pom\.xml$",
+        r"(^|/)build\.gradle(\.kts)?$",
+        r"\.(cs|fs)proj$",
+        r"(^|/)Directory\.(Build|Packages)\.(props|targets)$"
     ]
 
     violations = []
@@ -610,7 +621,13 @@ def check_inline_suppressions(diff_text: str) -> Dict[str, Any]:
         (r"//\s*eslint-disable-next-line", "ESLint line disable suppression"),
         (r"#\s*pylint:\s*disable", "Pylint disable suppression"),
         (r"pragma:\s*no\s*cover", "Coverage exclusion suppression"),
-        (r"\[SuppressMessage\(", "C# / .NET SuppressMessage attribute")
+        (r"\[(?:[a-zA-Z0-9_.]+:)?\s*(?:System\.Diagnostics\.CodeAnalysis\.)?SuppressMessage(?:Attribute)?\s*\(", "C# / .NET SuppressMessage attribute suppression"),
+        (r"#pragma\s+warning\s+disable", "C# compiler warning pragma suppression"),
+        (r"//\s*nolint", "Go golangci-lint / revive nolint suppression"),
+        (r"//\s*lint:ignore", "Go staticcheck lint:ignore suppression"),
+        (r"#\[allow\(", "Rust compiler #[allow(...)] attribute"),
+        (r"@SuppressWarnings\(", "Java / Kotlin @SuppressWarnings annotation"),
+        (r"#pragma\s+(GCC|clang)\s+diagnostic\s+ignored", "C/C++ compiler diagnostic suppression")
     ]
 
     found_suppressions = []
@@ -656,7 +673,7 @@ def parse_anchored_editblocks(text: str) -> Dict[str, Any]:
     Returns structured block list with Target and Replacement for tool consumption.
     """
     pattern = re.compile(
-        r"(?:(?:File|Path|#+)\s*[:`]?\s*([^\r\n`]+?)[`:]?\r?\n)?"
+        r"(?:(?:File|Path|#+)\s*[:`]?\s*([^\r\n`]+?)[`:]?(?:\r?\n)+\s*)?"
         r"<<<<<<<\s*SEARCH\r?\n(.*?)\r?\n=======\r?\n(.*?)\r?\n>>>>>>>\s*REPLACE",
         re.DOTALL
     )
@@ -745,14 +762,36 @@ def find_jdk_java_executable() -> str:
 def resolve_platform_dir() -> str:
     """
     Determines the platform directory under skills/verify-and-fix/bin/<platform>/.
+    Supports both amd64 and arm across Windows, Linux, and macOS:
+    - windows-amd64 (Windows on x86_64)
+    - windows-arm64 (Windows on ARM64, e.g. Snapdragon laptops)
+    - linux-amd64 (Linux on x86_64)
+    - linux-arm64 (Linux on ARM64 / aarch64)
+    - darwin-amd64 (macOS on Intel x86_64)
+    - darwin-arm64 (macOS on Apple Silicon ARM64)
     """
+    import platform
+    machine = platform.machine().lower()
+    is_arm = machine in ("arm64", "aarch64", "armv8b", "armv8l", "arm")
+
     if sys.platform.startswith("win"):
-        return "windows-amd64"
+        return "windows-arm64" if is_arm else "windows-amd64"
     if sys.platform == "darwin":
-        import platform
-        machine = platform.machine().lower()
-        return "darwin-arm64" if machine in ("arm64", "aarch64") else "darwin-amd64"
-    return "linux-amd64"
+        return "darwin-arm64" if is_arm else "darwin-amd64"
+    return "linux-arm64" if is_arm else "linux-amd64"
+
+def find_indexer_path(bin_dir: str, filename: str) -> Optional[str]:
+    """
+    Locates indexer executable/script in the active platform binary directory or PATH.
+    """
+    cand = os.path.join(bin_dir, filename)
+    if os.path.isfile(cand):
+        return cand
+    which_cand = shutil.which(filename)
+    if which_cand and os.path.isfile(which_cand):
+        return which_cand
+    return None
+
 
 def run_language_specific_indexer(
     target_path: str,
@@ -781,27 +820,35 @@ def run_language_specific_indexer(
 
     cmd: Optional[List[str]] = None
     if language in native_bin_map:
-        cmd = [os.path.join(bin_dir, native_bin_map[language]), mode_flag, target_path]
+        bin_path = find_indexer_path(bin_dir, native_bin_map[language])
+        if bin_path:
+            cmd = [bin_path, mode_flag, target_path]
     elif language == "java":
-        cmd = [find_jdk_java_executable(), "-jar", os.path.join(bin_dir, "ast-indexer-java.jar"), mode_flag, target_path]
+        jar_path = find_indexer_path(bin_dir, "ast-indexer-java.jar")
+        if jar_path:
+            cmd = [find_jdk_java_executable(), "-jar", jar_path, mode_flag, target_path]
     elif language == "kotlin":
-        cmd = [find_jdk_java_executable(), "-jar", os.path.join(bin_dir, "ast-indexer-kotlin.jar"), mode_flag, target_path]
+        jar_path = find_indexer_path(bin_dir, "ast-indexer-kotlin.jar")
+        if jar_path:
+            cmd = [find_jdk_java_executable(), "-jar", jar_path, mode_flag, target_path]
     elif language in ("typescript", "javascript"):
-        cmd = ["node", os.path.join(bin_dir, "ast-indexer-ts.cjs"), mode_flag, target_path]
+        cjs_path = find_indexer_path(bin_dir, "ast-indexer-ts.cjs")
+        if cjs_path:
+            cmd = ["node", cjs_path, mode_flag, target_path]
     elif language == "python":
-        cmd = [sys.executable, os.path.join(bin_dir, "ast-indexer-python.py"), mode_flag, target_path]
+        py_path = find_indexer_path(bin_dir, "ast-indexer-python.py")
+        if py_path:
+            cmd = [sys.executable, py_path, mode_flag, target_path]
 
-    if not cmd:
-        return []
-
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        if proc.returncode == 0 and proc.stdout.strip():
-            data = json.loads(proc.stdout)
-            if isinstance(data, list):
-                return data
-    except Exception:
-        pass
+    if cmd:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                if isinstance(data, list):
+                    return data
+        except Exception:
+            pass
 
     return []
 
@@ -1454,10 +1501,18 @@ def main():
                 diff_text=payload.get("diff", ""),
                 allowed_files=payload.get("allowed_files")
             )
+            print(json.dumps(result, indent=2))
+            if result.get("status") != "PASSED":
+                sys.exit(2)
+            sys.exit(0)
         elif action in ("check-suppressions", "suppressions"):
             result = check_inline_suppressions(
                 diff_text=payload.get("diff", "")
             )
+            print(json.dumps(result, indent=2))
+            if result.get("status") != "PASSED":
+                sys.exit(2)
+            sys.exit(0)
         elif action in ("parse-editblocks", "editblocks"):
             result = parse_anchored_editblocks(
                 text=payload.get("text", "")

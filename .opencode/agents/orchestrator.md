@@ -37,6 +37,11 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    - **Feature / Section Mode:** Scoped strictly to designated path (e.g., `src/auth/`).
    - **Commit / Diff Mode:** Scoped to git diff range (`git diff <base>..<head>`).
 2. Detect languages, build tools, package managers, and test suites. If zero tests exist, set `TEST_MODE = SYNTHESIZED_HARNESS`.
+3. **Deterministic AST Pre-Indexing (Zero LLM Tokens):**
+   Pre-index the target scope across all supported major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin) into `.agent_harness/ast_cache/`:
+   ```bash
+   python skills/verify-and-fix/scripts/decision_engine.py ast-index --path <target_scope> --max-tokens 1024
+   ```
 
 ### Step 2: Stage 1 — Passive Audit Fan-Out & Deduplication
 1. Run the decision engine to determine the parallel Auditor pool size and partitioning strategy:
@@ -45,10 +50,15 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    ```
    Parse the returned `n_auditors` ($N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F_{\text{files}} / 25 \rceil), 4)$) and `strategy` (`DOMAIN_PARTITIONING` vs `ORTHOGONAL_LENSES` vs `SINGLE_AUDITOR`).
 2. If $N_{\text{auditors}} > 1$, partition scope according to the strategy returned by the engine.
-3. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel using the `subagent` tool (`agent: "auditor"`, passing partition scope, analysis lens, and suppressed candidates list in `prompt`).
-4. When all auditors complete, if $N_{\text{auditors}} > 1$, spawn an **Auditor Synthesizer Subagent** (`subagent(agent: "auditor-synthesizer", prompt: "...")`):
+3. For each partition, render its AST subgraph:
+   ```bash
+   python skills/verify-and-fix/scripts/decision_engine.py ast-index --path <assigned_partition_scope> --format markdown --max-tokens 1024
+   ```
+   Inject the rendered `<partition_ast_subgraph>` into the Auditor's `<codebase_context>` prompt block with `cache_control={"type": "ephemeral"}`.
+4. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel using the `subagent` tool (`agent: "auditor"`, passing partition scope, analysis lens, AST subgraph, and suppressed candidates list in `prompt`).
+5. When all auditors complete, if $N_{\text{auditors}} > 1$, spawn an **Auditor Synthesizer Subagent** (`subagent(agent: "auditor-synthesizer", prompt: "...")`):
    - Correlate AST intersections, boost corroboration scores, and emit a canonical `RawAuditReport`.
-5. If zero findings are discovered: terminate with `STATUS_NO_FINDINGS_DISCOVERED` (Iteration 1) or `STATUS_CONVERGED` (Iteration > 1).
+6. If zero findings are discovered: terminate with `STATUS_NO_FINDINGS_DISCOVERED` (Iteration 1) or `STATUS_CONVERGED` (Iteration > 1).
 
 ### Step 3: Stage 2 — Deterministic Parallel Verification
 1. Run the decision engine to determine the Verifier worker pool size:
@@ -140,11 +150,41 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
 
 ### Step 6: Stage 5 — Adversarial Review & Resolution
 1. Automated Gates 1–3:
-   - Gate 1: Reject test file edits (allow `.agent_harness/`).
+   - Gate 1: Reject test file edits and build configuration edits (`*.csproj`, `Directory.Packages.props`, etc.; allow `.agent_harness/`).
    - Gate 2: Isolated test runner execution (100% F2P pass, zero P2P regressions).
-   - Gate 3: Automated static analysis; zero inline suppressions (`# noqa`, `@ts-ignore`).
+   - Gate 3: Automated static analysis; zero inline suppressions (`# noqa`, `@ts-ignore`, `#pragma warning disable`, `[SuppressMessage]`, etc.).
 2. Gate 4: Spawn an independent **Reviewer Subagent** (`subagent(agent: "reviewer", prompt: "...")`) in a clean context window.
-   - Inject the review payload in the prompt: Target Finding ID, Acceptance Criteria, candidate unified git diff, static analysis results, and test execution logs (F2P/P2P). Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
+   - Inject the review payload in the prompt formatted with explicit CDATA blocks:
+     ```xml
+     <task_definition>
+     Target Finding ID: <finding_id>
+     Acceptance Criteria:
+     <![CDATA[
+     <acceptance_criteria>
+     ]]>
+     </task_definition>
+
+     <review_inputs>
+     <git_diff>
+     <![CDATA[
+     <unified_diff>
+     ]]>
+     </git_diff>
+
+     <static_analysis_report>
+     <![CDATA[
+     <static_analysis_output>
+     ]]>
+     </static_analysis_report>
+
+     <test_execution_logs>
+     <![CDATA[
+     <test_logs>
+     ]]>
+     </test_execution_logs>
+     </review_inputs>
+     ```
+     Zero implementer conversation history is passed, guaranteeing an adversarial inspection.
 3. If `CHANGES_REQUESTED`: Implementer resolves findings within a 2-round ceiling. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
 ### Step 7: Stage 6 — Two-Stage Integration & Rebase Queue
@@ -162,7 +202,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    - Capture `current_hash` from `diff-hash` and append it to `"patch_history"` in `.workflow_state.json`.
 3. If iterating to Round $N+1$:
    - Compact state delta into `.workflow_state.json`.
-   - For all non-actionable findings (including `UNVERIFIED`, `BLOCKED`, `FAILED_CEILING_REACHED`, `FAILED_REVIEW`, and `CONFLICT_ABORT`), run `python skills/verify-and-fix/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>` and append the resulting object `{"file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json`.
+   - For all non-actionable findings (including `UNVERIFIED`, `BLOCKED`, `FAILED_CEILING_REACHED`, `FAILED_REVIEW`, and `CONFLICT_ABORT`), run `python skills/verify-and-fix/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>` and append the resulting object `{"canonical_key": "<key>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json`.
    - Proceed to Step 2.
 </instructions>
 
