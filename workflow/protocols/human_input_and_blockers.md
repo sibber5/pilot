@@ -4,7 +4,7 @@
 The workflow operates autonomously end-to-end for all reversible, non-destructive actions. Manual code review gates and human review bottlenecks are replaced by an adversarial 4-gate multi-agent verification system. A human is engaged strictly under formal Human-in-the-Loop (HITL) approval gates determined by operational reversibility, subjective domain ambiguity, or missing business context.
 
 ### 1.1 Taxonomy of Action Reversibility
-Grounded in empirical verification and safety research (`docs/prompt_engineering/verification_and_safeguards.md:173-185`), all agent tool invocations and workflow operations are partitioned into three explicit operational tiers:
+Grounded in empirical verification and safety research (`docs/agent_architecture/verification_and_safeguards.md:173-185`), all agent tool invocations and workflow operations are partitioned into three explicit operational tiers:
 
 | Operational Tier | Definition & Blast Radius | Approval Policy | Concrete Operations |
 | :--- | :--- | :--- | :--- |

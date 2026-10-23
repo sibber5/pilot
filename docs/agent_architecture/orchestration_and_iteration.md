@@ -1,16 +1,16 @@
-# Orchestration Decision Logic, Multi-Iteration Loops, & Harness-Agnostic Execution
+# Orchestration Decision Logic, Multi-Iteration Loops, & Production Harness Execution (October 2026)
 
-This document provides the mathematical formulations, decision algorithms, multi-iteration state management protocols, and decoupling specifications required to orchestrate an autonomous multi-agent software engineering workflow.
+This document provides the mathematical formulations, decision algorithms, multi-iteration state management protocols, and decoupling specifications required to orchestrate an autonomous multi-agent software engineering workflow across modern production harnesses (Google Antigravity CLI, Claude Code, Codex CLI, OpenHands, and Cursor).
 
 ---
 
 ## 1. Orchestrator Decision Logic
 
-The orchestrator serves as the central brain of the multi-agent system. Rather than executing a static, hardcoded workflow, it dynamically calculates whether planning is required, sizes work units, and determines agent concurrency based on code structure.
+The orchestrator serves as the strategic brain of the multi-agent system. Rather than executing a static, hardcoded workflow, it dynamically calculates whether planning is required, sizes work units, and determines agent concurrency based on code structure and token budgets.
 
 ### 1.1 The "Plan vs. No-Plan" Decision Algorithm
 
-A foundational finding of modern software engineering research (Agentless, Xia et al., 2024, [arXiv:2407.01489](https://arxiv.org/abs/2407.01489)) is that **over-planning harms performance on localized tasks**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function fixes introduces planning churn, increases token costs by $5\times\text{--}10\times$, and leads to speculative over-engineering. Conversely, complex multi-file architectural improvements fail without a formal dependency plan.
+A foundational finding of modern software engineering research (corroborated across 2025–2026 inference scaling benchmarks) is that **over-planning harms performance on localized tasks**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function fixes introduces planning churn, increases token costs by $5\times\text{--}10\times$, and leads to speculative over-engineering. Conversely, complex multi-file architectural improvements fail without a formal dependency plan.
 
 #### Complexity Score Formulation
 The orchestrator computes a composite Task Complexity Metric ($T_C$):
@@ -45,7 +45,7 @@ Where:
 #### Decision Matrix
 | Condition / Threshold | Execution Path | Rationale & Evidence |
 | :--- | :--- | :--- |
-| **$T_C < 1.5$** (Single file, $\le 2$ localized symbols, verified reproduction command exists) | **Bypass Planning** $\rightarrow$ Direct Implementation | Direct prompt-to-patch execution (as in Agentless) achieves higher SWE-bench pass rates and lower latency by eliminating intermediate planning errors. |
+| **$T_C < 1.5$** (Single file, $\le 2$ localized symbols, verified reproduction command exists) | **Bypass Planning** $\rightarrow$ Direct Implementation | Direct prompt-to-patch execution achieves higher pass rates and lower latency by eliminating intermediate planning errors. |
 | **$T_C \ge 1.5$** (Multi-file, cross-module dependencies, interface/schema changes) | **Enforce Planning** $\rightarrow$ Planner Agent DAG | Complex modifications require dependency sequencing to avoid breaking caller contracts. |
 
 ---
@@ -100,9 +100,9 @@ To achieve safe parallel implementation, the orchestrator constructs a **Directe
 
 Real-world codebase improvement is iterative. A single audit-verify-implement pass rarely catches all subtle secondary defects or latent optimization opportunities. However, unbounded multi-iteration loops risk infinite churn, regression cycling, and escalating API costs.
 
-### 3.1 State Management & Checkpointing
+### 3.1 State Management & Checkpointing (Deterministic File-Based Memory)
 
-The orchestrator maintains a durable, append-only state store across iteration rounds:
+The orchestrator maintains a durable, append-only state store across iteration rounds in `.workflow_state.json`:
 
 ```
 Iteration N State
@@ -112,6 +112,7 @@ Iteration N State
 │ - Cumulative Regression Test Matrix (All P2P Suites)   │
 │ - Cumulative Token & Financial Cost Counter            │
 │ - Convergence Metrics (Delta Issues, Oscillation Map)  │
+│ - Unverified Tombstones (<suppressed_candidates>)      │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -120,6 +121,7 @@ When passing context from Iteration $N$ to Iteration $N+1$, the orchestrator **m
 - Fixed issues and their associated commit hashes.
 - Current active test assertions.
 - Current repository architectural map (refreshed via Tree-sitter).
+- Active Unverified Tombstones to prevent "Verify Again" loops.
 
 ### 3.2 Convergence Detection & Stopping Criteria
 
@@ -161,13 +163,13 @@ An iteration loop must terminate deterministically based on formal stopping crit
    If patch oscillation is detected, the loop immediately halts and escalates to human review with an `OSCILLATION_DETECTED` warning.
 3. **Hard Bounds:**
    - **Max Iterations ($X$):** Defaults to $X=3$; hard ceiling at $X=5$.
-   - **Token / Financial Budget:** Hard execution cutoff (e.g., \$15.00 or 2,000,000 total tokens per run).
+   - **Token / Financial Budget:** Hard execution cutoff.
 
 ---
 
-## 4. Harness-Agnostic Execution Architecture
+## 4. Production Harness Architecture (2026 Standard)
 
-To ensure the multi-agent workflow is decoupled from specific IDEs, proprietary wrappers, or local CLI environments, the workflow architecture must adhere to standardized, open protocols.
+To ensure the multi-agent workflow is decoupled from specific IDEs, proprietary wrappers, or local CLI environments, the workflow architecture adheres to standardized, open protocols.
 
 ### 4.1 Separation of Orchestration from Execution
 
@@ -177,52 +179,22 @@ To ensure the multi-agent workflow is decoupled from specific IDEs, proprietary 
 │   (State Machine, Decision Logic, DAG Scheduling, HITL)     │
 └──────────────────────────────┬──────────────────────────────┘
                                │
-            Standardized Protocols (MCP / Agent IR)
+             Standardized Protocols (MCP / Agent IR)
                                │
          ┌─────────────────────┼─────────────────────┐
          ▼                     ▼                     ▼
 ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
 │ Headless CLI /   │  │ IDE-Integrated   │  │ Sandboxed Docker │
 │ CI Runner        │  │ Runner (Cursor,  │  │ Runner           │
-│ (GitHub Actions) │  │ VS Code, AGY)    │  │ (OpenHands / VM) │
+│ (GitHub Actions) │  │ AGY, Claude Code)│  │ (OpenHands / VM) │
 └──────────────────┘  └──────────────────┘  └──────────────────┘
 ```
 
 ### 4.2 Standardized Interfaces
 
 1. **Tool Invocation via Model Context Protocol (MCP):**
-   All filesystem, search, testing, and git operations must be implemented as standard MCP tools. By exposing capabilities through MCP servers, the workflow can execute identically whether running locally inside Antigravity CLI, in a cloud container, or in an IDE plugin.
-2. **Universal Agent Execution Contract:**
-   Every specialized agent runner must accept a standardized input payload and return an immutable structured result:
-   ```json
-   {
-     "task_id": "TASK-2026-091",
-     "agent_role": "Implementer",
-     "target_work_unit": {
-       "finding_id": "AUD-001",
-       "files": ["src/cache/lru.py"],
-       "reproduction_command": "pytest tests/test_lru.py -k test_eviction"
-     },
-     "execution_budget": {
-       "max_tool_turns": 8,
-       "max_output_tokens": 4096
-     }
-   }
-   ```
-   **Standardized Output Contract:**
-   ```json
-   {
-     "status": "COMPLETED",
-     "commit_hash": "a1b2c3d4e5f",
-     "unified_diff": "diff --git a/src/cache/lru.py b/src/cache/lru.py...",
-     "test_execution": {
-       "fail_to_pass_passed": true,
-       "pass_to_pass_passed": true,
-       "exit_code": 0
-     },
-     "tokens_consumed": 18450
-   }
-   ```
-
+   All filesystem, search, testing, and git operations are implemented as standard MCP tools. By exposing capabilities through MCP servers, the workflow executes identically across Google Antigravity CLI, Claude Code, Codex CLI, or in cloud CI containers.
+2. **Deterministic File Contracts (`AGENTS.md` / `CLAUDE.md`):**
+   Production harnesses rely on version-controlled markdown contracts rather than runtime vector databases to maintain operational invariants, permission boundaries, and execution rules.
 3. **Decoupled State Machine:**
-   The workflow engine should be expressed as a pure state graph (e.g., LangGraph-compatible state dict or lightweight Python state controller), ensuring that pausing, serializing, and resuming does not depend on memory residency of any single background process.
+   The workflow engine is expressed as a pure state graph (`.workflow_state.json`), ensuring that pausing, serializing, and resuming does not depend on memory residency of any single background process.

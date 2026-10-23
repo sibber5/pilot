@@ -63,7 +63,9 @@ workflow-setup/
 ├── .claude-plugin/
 │   └── plugin.json             # Claude Code plugin manifest
 ├── docs/
-│   └── prompt_engineering/     # Empirical research and benchmark grounding
+│   ├── README.md               # Master documentation index & agent navigation router
+│   ├── agent_architecture/     # Operational specifications, patterns, & implementation rules
+│   └── research_dossiers/      # Empirical literature dossiers & benchmark foundations
 └── .agent_harness/             # Designated folder for autonomous reproduction tests
 ```
 
@@ -112,7 +114,7 @@ The design of this plugin is grounded in published empirical research across sof
 - **SWE-bench (Jimenez et al., ICLR 2024, arXiv:2310.06770):** Formal dual-suite testing (Fail-to-Pass + Pass-to-Pass).
 - **SWE-agent (Yang et al., NeurIPS 2024, arXiv:2405.15793):** Agent-Computer Interface (ACI) and anchored search/replace blocks.
 - **Multiagent Debate (Du et al., ICML 2024, arXiv:2305.14325):** Adversarial verification in clean context windows.
-- Full research modules are documented in [`docs/prompt_engineering/`](./docs/prompt_engineering/).
+- Full technical specifications and research dossiers are documented in [`docs/`](./docs/README.md) (see [`docs/agent_architecture/`](./docs/agent_architecture/README.md) and [`docs/research_dossiers/`](./docs/research_dossiers/README.md)).
 
 ---
 

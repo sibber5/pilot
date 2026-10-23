@@ -186,17 +186,44 @@ class ReproductionCommand(BaseModel):
 
 class VerifiedFinding(BaseModel):
     finding_id: str = Field(description="Unique deterministic ID (e.g., AUD-001)")
-    category: Literal["bug", "unexpected_behavior", "performance_bottleneck"]
+    category: Literal["bug", "unexpected_behavior", "unhandled_edge_case", "performance_bottleneck"]
     target_files: List[str] = Field(min_items=1, description="List of file paths involved")
-    target_symbols: List[str] = Field(description="Classes, methods, or functions implicated")
+    target_symbols: List[str] = Field(min_items=1, description="Classes, methods, or functions implicated")
     root_cause_analysis: str = Field(description="Technical explanation of the fault mechanism")
+    acceptance_criteria: str = Field(description="Explicit criteria required to confirm defect resolution")
     reproduction: ReproductionCommand
     confidence_score: float = Field(ge=0.0, le=1.0, description="Verification certainty score")
 
+class UnverifiedFinding(BaseModel):
+    finding_id: str = Field(description="Unique deterministic ID")
+    failure_reason: str = Field(description="Reason why reproduction could not trigger the defect")
+    attempts_made: int = Field(description="Count of reproduction attempts executed")
+
+class BlockedFinding(BaseModel):
+    finding_id: str = Field(description="Unique deterministic ID")
+    blocker_category: Literal["MISSING_CREDENTIALS", "MISSING_DEPENDENCY", "NETWORK_ISOLATION", "ENVIRONMENT_ERROR"]
+    description: str = Field(description="Detailed explanation of the blocker")
+    required_user_input: str = Field(description="Specific input or credential requested from the user")
+
+class SmokeCheck(BaseModel):
+    command: str = Field(description="Smoke or compilation command")
+    cwd: str = Field(description="Working directory")
+    expected_exit_code: int = Field(description="Expected exit code")
+
+class P2PBaseline(BaseModel):
+    command: str = Field(description="Regression suite execution command")
+    total_tests: int = Field(description="Total tests evaluated in baseline")
+    passed_tests: int = Field(description="Tests passing in baseline")
+    pre_existing_failures: List[str] = Field(description="List of test names already failing prior to patch")
+
 class VerifierHandoffPayload(BaseModel):
+    report_id: str = Field(description="Deterministic report execution identifier")
+    environment_checksum: str = Field(description="SHA256 checksum of environment state")
+    baseline_smoke_check: Optional[SmokeCheck] = Field(default=None, description="Smoke or compilation check")
+    p2p_baseline_results: Optional[P2PBaseline] = Field(default=None, description="Regression baseline results")
     verified_findings: List[VerifiedFinding]
-    blocked_or_unverified: List[str]
-    environment_checksum: str
+    unverified_findings: List[UnverifiedFinding]
+    blocked_findings: List[BlockedFinding]
 ```
 
 ---
