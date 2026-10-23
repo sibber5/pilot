@@ -11,10 +11,11 @@ Use this decision matrix to identify the exact document required for your active
 | Active Role / Task Type | Primary Operational Document | Grounding Research Dossier |
 | :--- | :--- | :--- |
 | **Auditor** (Syntactic scan, AST query, loop limits) | [`agent_architecture/agentic_software_patterns.md`](./agent_architecture/agentic_software_patterns.md) | [`research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md`](./research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md) |
+| **Auditor Synthesizer** (Finding deduplication, severity ranking, fan-in triage) | [`agent_architecture/agentic_software_patterns.md`](./agent_architecture/agentic_software_patterns.md) | [`research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md`](./research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md) |
 | **Verifier** (F2P harness authoring, zero-test adaptation) | [`agent_architecture/verification_and_safeguards.md`](./agent_architecture/verification_and_safeguards.md) | [`research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md`](./research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md) |
 | **Planner** ($T_C$ task complexity, DAG work unit sizing) | [`agent_architecture/orchestration_and_iteration.md`](./agent_architecture/orchestration_and_iteration.md) | [`research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md`](./research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md) |
 | **Implementer** (Worktree isolation, edit blocks, blast radius) | [`agent_architecture/agentic_software_patterns.md`](./agent_architecture/agentic_software_patterns.md) | [`research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md`](./research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md) |
-| **Reviewer** (Blank context, Opera criteria, anti-verbosity) | [`agent_architecture/verification_and_safeguards.md`](./agent_architecture/verification_and_safeguards.md) | [`research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](./research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md) |
+| **Reviewer** (Blank context, Opera criteria, anti-bias guidelines) | [`agent_architecture/verification_and_safeguards.md`](./agent_architecture/verification_and_safeguards.md) | [`research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](./research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md) |
 | **Orchestrator** (Concurrency, symbol locks, loop termination) | [`agent_architecture/orchestration_and_iteration.md`](./agent_architecture/orchestration_and_iteration.md) | [`research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md`](./research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md) |
 | **Prompt Engineer** (Role framing, Pydantic contracts, XML tags) | [`agent_architecture/prompt_engineering_research.md`](./agent_architecture/prompt_engineering_research.md) | [`research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md`](./research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md) |
 | **Benchmark Evaluator** (SWE-bench Live, delta regression) | [`agent_architecture/verification_and_safeguards.md`](./agent_architecture/verification_and_safeguards.md) | [`research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md`](./research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md) |
@@ -30,7 +31,7 @@ docs/
 ├── README.md                          # Master library index & agent navigation router (this file)
 │
 ├── agent_architecture/                 # Operational specifications, patterns, & implementation rules
-│   ├── README.md                      # Module index & 6-stage lifecycle execution matrix
+│   ├── README.md                      # Module index & 7-stage lifecycle execution matrix
 │   ├── agentic_software_patterns.md   # Topologies (BOAD), roles, ACIs, and loop mitigation (IALs)
 │   ├── orchestration_and_iteration.md # Dynamic decision logic (Tc), symbol locks, and iteration
 │   ├── prompt_engineering_research.md # Role-based persona framing, XML tagging, & Pydantic schemas
@@ -56,7 +57,7 @@ docs/
 
 ### 3.1 [`agent_architecture/`](./agent_architecture/README.md)
 Contains actionable specifications, operational boundaries, and system contracts governing agent execution:
-- **Topology & Roles:** 3-tier management hierarchy (Strategic Lead, Tactical Sub-Orchestrator, Operational Leaf Subagents) and the 5 specialized worker roles (Auditor, Verifier, Planner, Implementer, Reviewer).
+- **Topology & Roles:** 3-tier management hierarchy (Strategic Lead, Tactical Sub-Orchestrator, Operational Leaf Subagents) and the 6 specialized worker roles (Auditor, Auditor Synthesizer, Verifier, Planner, Implementer, Reviewer).
 - **Tool Interfaces:** Agent-Computer Interfaces (ACIs), 100-line windowed code viewers, contextual search, and anchored search/replace edit blocks (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
 - **Orchestration Mechanics:** Dynamic Task Complexity metric ($T_C = 0.35F + 0.25S + 0.25D + 0.15A$), AST symbol reservation write locks, single-lane rebase merge queue, and deterministic iteration carryover via `.workflow_state.json`.
 - **Verification Gates:** Automated 4-Gate Defense (Gate 1: AST Boundary, Gate 2: Test Integrity Snapshot, Gate 3: Suppression Detection, Gate 4: Adversarial Reviewer) and 3-tier Human-in-the-Loop action reversibility taxonomy.

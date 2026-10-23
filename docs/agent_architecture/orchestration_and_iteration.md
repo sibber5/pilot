@@ -1,6 +1,6 @@
-# Orchestration Decision Logic, Multi-Iteration Loops, & Production Harness Execution (October 2026)
+# Orchestration Decision Logic, Multi-Iteration Loops, & Agent Harness Execution
 
-This document provides the mathematical formulations, decision algorithms, multi-iteration state management protocols, and decoupling specifications required to orchestrate an autonomous multi-agent software engineering workflow across modern production harnesses (Google Antigravity CLI, Claude Code, Codex CLI, OpenHands, and Cursor).
+This document provides the mathematical formulations, decision algorithms, multi-iteration state management protocols, and decoupling specifications required to orchestrate an autonomous multi-agent software engineering workflow across modern agent harnesses (Google Antigravity CLI, Claude Code, Codex CLI, OpenHands, and Cursor).
 
 ---
 
@@ -10,7 +10,7 @@ The orchestrator serves as the strategic brain of the multi-agent system. Rather
 
 ### 1.1 The "Plan vs. No-Plan" Decision Algorithm
 
-A foundational finding of modern software engineering research (corroborated across 2025–2026 inference scaling benchmarks) is that **over-planning harms performance on localized tasks**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function fixes introduces planning churn, increases token costs by $5\times\text{--}10\times$, and leads to speculative over-engineering. Conversely, complex multi-file architectural improvements fail without a formal dependency plan.
+A foundational finding of software engineering research (corroborated across empirical inference scaling benchmarks) is that **over-planning harms performance on localized tasks**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function fixes introduces planning churn, increases token costs by $5\times\text{--}10\times$, and leads to speculative over-engineering. Conversely, complex multi-file architectural improvements fail without a formal dependency plan.
 
 #### Complexity Score Formulation
 The orchestrator computes a composite Task Complexity Metric ($T_C$):
@@ -89,9 +89,9 @@ To achieve safe parallel implementation, the orchestrator constructs a **Directe
    A work unit claims exclusive write locks over its target files and direct AST callers. If Work Unit 1 and Work Unit 2 have overlapping symbol reservations, the orchestrator strictly **serializes** their execution.
 3. **Single-Lane Rebase Merge Queue:**
    Concurrent agents never merge directly into the primary branch. All completed work units enter a serialized rebase queue:
-   - Worktree branch is rebased onto `main`.
+   - Worktree branch is rebased onto `<TargetBranch>` (or local integration branch `workflow/candidate-fixes`).
    - Both Fail-to-Pass (F2P) and Pass-to-Pass (P2P) test suites are executed against the rebased branch.
-   - If tests pass, the commit is fast-forwarded into `main`.
+   - If tests pass, the commit is fast-forwarded into the local integration branch (`workflow/candidate-fixes`). Merging into `main` or pushing to remote origin is enforced as a Tier 3 action requiring explicit human sign-off via modal.
    - If tests fail, the commit is rolled back and returned to the Implementer with the rebase conflict log.
 
 ---
@@ -167,7 +167,7 @@ An iteration loop must terminate deterministically based on formal stopping crit
 
 ---
 
-## 4. Production Harness Architecture (2026 Standard)
+## 4. Harness Architecture & Runtime Decoupling
 
 To ensure the multi-agent workflow is decoupled from specific IDEs, proprietary wrappers, or local CLI environments, the workflow architecture adheres to standardized, open protocols.
 
@@ -194,7 +194,7 @@ To ensure the multi-agent workflow is decoupled from specific IDEs, proprietary 
 
 1. **Tool Invocation via Model Context Protocol (MCP):**
    All filesystem, search, testing, and git operations are implemented as standard MCP tools. By exposing capabilities through MCP servers, the workflow executes identically across Google Antigravity CLI, Claude Code, Codex CLI, or in cloud CI containers.
-2. **Deterministic File Contracts (`AGENTS.md` / `CLAUDE.md`):**
-   Production harnesses rely on version-controlled markdown contracts rather than runtime vector databases to maintain operational invariants, permission boundaries, and execution rules.
+2. **Deterministic File Contracts (`AGENTS.md`):**
+   Modern harnesses rely on version-controlled root markdown contracts (`AGENTS.md`, or harness-specific equivalents like `CLAUDE.md`) rather than runtime vector databases to maintain operational invariants, permission boundaries, and execution rules.
 3. **Decoupled State Machine:**
    The workflow engine is expressed as a pure state graph (`.workflow_state.json`), ensuring that pausing, serializing, and resuming does not depend on memory residency of any single background process.

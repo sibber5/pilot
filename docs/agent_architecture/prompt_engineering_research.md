@@ -18,7 +18,7 @@ The emergence of models with native reinforcement-learned reasoning and extended
 | **Few-Shot Prompting** | Highly effective for in-context alignment, format enforcement, and domain-specific code styles. | Can over-constrain the model's internal exploration path; zero-shot prompts with strict target schemas generally outperform few-shot examples. |
 | **API Role Hierarchy** | `system` $\rightarrow$ `user` $\rightarrow$ `assistant` | `developer` (or minimal `system`) $\rightarrow$ `user` $\rightarrow$ `assistant` |
 
-*Sources: OpenAI Frontier Documentation [openai.com](https://openai.com); DeepSeek-V4 Technical Reports; Anthropic Claude 5.5 Architecture Specifications.*
+*Sources: OpenAI Frontier Documentation [openai.com](https://openai.com); DeepSeek-R1 Technical Report [arXiv:2501.12948](https://arxiv.org/abs/2501.12948); Anthropic Frontier Model Documentation & Prompt Engineering Guide.*
 
 ### 1.2 Boundary Delineation & Semantic Delimiters
 
@@ -59,7 +59,7 @@ Models can suffer from semantic ambiguity when user data, file contents, tool ou
 A prevalent anti-pattern in agentic prompt engineering is conditioning behavioral instructions on specific model brand names or version identifiers (e.g., *"If you are Model X do A; if you are Model Y do B"*). Empirical research on situational awareness and instruction-following demonstrates why this degrades execution reliability:
 
 1. **Lack of Intrinsic Self-Identification:**
-   As established in AI situational awareness research (*"Me, Myself, and AI: The Situational Awareness Dataset (SAD)"*, Apollo Research / MIT; *"I'm Spartacus, No, I'm Spartacus: Measuring and Understanding LLM Identity Confusion"*), LLMs do not intrinsically "know" their release names or version numbers from pre-trained weights alone. Names are post-training labels applied via outer system prompts. When models sit behind abstraction gateways, proxy routers, or local runtimes, their internal identity often diverges from the strings hardcoded into prompts.
+   As established in AI situational awareness research (*"Me, Myself, and AI: The Situational Awareness Dataset (SAD) for LLMs"*, Laine et al., July 2024, [arXiv:2407.04694](https://arxiv.org/abs/2407.04694); *"I'm Spartacus, No, I'm Spartacus: Measuring and Understanding LLM Identity Confusion"*, Li et al., Nov 2024, [arXiv:2411.10683](https://arxiv.org/abs/2411.10683)), LLMs do not intrinsically "know" their release names or version numbers from pre-trained weights alone. Names are post-training labels applied via outer system prompts. When models sit behind abstraction gateways, proxy routers, or local runtimes, their internal identity often diverges from the strings hardcoded into prompts.
 2. **Attention Bleed & Semantic Priming:**
    Transformers do not branch code; self-attention attends across all prompt tokens. Listing conflicting directives for different models (e.g., *"Model A: do not output scratchpad; Model B: always output scratchpad"*) introduces competing token activations into the context window, causing attention bleed and erratic schema compliance.
 3. **Prompt Rot & Unlisted Model Failure:**

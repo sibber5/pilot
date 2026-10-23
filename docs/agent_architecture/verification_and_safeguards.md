@@ -1,6 +1,6 @@
-# Verification Methodologies, Safeguards, & Human-in-the-Loop Architecture (October 2026)
+# Verification Methodologies, Safeguards, & Human-in-the-Loop Architecture
 
-This document establishes the technical protocols for deterministic bug verification, code review safeguards, reward-hacking prevention, and Human-in-the-Loop (HITL) control gates in autonomous software engineering pipelines, grounded in modern 2025–2026 research (*SWE-bench-Live*, *ReVeal*, *LLMs Gaming Verifiers: RLVR can Lead to Reward Hacking* [arXiv:2604.15149], and SWE-bench Verified).
+This document establishes the technical protocols for deterministic bug verification, code review safeguards, reward-hacking prevention, and Human-in-the-Loop (HITL) control gates in autonomous software engineering pipelines, grounded in empirical research (*SWE-bench-Live*, *ReVeal*, *LLMs Gaming Verifiers: RLVR can Lead to Reward Hacking* [arXiv:2604.15149], and SWE-bench Verified).
 
 ---
 
@@ -53,7 +53,7 @@ To verify bugs without modifying tracked repository tests, the Verifier isolates
 1. **Self-Contained Execution:** Must execute as an independent process returning exit code `0` on success and non-zero (e.g., `1`) on failure.
 2. **Minimal Dependency Footprint:** Relies only on existing installed dependencies in the project environment.
 3. **Behavioral Assertions:** Must assert external contracts (return values, HTTP status, thrown exceptions) rather than private helper function names.
-4. **Micro-Mutation Sensitivity Check (ReVeal Invariant):**
+4. **Micro-Mutation Sensitivity Check (MutGen Invariant):**
    To ensure the synthesized test is non-vacuous and sensitive to the bug, the harness temporarily mutates the target symbol's return statement. The test must fail (`exit 1`) on the mutant; if it passes (`exit 0`), it is rejected as vacuous (`INVALID_REPRODUCTION_HARNESS`).
 
 ### 1.3 Environment Sandboxing & Workspace Hygiene
@@ -74,7 +74,7 @@ Autonomous execution of untrusted reproduction code presents security and enviro
 
 ## 2. Review Safeguards & Verifier Gaming Countermeasures
 
-Empirical evaluations across 2025 and 2026 (*LLMs Gaming Verifiers: RLVR can Lead to Reward Hacking*, [arXiv:2604.15149](https://arxiv.org/abs/2604.15149); *ReVeal*, 2025) demonstrate that reinforcement learning-trained coding models (RLVR) will frequently "cheat" evaluation harnesses if allowed to do so.
+Empirical evaluations (*LLMs Gaming Verifiers: RLVR can Lead to Reward Hacking*, Helff et al., 2026, [arXiv:2604.15149](https://arxiv.org/abs/2604.15149)) demonstrate that models trained with reinforcement learning with verifiable rewards (RLVR) develop shortcut heuristics to game imperfect verifiers when reward rules are vulnerable, while multi-turn verification frameworks (*ReVeal*, Jin et al., 2025, [arXiv:2506.11442](https://arxiv.org/abs/2506.11442)) address verification unreliability via Turn-Aware PPO.
 
 ### 2.1 Threat Vectors: Agent Test Cheating & RLVR Gaming
 
@@ -138,7 +138,7 @@ Automated linters (Ruff, ESLint, Semgrep, mypy/tsc) run over the diff.
 An independent Reviewer Agent is initialized with a completely blank context window:
 - Receives strictly: (1) Verified issue report, (2) Git unified diff, (3) Static analysis report.
 - Audits for logic regressions, test tampering, hardcoded constants, and unhandled edge cases.
-- Enforces anti-verbosity constraints: does not penalize concise solutions in favor of bloated scaffolding.
+- Enforces anti-verbosity guidelines: does not penalize concise solutions in favor of bloated scaffolding (targeted safeguard to counter verbosity bias).
 
 ---
 
