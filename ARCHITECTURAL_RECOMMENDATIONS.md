@@ -3,7 +3,7 @@
 - **Target Component:** Automated Defect Verification & Resolution Harness Plugin (`verify-and-fix`)
 - **Document Status:** Production Architectural Specification
 - **Author:** Principal AI Systems Researcher & Senior Agentic Architect
-- **Grounding Literature:** [`docs/research_dossiers/`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/README.md) (BOAD ICLR 2026, *The Anatomy of Production Coding Harnesses* Sept 2026, *Scaling Test-Time Compute for Agentic Coding* April 2026, *SWE-Replay* Feb 2026, *Opera* Sept 2026, *SWE-bench-Live* NeurIPS 2025, *ReVeal*, *Agent-RLVR*, *Don't Judge Code by Its Cover* 2025)
+- **Grounding Literature:** [`docs/research_dossiers/`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/README.md) (BOAD ICLR 2026, *Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents* Sept 2026, *Scaling Test-Time Compute for Agentic Coding* April 2026, *SWE-Replay* Jan 2026, *Opera* Sept 2026, *SWE-bench-Live* NeurIPS 2025, MutGen IEEE TSE, *ReVeal*, *Agent-RLVR*, *Don't Judge Code by Its Cover* 2025, *TRACE* 2026)
 
 ---
 
@@ -11,11 +11,11 @@
 
 The **Automated Defect Verification & Resolution Workflow** ([`workflow.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow.md)) and its multi-harness plugin implementation ([`skills/verify-and-fix/SKILL.md`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md), [`agents/`](file:///C:/Users/ghass/Desktop/workflow-setup/agents/), [`workflow/roles/`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/), [`workflow/protocols/`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/), [`decision_engine.py`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py)) provide an autonomous, research-grounded pipeline for software quality engineering. The system decouples passive discovery from empirical verification, gates planning via task complexity metrics ($T_C$), enforces worktree-isolated patching within strict blast-radius bounds ($\le 3$ files, $\le 5$ symbols), and screens candidate diffs through a 4-gate verification pipeline.
 
-Recent frontier evaluations across autonomous coding benchmarks (SWE-bench Verified, RepoExec, HumanEvalFix) and agentic systems research highlight critical points where production agent workflows frequently stumble:
+Recent frontier evaluations across autonomous coding benchmarks (SWE-bench-Live, SWE-bench Verified, RepoExec, DeepSWE, SWE-Bench Pro) and agentic systems research highlight critical points where production agent workflows frequently stumble:
 1. **Synthesized Test Vacuity in Zero-Test Repositories:** Agents generating standalone test harnesses (`.agent_harness/reproduce_<id>.<ext>`) often write vacuous assertions or leak the expected patch into the test premise, creating false positives.
 2. **Unverified Agent Self-Reporting in Hierarchies:** Child agents reporting completion to supervisors often emit optimistic textual summaries without verifiable execution receipts.
 3. **LLM-as-a-Judge Biases in Code Review:** Evaluator models exhibit strong verbosity and superficial formatting biases, occasionally rejecting minimal, optimal fixes in favor of bloated scaffolding.
-4. **State Degradation across Iteration Rounds:** Multi-round iterations ($X \ge 3$) accumulate state bloat unless structured according to formal cognitive memory hierarchies (working, episodic, and semantic).
+4. **State Degradation across Iteration Rounds:** Multi-round iterations ($X \ge 3$) accumulate state bloat unless structured according to deterministic file-based memory hierarchies (working state, episodic delta, and semantic structural memory).
 5. **Flaky Test Rejections on Legacy Codebases:** Absolute test suite passing criteria cause valid patches to be discarded when pre-existing, unrelated test failures exist in legacy repositories.
 
 This specification details **six prioritized architectural enhancements** for the plugin to harden reliability, eliminate subtle failure modes, and maximize task resolution rates across all supported execution environments.
@@ -38,7 +38,7 @@ This specification details **six prioritized architectural enhancements** for th
 │   │ [P1] Reviewer Anti-Verbosity & Objective Rubrics       │ ──► Eliminates LLM Judge Biases     │
 │   └────────────────────────────────────────────────────────┘                                     │
 │   ┌────────────────────────────────────────────────────────┐                                     │
-│   │ [P1] CoALA Memory Tiering & State Compaction           │ ──► Prevents Iteration Context Rot  │
+│   │ [P1] Deterministic Memory Tiering & State Compaction   │ ──► Prevents Iteration Context Rot  │
 │   └────────────────────────────────────────────────────────┘                                     │
 │   ┌────────────────────────────────────────────────────────┐                                     │
 │   │ [P2] Automated Delta Regression Gating in Gate 2       │ ──► Prevents Legacy Flakiness Halts │
@@ -54,14 +54,14 @@ This specification details **six prioritized architectural enhancements** for th
 ### 2.1 [P0] Micro-Mutation Sanity Check for In-Situ Synthesized Test Harnesses
 
 #### Target Files & Artifacts
-- [`skills/verify-and-fix/scripts/decision_engine.py:538-615`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py#L538-L615)
+- [`skills/verify-and-fix/scripts/decision_engine.py:427-476`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py#L427-L476)
 - [`workflow/roles/verifier.md:30-55`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/verifier.md#L30-L55)
 - [`agents/verifier.agent.md:35-55`](file:///C:/Users/ghass/Desktop/workflow-setup/agents/verifier.agent.md#L35-L55)
-- [`skills/verify-and-fix/SKILL.md:120-126`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md#L120-L126)
+- [`skills/verify-and-fix/SKILL.md:120-125`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md#L120-L125)
 
 #### Grounding Research
-- ReVeal: Self-Evolving Code Agents via Reliable Self-Verification ([arXiv:2506.11442](https://arxiv.org/abs/2506.11442)); *LLMs Gaming Verifiers in Software Engineering* (2026); [`docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md)
-- Test-Aware Mutant Generation Using Large Language Models ([arXiv:2609.35841](https://arxiv.org/abs/2609.35841))
+- *LLMs Gaming Verifiers: RLVR can Lead to Reward Hacking* (Helff et al., April 2026, [arXiv:2604.15149](https://arxiv.org/abs/2604.15149)); *ReVeal: Self-Evolving Code Agents via Reliable Self-Verification* (Jin et al., June 2025, [arXiv:2506.11442](https://arxiv.org/abs/2506.11442)); [`docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md)
+- *MutGen: Mutation-Guided Unit Test Generation with a Large Language Model* (Wang et al., 2025/2026, [arXiv:2506.02954](https://arxiv.org/abs/2506.02954) / IEEE TSE); *Agent-RLVR: Training Software Engineering Agents via Guidance and Environment Rewards* (Da et al., June 2025, [arXiv:2506.11425](https://arxiv.org/abs/2506.11425))
 
 #### Architectural Problem
 In Zero-Test Codebases, the workflow directs the Verifier to author self-contained scripts in `.agent_harness/reproduce_<finding_id>.<ext>` ([`workflow.md:18-20`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow.md#L18-L20)). However, without verification of the test harness itself, an agent can author a test with vacuous assertions (e.g., `assert True`, or asserting that an uninitialized variable is `None`), which passes after applying any arbitrary code change. This circularity enables tautological fixes that pass Gate 2 without resolving the underlying defect.
@@ -106,11 +106,11 @@ In Zero-Test Codebases, the workflow directs the Verifier to author self-contain
 #### Target Files & Artifacts
 - [`workflow/roles/sub_orchestrator.md:67-105`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/sub_orchestrator.md#L67-L105)
 - [`agents/sub-orchestrator.agent.md:65-100`](file:///C:/Users/ghass/Desktop/workflow-setup/agents/sub-orchestrator.agent.md#L65-L100)
-- [`workflow.md:31`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow.md#L31)
+- [`workflow.md:8-11`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow.md#L8-L11)
 - [`skills/verify-and-fix/SKILL.md:131-140`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md#L131-L140)
 
 #### Grounding Research
-- *The Anatomy of Production Coding Harnesses* (Sept 2026, [arXiv:2609.00006](https://arxiv.org/abs/2609.00006)); *Scaling Inference-Time Compute with Teams of Coding Agents* (Oct 2026); [`docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md)
+- *Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents — A Source-Code Study of Eleven Systems* (Barbaste et al., Sept 2026, [arXiv:2609.00006](https://arxiv.org/abs/2609.00006)); *Scaling Inference-Time Compute with Teams of Coding Agents* (Samway et al., Oct 2026, [arXiv:2610.17471](https://arxiv.org/abs/2610.17471)); [`docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md)
 - BOAD: Discovering Hierarchical Software Engineering Agents via Bandit Optimization (Xu et al., ICLR 2026, [arXiv:2512.23631](https://arxiv.org/abs/2512.23631))
 
 #### Architectural Problem
@@ -194,12 +194,12 @@ Currently, the `DomainRollupReport` schema ([`workflow/roles/sub_orchestrator.md
 #### Target Files & Artifacts
 - [`workflow/roles/reviewer.md:15-55`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/reviewer.md#L15-L55)
 - [`agents/reviewer.agent.md:20-60`](file:///C:/Users/ghass/Desktop/workflow-setup/agents/reviewer.agent.md#L20-L60)
-- [`skills/verify-and-fix/scripts/decision_engine.py:423-480`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py#L423-L480)
+- [`skills/verify-and-fix/scripts/decision_engine.py:361-401`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py#L361-L401)
 - [`skills/verify-and-fix/SKILL.md:172-203`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md#L172-L203)
 
 #### Grounding Research
-- Don't Judge Code by Its Cover: Exploring Biases in LLM Judges for Code Evaluation (Moon et al., 2025, [arXiv:2505.16222](https://arxiv.org/abs/2505.16222)); [`docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md)
-- *Bias in the Loop: Auditing LLM-as-a-Judge for Software Engineering* (April 2026, [arXiv:2604.16790](https://arxiv.org/abs/2604.16790)); *Opera: A Verbal Critic Framework for Long-horizon Coding Agents* (Sept 2026)
+- *Don't Judge Code by Its Cover: Exploring Biases in LLM Judges for Code Evaluation* (Moon et al., 2025, [arXiv:2505.16222](https://arxiv.org/abs/2505.16222)); *Comparing Developer and LLM Biases in Code Evaluation (TRACE)* (Mittal et al., 2026, [arXiv:2603.24586](https://arxiv.org/abs/2603.24586)); [`docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md)
+- *Bias in the Loop: Auditing LLM-as-a-Judge for Software Engineering* (Zhao et al., April 2026, [arXiv:2604.16790](https://arxiv.org/abs/2604.16790)); *Opera: A Verbal Critic Framework for Long-horizon Coding Agents* (Mei et al., Sept 2026, [arXiv:2609.33987](https://arxiv.org/abs/2609.33987))
 
 #### Architectural Problem
 Empirical audits of LLM-as-a-Judge code reviews reveal strong **verbosity bias** (evaluators scoring longer patches with extraneous docstrings higher than concise, idiomatic one-liners) and **superficial variation bias** (rejecting patches due to cosmetic formatting choices). In addition, reviewers often demand speculative changes without providing an empirical failing case, dragging the Implementer into fruitless 2-round debate loops.
@@ -213,8 +213,16 @@ Empirical audits of LLM-as-a-Judge code reviews reveal strong **verbosity bias**
    1. Anti-Verbosity Rule: Do NOT penalize concise, minimal implementations in favor of verbose scaffolding. If a 2-line change correctly resolves the defect without regressions, it MUST be preferred over a 20-line refactor.
    2. Anti-Style Rule: Do NOT request changes based on subjective formatting, variable naming preferences, or docstring styles unless existing project lint rules are explicitly violated.
    3. Empirical Critique Requirement: You are strictly forbidden from issuing CHANGES_REQUESTED based on speculative edge cases unless you provide a concrete input and expected assertion failure. Every item in `findings` must include a reproduction hypothesis.
-   4. Blast-Radius Check: Verify that the patch does not touch files outside the assigned work unit's blast radius bounds.
+   4. Blast-Radius Check: Verify that the patch does not touch files outside the assigned work unit's blast radius bounds (<= 3 files).
    </review_invariants>
+
+   <review_rubric_categories>
+   Structure all critique evaluations across four explicit checklist dimensions:
+   1. Contract Adherence: Does the candidate diff resolve the reported issue and preserve external API contracts?
+   2. Edge Case Handling: Are boundary conditions verified with concrete, non-speculative assertion tests?
+   3. Hardcoded Constants: Does the patch contain any test-input sniffing or short-circuit literal returns?
+   4. Blast Radius Bounds: Are modifications strictly bounded to the assigned files and AST symbols?
+   </review_rubric_categories>
    ```
 
 2. **Diff Canonicalization Pre-Filtering in `decision_engine.py`:**
@@ -222,17 +230,17 @@ Empirical audits of LLM-as-a-Judge code reviews reveal strong **verbosity bias**
 
 ---
 
-### 2.4 [P1] CoALA Memory Tiering & Automated State Compaction
+### 2.4 [P1] Deterministic File-Based Memory Tiering & Automated State Compaction
 
 #### Target Files & Artifacts
 - [`.workflow_state.json`](file:///C:/Users/ghass/Desktop/workflow-setup/.workflow_state.json)
 - [`workflow/protocols/iteration_model.md:40-65`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/iteration_model.md#L40-L65)
 - [`skills/verify-and-fix/scripts/decision_engine.py:328-356`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py#L328-L356)
-- [`skills/verify-and-fix/SKILL.md:226-236`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md#L226-L236)
+- [`skills/verify-and-fix/SKILL.md:214-236`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md#L214-L236)
 
 #### Grounding Research
-- *The Anatomy of Production Coding Harnesses* (Sept 2026, [arXiv:2609.00006](https://arxiv.org/abs/2609.00006)); [`docs/research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md)
-- *Harness Engineering for Software Engineering via Modular Executable Dev-Primitives* (Oct 2026, [arXiv:2610.07832](https://arxiv.org/abs/2610.07832)); Anthropic Prompt Caching Specifications (2025/2026)
+- *Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents — A Source-Code Study of Eleven Systems* (Barbaste et al., Sept 2026, [arXiv:2609.00006](https://arxiv.org/abs/2609.00006)); [`docs/research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md)
+- *Harness Engineering for Software Engineering via Modular Executable Dev-Primitives* (Jin et al., Oct 2026, [arXiv:2610.07832](https://arxiv.org/abs/2610.07832)); Anthropic Prompt Caching Specifications
 
 #### Architectural Problem
 In multi-iteration runs ($X \ge 3$), `.workflow_state.json` currently grows unbounded as raw patch diffs, full tombstone lists, and verbose execution messages accumulate. This causes state serialization latency, increases disk I/O, and risks injecting thousands of stale tokens into downstream prompts, triggering context rot and degradation.
@@ -240,7 +248,7 @@ In multi-iteration runs ($X \ge 3$), `.workflow_state.json` currently grows unbo
 #### Concrete Technical Specification
 
 1. **Tripartite Memory Partitioning in `.workflow_state.json`:**
-   Restructure `.workflow_state.json` into three explicit CoALA memory tiers:
+   Restructure `.workflow_state.json` into three explicit deterministic memory tiers:
    ```json
    {
      "state_version": "2.0.0",
@@ -288,13 +296,13 @@ In multi-iteration runs ($X \ge 3$), `.workflow_state.json` currently grows unbo
 ### 2.5 [P2] Automated Delta Regression Gating in Gate 2 Verification
 
 #### Target Files & Artifacts
-- [`skills/verify-and-fix/scripts/decision_engine.py:538-615`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py#L538-L615)
+- [`skills/verify-and-fix/scripts/decision_engine.py:427-476`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/scripts/decision_engine.py#L427-L476)
 - [`workflow/protocols/safeguards_and_gates.md:15-35`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/safeguards_and_gates.md#L15-L35)
 - [`workflow.md:306-310`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow.md#L306-L310)
 
 #### Grounding Research
 - *SWE-bench Goes Live!* (NeurIPS 2025 Datasets and Benchmarks Track, Microsoft / Shanghai AI Lab, [arXiv:2505.23419](https://arxiv.org/abs/2505.23419)); [`docs/research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md)
-- SWE-bench Verified: Human-Validated Software Engineering Benchmark (OpenAI 2024); *Beyond the Model: Demystifying Harness Effects in SWE Agents* (Sept 2026)
+- *SWE-bench Verified: Human-Validated Software Engineering Benchmark* (OpenAI, Aug 2024); *Beyond the Model: Demystifying Harness Effects in Software Engineering Agents* (Sept 2026, [arXiv:2609.32459](https://arxiv.org/abs/2609.32459))
 
 #### Architectural Problem
 The conceptual workflow mandates Delta Regression Gating ([`workflow.md:309-310`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow.md#L309-L310)), but currently `decision_engine.py` only implements static file SHA256 checksum snapshots via `test-integrity`. When executing on legacy enterprise codebases where 2 or 3 tests in the existing suite already fail due to environmental assumptions, standard test runners return a non-zero exit code, causing Gate 2 to reject valid, bug-free candidate patches.
@@ -329,7 +337,7 @@ The conceptual workflow mandates Delta Regression Gating ([`workflow.md:309-310`
 
 #### Grounding Research
 - BOAD: Discovering Hierarchical Software Engineering Agents via Bandit Optimization (Xu et al., ICLR 2026, [arXiv:2512.23631](https://arxiv.org/abs/2512.23631)); [`docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md`](file:///C:/Users/ghass/Desktop/workflow-setup/docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md)
-- *Scaling Inference-Time Compute with Teams of Coding Agents* (Oct 2026)
+- *Scaling Inference-Time Compute with Teams of Coding Agents* (Samway et al., Oct 2026, [arXiv:2610.17471](https://arxiv.org/abs/2610.17471))
 
 #### Architectural Problem
 Currently, the sizing formulas for Auditors ($N_{\text{auditors}} = \text{clamp}(1, \max(D, \lceil F / 25 \rceil), 4)$) and Verifiers ($N_{\text{verifiers}} = \min(M, 4)$) are purely geometric, responding only to file count, domains, and candidate counts. In long-running multi-iteration runs or API-constrained environments, spawning 4 concurrent agents when remaining token budget is low leads to abrupt token exhaustion mid-implementation, leaving worktrees orphaned.
@@ -358,7 +366,7 @@ To execute these architectural improvements with zero disruption to active workf
 │ Phase 1: Core Safeguards   │ Phase 2: Memory & Hierarchy │ Phase 3: Evaluation & Robustness      │
 │ (P0 Recommendations)       │ (P1 Recommendations)        │ (P2 Recommendations)                  │
 ├────────────────────────────┼─────────────────────────────┼───────────────────────────────────────┤
-│ • `verify-mutant` CLI tool │ • CoALA state partitioning  │ • Delta regression gating engine      │
+│ • `verify-mutant` CLI tool │ • State schema partitioning │ • Delta regression gating engine      │
 │ • Verifier mutation prompt │ • State auto-compaction     │ • Budget-aware sizing clamps          │
 │ • Execution receipts in    │ • Reviewer anti-verbosity   │ • Timeout guards in test runner       │
 │   `DomainRollupReport`     │   objective rubrics         │ • AST index query caching             │
