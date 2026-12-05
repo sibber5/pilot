@@ -220,11 +220,15 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    - If based on subjective architectural tradeoffs or ambiguities, pause and escalate to user via `ask_question`.
    - Otherwise, Implementer resolves findings (fix vs counter-proof) within a strict ceiling of 2 rounds. If permanently rejected after 2 rounds, mark as `FAILED_REVIEW`.
 
-### Step 7: Stage 6 — Two-Stage Integration & Action Reversibility
-1. Candidate branch enters single-lane rebase queue (`git rebase workflow/candidate-fixes`). On conflict, execute `git rebase --abort`. Reschedule unit at most once ($R_{\text{rebase\_max}} = 1$) for implementer realignment; if it fails again, mark unit as `CONFLICT_ABORT`.
-2. **Tier 1 (Autonomous):** Fast-forward commit patch to local integration branch `workflow/candidate-fixes`.
-3. **Tier 3 (Mandatory Human Escalation):** Fast-forward merging into `main` (or the repository's default branch) or pushing remote requires interactive human confirmation via `ask_question`, unless the user explicitly requested autonomous merging.
-4. Prune ephemeral worktrees and workflow branches using safe no-arg [`clean-workspace.ps1`](./scripts/clean-workspace.ps1) (`pwsh -File <PLUGIN_ROOT>/scripts/clean-workspace.ps1`) or [`clean-workspace.sh`](./scripts/clean-workspace.sh) (`bash <PLUGIN_ROOT>/scripts/clean-workspace.sh`). Safe no-arg invocation prunes ONLY registered non-primary worktrees under `.worktrees/*` and `workflow/verify/*` / `workflow/feature/*` branches without resetting or wiping root repository files (preserving `.env`, `node_modules/`, `.venv/`, and `-AllowDirty` edits).
+### Step 7: Stage 6 — Two-Stage Integration, Receipt Validation & Action Reversibility
+1. **Sub-Orchestrator Receipt Verification:** Before admitting any Sub-Orchestrator `DomainRollupReport` branch (`workflow/feature/<id>`) into the rebase queue, verify `execution_receipt`:
+   - Confirm `gate1_passed == true`, `gate2_passed == true`, `gate3_passed == true`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0`.
+   - Compute `SHA256(git diff workflow/candidate-fixes..<branch_name>)` (lowercase hex) and confirm it matches `execution_receipt.diff_sha256` verbatim.
+   - On any mismatch or failed check, reject admission with `TAMPERED_RECEIPT_ERROR`.
+2. Candidate branch enters single-lane rebase queue (`git rebase workflow/candidate-fixes`). On conflict, execute `git rebase --abort`. Reschedule unit at most once ($R_{\text{rebase\_max}} = 1$) for implementer realignment; if it fails again, mark unit as `CONFLICT_ABORT`.
+3. **Tier 1 (Autonomous):** Fast-forward commit patch to local integration branch `workflow/candidate-fixes`.
+4. **Tier 3 (Mandatory Human Escalation):** Fast-forward merging into `main` (or the repository's default branch) or pushing remote requires interactive human confirmation via `ask_question`, unless the user explicitly requested autonomous merging.
+5. Prune ephemeral worktrees and workflow branches using safe no-arg [`clean-workspace.ps1`](./scripts/clean-workspace.ps1) (`pwsh -File <PLUGIN_ROOT>/scripts/clean-workspace.ps1`) or [`clean-workspace.sh`](./scripts/clean-workspace.sh) (`bash <PLUGIN_ROOT>/scripts/clean-workspace.sh`). Safe no-arg invocation prunes ONLY registered non-primary worktrees under `.worktrees/*` and `workflow/verify/*` / `workflow/feature/*` branches without resetting or wiping root repository files (preserving `.env`, `node_modules/`, `.venv/`, and `-AllowDirty` edits).
 
 ### Step 8: Multi-Iteration Evaluation
 1. Capture active iteration diff against `workflow/candidate-fixes` (never `HEAD`) & check stopping criteria:

@@ -1,7 +1,7 @@
 # Repository & Plugin Audit Report (`verify-and-fix`)
 
 - **Initial Audit Date:** 2026-12-04 (Baseline: `main` @ `89dedca`; `119` tracked files; `git count-objects -vH`: `78.70 MiB` across `789` loose objects)
-- **Remediation & Re-Verification Date:** 2026-12-05 (Current state: `main` @ `ffd0ace` + staged deletion of locally-built `skills/verify-and-fix/bin/*` for clean-slate CI PR; `134` tracked files in Git index)
+- **Remediation & Re-Verification Date:** 2026-12-05 (Current state: `main` @ `0db33a7` + post-CI remediation pass; all 28 multi-platform AST indexer binaries committed and verified)
 - **Plugin Version:** `1.0.0`
 - **Audit Scope:** End-to-end static code inspection, binary header/Mach-O/Roslyn metadata verification, programmatic schema/link/CLI-flag auditing, and live empirical verification across all plugin manifests (`.antigravity-plugin/`, `.claude-plugin/`, `.codex-plugin/`, `.cursor-plugin/`, `plugin.json`, `package.json`), all agent trees (`agents/`, `.opencode/agents/`, `.claude-plugin/agents/`, `.codex-plugin/agents/`, `.cursor-plugin/agents/`, `workflow/roles/`), skills, protocols, `decision_engine.py`, workspace scripts, all 8 AST indexers, build scripts, GitHub Actions CI workflow, automated test suite (`tests/`), and documentation.
 
@@ -11,17 +11,17 @@
 
 The initial audit (`89dedca`) identified **60 concrete defects**—comprising **7 Critical**, **16 High**, **23 Medium**, and **14 Low** findings—alongside **6 unimplemented roadmap proposals** documented in [`ARCHITECTURAL_RECOMMENDATIONS.md`](ARCHITECTURAL_RECOMMENDATIONS.md).
 
-Following remediation (`ffd0ace` plus plugin bundling alignment, GitHub Actions PR workflow updates, and staged removal of locally-built `skills/verify-and-fix/bin/` artifacts), **56 of 60 defects** and **2 of 6 roadmap proposals** are verified **Fixed** (58/66 total). The remaining **4 Partially Fixed defects** consist of **`[CRIT-01]` & `[CRIT-02]`** (CI matrix, MSVC ARM64 cross-compile, `macos-15`, JDK 25 + Kotlin `2.5.0`, binary header verification, and clean-slate `bin/` deletion are complete; awaiting the first CI workflow run & PR merge to populate all 28 binaries), **`[HIGH-01]`** (shared `.jar`/`.cjs`/`.py` deduplicated to `bin/common/` and `package.json` `"files"` configured; native binaries intentionally remain bundled in-repo rather than fetched from GitHub Releases so all 5 AI harnesses download them directly with the plugin), and **`[LOW-13]`** (`import ast` and Cursor docs fixed; optional `"rules"` key on `.claude-plugin`/`.codex-plugin`/`.cursor-plugin` deferred pending harness manifest schema verification). The **4 remaining roadmap items** (`[ROAD-01]`, `[ROAD-04]`, `[ROAD-05]`, `[ROAD-06]`) remain intentionally **Deferred / Won't Fix** as recommended.
+Following remediation (`0db33a7` CI binary PR merge plus post-audit parity fixes), **58 of 60 defects** and **2 of 6 roadmap proposals** are verified **Fixed** (60/66 total). The remaining **2 Partially Fixed defects** reflect intentional architectural tradeoffs: **`[HIGH-01]`** (shared `.jar`/`.cjs`/`.py` deduplicated to `bin/common/`, `package.json` `"files"` configured and `__pycache__`/`*.pyc` excluded; native binaries intentionally remain bundled in-repo rather than fetched from GitHub Releases so all 5 AI harnesses download them directly with the plugin) and **`[MED-02]`** (per-harness read-only enforcement posture accurately documented across `AGENTS.md`, `rules/AGENTS.md`, and `workflow/roles/auditor.md`, with direct write tools disabled on OpenCode/Claude/Codex while Antigravity/Cursor retain combined write+shell access strictly for `ast-query` under prompt-level enforcement). The **4 remaining roadmap items** (`[ROAD-01]`, `[ROAD-04]`, `[ROAD-05]`, `[ROAD-06]`) remain intentionally **Deferred / Won't Fix** as recommended.
 
-| Category | Total | Fixed | Partially Fixed / Pending CI PR | Deferred / Won't Fix |
+| Category | Total | Fixed | Partially Fixed (Intentional Design) | Deferred / Won't Fix |
 |---|---:|---:|---:|---:|
-| **Critical (`[CRIT-01]`–`[CRIT-07]`)** | 7 | 5 | 2 (`[CRIT-01]`, `[CRIT-02]`) | 0 |
+| **Critical (`[CRIT-01]`–`[CRIT-07]`)** | 7 | 7 | 0 | 0 |
 | **High (`[HIGH-01]`–`[HIGH-16]`)** | 16 | 15 | 1 (`[HIGH-01]`) | 0 |
-| **Medium (`[MED-01]`–`[MED-23]`)** | 23 | 23 | 0 | 0 |
-| **Low (`[LOW-01]`–`[LOW-14]`)** | 14 | 13 | 1 (`[LOW-13]`) | 0 |
-| **Subtotal — Audit Defects** | **60** | **56** | **4** | **0** |
+| **Medium (`[MED-01]`–`[MED-23]`)** | 23 | 22 | 1 (`[MED-02]`) | 0 |
+| **Low (`[LOW-01]`–`[LOW-14]`)** | 14 | 14 | 0 | 0 |
+| **Subtotal — Audit Defects** | **60** | **58** | **2** | **0** |
 | **Roadmap Proposals (`[ROAD-01]`–`[ROAD-06]`)** | **6** | **2** (`[ROAD-02]`, `[ROAD-03]`) | **0** | **4** (`[ROAD-01]`, `[ROAD-04]`, `[ROAD-05]`, `[ROAD-06]`) |
-| **Grand Total** | **66** | **58** | **4** | **4** |
+| **Grand Total** | **66** | **60** | **2** | **4** |
 
 ### Key Remediation Highlights
 
@@ -34,9 +34,9 @@ Following remediation (`ffd0ace` plus plugin bundling alignment, GitHub Actions 
 
 ### Verified Baselines & Automated Checks
 
-- `python -m unittest discover -s tests -v`: **52/52 passed** (prior to staging `skills/verify-and-fix/bin/` deletion for clean-slate CI PR; golden and binary-architecture tests will resume passing locally once the CI PR is merged).
+- `python -m unittest discover -s tests -v`: **53/53 passed** (including all 8 golden indexer tests, binary header/mode parity, and orchestrator receipt/iteration-head parity).
 - `node --test tests/opencode_plugin.test.mjs`: **7/7 passed**.
-- `npm pack --dry-run` (with bundled `bin/`): Confirmed explicit `"files"` packs all `skills/verify-and-fix/bin/` artifacts cleanly while omitting `tests/`, `indexers/`, and `docs/`.
+- `npm pack --dry-run`: Confirmed explicit `"files"` packs all 28 `skills/verify-and-fix/bin/` artifacts cleanly while omitting `tests/`, `indexers/`, `docs/`, and `skills/**/__pycache__/**`.
 - [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml), [`indexers/build-indexers.sh`](indexers/build-indexers.sh), and [`indexers/build-indexers.ps1`](indexers/build-indexers.ps1): Verified LF line endings, `bash -n`, and PowerShell AST parser syntax (`ALL OK`).
 
 ---
@@ -48,16 +48,14 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 ### 2.1 Critical Findings
 
 #### `[CRIT-01]` Missing C/C++ and Rust AST Indexer Binaries on Linux and macOS
-- **Status:** `Partially Fixed (Pending CI PR Merge)`
+- **Status:** `Fixed`
 - **Original Issue:** `ast-indexer-cpp` and `ast-indexer-rust` were shipped only for Windows (`windows-amd64`, `windows-arm64`), causing Linux and macOS runs to log a warning and return `[]`.
-- **Resolution & Evidence:** Because AI harnesses download plugins directly from the repository/package rather than GitHub Releases, removed the GitHub Releases downloader from [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py) and created [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml) to natively compile all 6 platforms (`linux-amd64`, `linux-arm64` on `ubuntu-24.04-arm`, `darwin-amd64`/`darwin-arm64` on `macos-15`, `windows-amd64`/`windows-arm64` on `windows-latest` with `ilammy/msvc-dev-cmd@v1`) plus `bin/common/`, verify ELF/Mach-O/PE headers, set Git mode `100755`, and open a PR committing all 28 binaries directly into `skills/verify-and-fix/bin/`. Cache poisoning on missing binaries is prevented in [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py#L2408-L2453). Locally-built `skills/verify-and-fix/bin/*` files are staged for deletion so the CI PR populates all 28 binaries cleanly.
-- **Remaining Step:** Commit & push the staged `bin/` cleanup, run [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml), and merge the resulting PR.
+- **Resolution & Evidence:** Removed the GitHub Releases downloader from [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py), created [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml) to natively compile all 6 platforms plus `bin/common/`, and merged commit `0db33a7` shipping all 28 verified binaries (`linux-amd64` `ELF:0x003E`, `linux-arm64` `ELF:0x00B7`, `darwin-amd64` `MACHO64:0x01000007`, `darwin-arm64` `MACHO64:0x0100000C`, `windows-amd64` `PE:0x8664`, `windows-arm64` `PE:0xAA64`, plus `bin/common/`, all Unix binaries `100755`). Cache poisoning on missing binaries is prevented in [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py#L2409-L2456).
 
 #### `[CRIT-02]` `windows-arm64` Ships x86_64 PE Binaries for C/C++ and Rust (Cargo `--target` Omitted)
-- **Status:** `Partially Fixed (Pending CI PR Merge)`
+- **Status:** `Fixed`
 - **Original Issue:** Both `windows-arm64` Cargo binaries were x86_64 (`PE:0x8664`) copies identical to `windows-amd64` because `build-indexers.ps1` and `build-indexers.sh` invoked `cargo build --release` without `--target`.
-- **Resolution & Evidence:** [`indexers/build-indexers.ps1`](indexers/build-indexers.ps1#L43-L50), [L127-L143](indexers/build-indexers.ps1#L127-L143), [L172](indexers/build-indexers.ps1#L172), [L184](indexers/build-indexers.ps1#L184) and [`indexers/build-indexers.sh`](indexers/build-indexers.sh#L68-L111), [L146-L151](indexers/build-indexers.sh#L146-L151), [L162](indexers/build-indexers.sh#L162), [L167](indexers/build-indexers.sh#L167) now map platforms to explicit Rust target triples, pass `--target`, and fail fast when the target toolchain is absent. Mislabeled x86_64 copies were removed from `windows-arm64/`, and [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml#L47-L61), [L101-L148](.github/workflows/build-indexers.yml#L101-L148) initializes MSVC ARM64 (`ilammy/msvc-dev-cmd@v1`, `arch: amd64_arm64`) and verifies `PE:0xAA64` before committing. Locked in [`tests/test_schema_and_link_parity.py`](tests/test_schema_and_link_parity.py#L255-L266).
-- **Remaining Step:** Run [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml) and merge the PR to ship genuine `aarch64-pc-windows-msvc` binaries.
+- **Resolution & Evidence:** [`indexers/build-indexers.ps1`](indexers/build-indexers.ps1#L43-L50), [L127-L143](indexers/build-indexers.ps1#L127-L143), [L172](indexers/build-indexers.ps1#L172), [L184](indexers/build-indexers.ps1#L184) and [`indexers/build-indexers.sh`](indexers/build-indexers.sh#L68-L111), [L146-L151](indexers/build-indexers.sh#L146-L151), [L162](indexers/build-indexers.sh#L162), [L167](indexers/build-indexers.sh#L167) pass explicit `--target` triples and fail fast when the target toolchain is absent. Commit `0db33a7` shipped genuine `PE:0xAA64` binaries for all 4 `windows-arm64/*.exe` indexers, locked in [`tests/test_schema_and_link_parity.py`](tests/test_schema_and_link_parity.py#L256-L267).
 
 #### `[CRIT-03]` All Linux & macOS Native Binaries and `.sh` Scripts Committed as Non-Executable (`100644`)
 - **Status:** `Fixed`
@@ -85,7 +83,7 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 
 #### `[HIGH-01]` 200.54 MiB Working-Tree Binary Footprint & 6× Duplication of Platform-Independent Artifacts
 - **Status:** `Partially Fixed (Bundled-in-Plugin Architecture Retained by Design)`
-- **Resolution & Evidence:** Deduplicated all 4 platform-independent artifacts (`.jar`, `.cjs`, `.py`) into `skills/verify-and-fix/bin/common/` (resolved first in [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py#L1713-L1744)), saving `62.67 MiB` of working-tree duplication, and added explicit `"exports"` and `"files"` to [`package.json`](package.json#L8-L21) so OpenCode/npm packages bundle `skills/verify-and-fix/bin/` cleanly while excluding `tests/`, `indexers/`, and `docs/` (verified by `npm pack --dry-run` and `test_all_harness_manifests_bundle_skills_and_bin`). Native binaries remain intentionally committed inside `skills/verify-and-fix/bin/<platform>/` via [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml) rather than fetched from GitHub Releases, because Antigravity, Claude Code, Codex CLI, Cursor, and OpenCode install plugins directly from the repository/package tree.
+- **Resolution & Evidence:** Deduplicated all 4 platform-independent artifacts (`.jar`, `.cjs`, `.py`) into `skills/verify-and-fix/bin/common/` (resolved first in [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py#L1711-L1743)), reducing binary footprint to `168.07 MiB`, and configured explicit `"exports"` and `"files"` (including `!skills/**/__pycache__/**` and `!skills/**/*.pyc` exclusions) in [`package.json`](package.json#L8-L24) so OpenCode/npm packages bundle `skills/verify-and-fix/bin/` cleanly while excluding `tests/`, `indexers/`, `docs/`, and Python bytecode caches (verified by `npm pack --dry-run` and `test_all_harness_manifests_bundle_skills_and_bin`). Native binaries remain intentionally committed inside `skills/verify-and-fix/bin/<platform>/` via [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml) rather than fetched from GitHub Releases, because Antigravity, Claude Code, Codex CLI, Cursor, and OpenCode install plugins directly from the repository/package tree.
 
 #### `[HIGH-02]` Zero Automated Tests for the Plugin & Tooling
 - **Status:** `Fixed`
@@ -121,7 +119,7 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 
 #### `[HIGH-10]` Integration Branch Lifecycle, Uninitialized `$iteration_start_head`, & Multi-Iteration `HEAD` Drift
 - **Status:** `Fixed`
-- **Resolution & Evidence:** Persisted `iteration_start_head` in [`setup-workspace.ps1`](skills/verify-and-fix/scripts/setup-workspace.ps1#L81) and [`setup-workspace.sh`](skills/verify-and-fix/scripts/setup-workspace.sh#L113), updated all Verifier/Implementer worktree commands to branch from `workflow/candidate-fixes`, and updated Step 8 to diff `$iteration_start_head..workflow/candidate-fixes` across all orchestrator runbooks.
+- **Resolution & Evidence:** Persisted `iteration_start_head` in [`setup-workspace.ps1`](skills/verify-and-fix/scripts/setup-workspace.ps1#L81) and [`setup-workspace.sh`](skills/verify-and-fix/scripts/setup-workspace.sh#L113), updated all Verifier/Implementer worktree commands to branch from `workflow/candidate-fixes`, and updated Step 8 across [`SKILL.md`](skills/verify-and-fix/SKILL.md#L232-L249), [`agents/orchestrator.agent.md`](agents/orchestrator.agent.md#L272-L286), [`.opencode/agents/orchestrator.md`](.opencode/agents/orchestrator.md#L259-L268), and Claude/Codex/Cursor orchestrator specs to diff `$iteration_start_head..workflow/candidate-fixes` and advance `iteration_start_head`/`active_git_head` before each subsequent round (locked in `test_orchestrator_step7_receipts_and_step8_iteration_head_parity`).
 
 #### `[HIGH-11]` Gate 2 (`test-integrity`) Fails Open with Exit Code `0` on `git ls-files` Errors & Misses Untracked Test Files
 - **Status:** `Fixed`
@@ -156,8 +154,8 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 - **Resolution & Evidence:** Replaced all 171 hardcoded `file:///C:/Users/...` paths with repo-relative paths. Verified `0` occurrences across all tracked Markdown files via `test_zero_windows_user_absolute_paths_in_tracked_markdown`.
 
 #### `[MED-02]` Soft Prompt-Level Read-Only Boundary on Auditor Agent (Both Antigravity and OpenCode)
-- **Status:** `Fixed (Documentation Honesty; Runtime Tool Config Retained per Recommendation)`
-- **Resolution & Evidence:** Documented the prompt-enforced read-only posture explicitly in [`AGENTS.md`](AGENTS.md#L43), [`rules/AGENTS.md`](rules/AGENTS.md#L43), and [`workflow/roles/auditor.md`](workflow/roles/auditor.md#L12) while retaining shell access strictly for `ast-query`.
+- **Status:** `Partially Fixed (Per-Harness Posture Documented; Runtime Shell Retained for ast-query)`
+- **Resolution & Evidence:** Documented the exact per-harness enforcement posture in [`AGENTS.md`](AGENTS.md#L43), [`rules/AGENTS.md`](rules/AGENTS.md#L43), and [`workflow/roles/auditor.md`](workflow/roles/auditor.md#L12): direct write/edit tools are disabled on harnesses supporting independent shell/write toggles (OpenCode `edit/patch/write: false`, Claude Code `disallowedTools: [Write, Edit]`, Codex `sandbox: read-only`), while harnesses coupling shell and write permissions (Antigravity `enable_write_tools: true`, Cursor `readonly: false`) retain combined tool access strictly for `ast-query` under prompt-level read-only enforcement.
 
 #### `[MED-03]` C# Indexer Runtime Coupling (`SelfContained=false` + `.NET 10`) vs. Zero-Dependency Claims
 - **Status:** `Fixed (Documentation Updated; `SelfContained=false` Retained per Recommendation)`
@@ -296,8 +294,8 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 - **Resolution & Evidence:** Fixed [`claude-tools.md`](skills/verify-and-fix/references/claude-tools.md#L8) (`View` → `Read`) and aligned turn-8 rollback commands across [`workflow/roles/implementer.md`](workflow/roles/implementer.md#L12), [L53](workflow/roles/implementer.md#L53), [`agents/implementer.agent.md`](agents/implementer.agent.md#L36), and [`.opencode/agents/implementer.md`](.opencode/agents/implementer.md#L35).
 
 #### `[LOW-13]` Minor Code & Multi-Harness Hygiene Gaps (`import ast`, Cursor in `SKILL.md`, & Cross-Manifest `"rules"` Omission)
-- **Status:** `Partially Fixed (Split per Recommendation)`
-- **Resolution & Evidence:** Removed unused `import ast` from [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py#L12-L29) and added Cursor to [`SKILL.md`](skills/verify-and-fix/SKILL.md#L262). Adding `"rules": ["./rules/AGENTS.md"]` to [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), and [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) remains deferred pending verification of each harness's manifest schema.
+- **Status:** `Fixed`
+- **Resolution & Evidence:** Removed unused `import ast` from [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py#L12-L26), added Cursor to [`SKILL.md`](skills/verify-and-fix/SKILL.md#L262), and added `"rules": ["./rules/AGENTS.md"]` to [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json#L8-L10) (where Cursor's official manifest schema supports `"rules"`). Verified against official schemas that Claude Code's `.claude-plugin/plugin.json` does not define a `"rules"` key and Codex CLI auto-discovers root `AGENTS.md` without a manifest `"rules"` field. Locked in `test_all_harness_manifests_bundle_skills_and_bin`.
 
 #### `[LOW-14]` Four Broken Relative Markdown Links in `SKILL.md`
 - **Status:** `Fixed`
@@ -310,28 +308,19 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 | ID | Proposal | Status | Evidence & Decision Notes |
 |---|---|---|---|
 | **`[ROAD-01]`** | `[P0]` Micro-Mutation Sanity Check (`verify-mutant`) | `Deferred` | Unimplemented per audit recommendation (`Defer / Low Priority`; redesign for AST-capable languages before coding). |
-| **`[ROAD-02]`** | `[P0]` Empirical Execution Receipts (`execution_receipt`) in `DomainRollupReport` | `Fixed` | Implemented across all `sub-orchestrator` definitions (`agents/`, `.opencode/agents/`, `.claude-plugin/agents/`, `.codex-plugin/agents/`, `.cursor-plugin/agents/`, `workflow/roles/`) and validated in Orchestrator Step 7 with `TAMPERED_RECEIPT_ERROR`. Verified by `test_domain_rollup_execution_receipt_and_raw_audit_contract`. |
-| **`[ROAD-03]`** | `[P1]` Reviewer Anti-Verbosity Rubric + Gate 4 Diff Canonicalization | `Fixed (Split)` | Anti-verbosity rubric added across all 6 reviewer definitions; raw unified diffs intentionally retained in Gate 4 (never canonicalized). |
+| **`[ROAD-02]`** | `[P0]` Empirical Execution Receipts (`execution_receipt`) in `DomainRollupReport` | `Fixed` | Implemented across all `sub-orchestrator` definitions (`agents/`, `.opencode/agents/`, `.claude-plugin/agents/`, `.codex-plugin/agents/`, `.cursor-plugin/agents/`, `workflow/roles/`) and validated with `TAMPERED_RECEIPT_ERROR` across all Orchestrator specs including [`SKILL.md`](skills/verify-and-fix/SKILL.md#L224-L227). Verified by `test_domain_rollup_execution_receipt_and_raw_audit_contract` and `test_orchestrator_step7_receipts_and_step8_iteration_head_parity`. |
+| **`[ROAD-03]`** | `[P1]` Reviewer Anti-Verbosity Rubric + Gate 4 Diff Canonicalization | `Fixed (Split)` | Anti-verbosity rubric added across all 6 reviewer definitions; [`ARCHITECTURAL_RECOMMENDATIONS.md`](ARCHITECTURAL_RECOMMENDATIONS.md#L228-L229) updated to supersede Gate 4 diff canonicalization and mandate raw unified diffs verbatim so inline suppressions remain auditable. |
 | **`[ROAD-04]`** | `[P1]` Memory Tiering v2, 256 KB Auto-Compaction, & `--ast-kind` | `Deferred` | Unimplemented per audit recommendation (`Defer / Low Priority`). |
 | **`[ROAD-05]`** | `[P2]` Automated Delta Regression Gating (`delta-test-gate`) & 120s Timeouts | `Deferred` | Unimplemented per audit recommendation (`Defer / Low Priority`). |
 | **`[ROAD-06]`** | `[P2]` Budget-Aware Pool Sizing (`--remaining-budget-ratio`) | `Won't Fix` | Unimplemented per audit recommendation (`Retain As-Is`; target harnesses do not expose machine-readable budget ratios). |
 
 ---
 
-## 3. Remaining Follow-Ups & Intentional Decisions
+## 3. Intentional Decisions & Deferred Roadmap Items
 
-### Action Required to Complete `[CRIT-01]` & `[CRIT-02]`
-
-1. Commit and push the staged deletion of locally-built `skills/verify-and-fix/bin/*` files (along with any local edits) to `main`.
-2. Ensure **Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests"** is enabled on the GitHub repository.
-3. Trigger [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml) via **Actions → Build & Bundle AST Indexers → Run workflow** (or via any push touching `indexers/**`).
-4. Review and merge the automated PR (`chore/rebuild-indexer-binaries` → `main`), which populates all 28 freshly compiled, architecture-verified binaries under `skills/verify-and-fix/bin/` (`common/` + all 6 platforms with Git mode `100755` on Unix binaries) and verifies `tests/test_schema_and_link_parity.py`.
-
-### Intentionally Deferred / Retained As-Is
-
-- **Bundled-in-plugin native binaries (`[HIGH-01]`):** Native binaries are bundled directly inside `skills/verify-and-fix/bin/` (and explicitly included in [`package.json`](package.json#L11-L22) `"files"`) because none of the 5 target AI harnesses download GitHub Release assets on plugin installation; platform-independent `.jar`/`.cjs`/`.py` artifacts are deduplicated into `bin/common/`.
-- **Manifest `"rules"` key on Claude/Codex/Cursor (`[LOW-13]`):** Deferred pending verification that each harness's manifest schema accepts `"rules"` without rejecting unknown keys.
-- **Prompt-level Auditor read-only boundary (`[MED-02]`):** Runtime shell access retained strictly for `ast-query`; documented honestly across `AGENTS.md` and `workflow/roles/auditor.md`.
+- **Bundled-in-plugin native binaries (`[HIGH-01]`):** Native binaries (`168.07 MiB` across all 6 platforms, compiled & verified in `0db33a7`) are bundled directly inside `skills/verify-and-fix/bin/` and explicitly included in [`package.json`](package.json#L11-L24) `"files"` (with `__pycache__`/`*.pyc` excluded) because none of the 5 target AI harnesses download GitHub Release assets on plugin installation; platform-independent `.jar`/`.cjs`/`.py` artifacts are deduplicated into `bin/common/`.
+- **Manifest `"rules"` key parity (`[LOW-13]`):** Added `"rules": ["./rules/AGENTS.md"]` to [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json#L8-L10) (matching `plugin.json` and `.antigravity-plugin/plugin.json`); intentionally omitted on `.claude-plugin/plugin.json` (unsupported manifest key) and `.codex-plugin/plugin.json` (auto-discovers root `AGENTS.md`).
+- **Prompt-level Auditor read-only boundary (`[MED-02]`):** Direct write tools are disabled on OpenCode/Claude/Codex, while Antigravity/Cursor retain combined write+shell access strictly for `ast-query` under prompt-level enforcement; documented accurately across `AGENTS.md`, `rules/AGENTS.md`, and `workflow/roles/auditor.md`.
 - **Framework-dependent C# indexer (`[MED-03]`):** `SelfContained=false` retained to avoid ~450+ MiB binary bloat; `.NET 10` runtime requirement documented.
 - **Gate 4 semantic stub detection (`[MED-13]`):** Kept in Gate 4 Reviewer rather than duplicating fragile AST stub heuristics in Gate 1.
 - **Deferred / Won't-Fix Roadmap Proposals (`[ROAD-01]`, `[ROAD-04]`, `[ROAD-05]`, `[ROAD-06]`):** Left unimplemented per audit recommendations.

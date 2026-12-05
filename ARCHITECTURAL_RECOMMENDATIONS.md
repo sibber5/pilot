@@ -225,8 +225,8 @@ Empirical audits of LLM-as-a-Judge code reviews reveal strong **verbosity bias**
    </review_rubric_categories>
    ```
 
-2. **Diff Canonicalization Pre-Filtering in `decision_engine.py`:**
-   In Gate 4 dispatch, pipe the raw diff through `decision_engine.py` to strip superficial whitespace and comments before prompt rendering. This ensures that the Reviewer evaluates pure semantic AST deltas, neutralizing superficial text perturbation sensitivity.
+2. **Raw Unified Diff Retention in Gate 4 (Supersedes Prior Diff-Canonicalization Proposal):**
+   *(Architectural Decision — Split Adopted):* Gate 4 MUST pass the **raw unified `git diff` verbatim** (never comment-stripped or canonicalized via `decision_engine.py canonicalize_diff`) into the Reviewer prompt. Stripping comments and pragmas before Gate 4 would blind the Adversarial Reviewer to inline suppressions (`# noqa`, `@ts-ignore`, `#pragma warning disable`), docstring regressions, and subtle semantic cues; `canonicalize_diff` remains scoped exclusively to patch-oscillation hashing (`diff-hash`).
 
 ---
 

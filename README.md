@@ -55,6 +55,9 @@ pilot/
 │   ├── build-indexers.ps1          # Windows/cross-platform indexer build script
 │   ├── build-indexers.sh           # POSIX/Linux/macOS indexer build script
 │   └── {cpp,csharp,go,java,kotlin,python,rust,ts}/
+├── scripts/                        # Maintainer tooling (excluded from npm bundle)
+│   ├── generate_agents.py          # Generates all 40 native agent files across 5 harnesses
+│   └── agent_templates/            # Canonical role templates, harnesses.json, & maintainer guide
 ├── .opencode/
 │   ├── plugins/
 │   │   └── pilot.js                # OpenCode native plugin implementation
@@ -129,6 +132,19 @@ pilot/
   - **C# (`.cs`):** Requires the **.NET 10 runtime** (`ast-indexer-csharp` is published framework-dependent with `SelfContained=false` targeting `net10.0` to avoid ~450+ MiB cross-platform binary bloat).
   - **Java (`.java`) & Kotlin (`.kt`, `.kts`):** Requires a **JDK** (full JDK with `javac` Compiler Tree API for Java; JVM/JDK for Kotlin, invoking `skills/verify-and-fix/bin/common/ast-indexer-{java,kotlin}.jar`).
   - **TypeScript / JavaScript:** Requires **Node.js** (invoking `skills/verify-and-fix/bin/common/ast-indexer-ts.cjs`).
+
+### Maintainer Workflow: Updating Multi-Harness Agent Definitions
+All 40 native agent files (`agents/*.agent.md`, `.opencode/agents/*.md`, `.claude-plugin/agents/*.md`, `.codex-plugin/agents/*.md`, and `.cursor-plugin/agents/*.md`) are **auto-generated** from a single source of truth—do **not** hand-edit them directly:
+- **Edit canonical prompt bodies:** [`scripts/agent_templates/<role>.md`](./scripts/agent_templates/)
+- **Edit canonical Draft-07 JSON schemas:** [`workflow/roles/<role>.md`](./workflow/roles/)
+- **Edit per-harness YAML frontmatter & tool mappings:** [`scripts/agent_templates/harnesses.json`](./scripts/agent_templates/harnesses.json)
+- **Regenerate & verify:**
+  ```bash
+  python scripts/generate_agents.py
+  python scripts/generate_agents.py --check
+  python -m unittest discover -s tests -v
+  ```
+See [`scripts/agent_templates/README.md`](./scripts/agent_templates/README.md) for full maintainer recipes (including adding a new harness).
 
 ### Maintainer Build Prerequisites (Rebuilding AST Indexers)
 Rebuilding all 8 indexers locally via `indexers/build-indexers.ps1` or `indexers/build-indexers.sh` requires:

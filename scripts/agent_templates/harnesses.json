@@ -1,0 +1,533 @@
+{
+  "roles": [
+    {
+      "name": "orchestrator",
+      "role_doc": "workflow/roles/orchestrator.md",
+      "schema_title": "DirectImplementationManifest",
+      "description": "Coordinates the end-to-end multi-agent defect verification and resolution workflow across any scope (full codebase, specific feature/directory, or a commit/diff range). Triggering is governed strictly by the depth and rigor of the requested verification pass."
+    },
+    {
+      "name": "sub-orchestrator",
+      "role_doc": "workflow/roles/sub_orchestrator.md",
+      "schema_title": "DomainRollupReport",
+      "description": "Coordinates scoped Stage 3 planning, work unit implementation, automated Gates 1-3, and Gate 4 review within a partitioned architectural domain, reporting structured progress rollups with empirical execution receipts back to the Primary Orchestrator."
+    },
+    {
+      "name": "auditor",
+      "role_doc": "workflow/roles/auditor.md",
+      "schema_title": "IndividualAuditReport",
+      "description": "Performs passive, read-only syntactic, architectural, and static analysis scanning across a designated codebase partition or analysis lens to discover candidate bugs, behavioral inconsistencies, and performance bottlenecks without modifying code."
+    },
+    {
+      "name": "auditor-synthesizer",
+      "role_doc": "workflow/roles/auditor_synthesizer.md",
+      "schema_title": "RawAuditReport",
+      "description": "Correlates AST symbol intersections across discrete auditor streams, deduplicates candidate findings, boosts corroborated confidence scores, filters known unverified tombstones, and emits a canonical RawAuditReport."
+    },
+    {
+      "name": "verifier",
+      "role_doc": "workflow/roles/verifier.md",
+      "schema_title": "VerifierHandoffPayload",
+      "description": "Empirically validates candidate audit findings by executing deterministic reproduction test commands or authoring standalone reproduction scripts in .agent_harness/ before any code resolution begins."
+    },
+    {
+      "name": "planner",
+      "role_doc": "workflow/roles/planner.md",
+      "schema_title": "ImplementationPlanDAG",
+      "description": "Decomposes complex verified findings (Tc >= 1.5) into a Directed Acyclic Graph (DAG) of discrete implementation work units, bounding each to <= 3 files and <= 5 symbols with exclusive AST symbol reservations."
+    },
+    {
+      "name": "implementer",
+      "role_doc": "workflow/roles/implementer.md",
+      "schema_title": "ImplementerOutputContract",
+      "description": "Applies scoped, minimally invasive code modifications using anchored search/replace blocks within isolated Git worktrees, strictly bounded to assigned files and symbols, verifying fixes against reproduction tests."
+    },
+    {
+      "name": "reviewer",
+      "role_doc": "workflow/roles/reviewer.md",
+      "schema_title": "ReviewerReport",
+      "description": "Adversarial quality inspector operating in a clean context window to audit candidate patches for logic regressions, test tampering, hardcoded constants, and inline linter suppressions."
+    }
+  ],
+  "harnesses": {
+    "antigravity": {
+      "display_name": "Antigravity CLI",
+      "output_dir": "agents",
+      "filename_template": "{role}.agent.md",
+      "tool_ref": "skills/verify-and-fix/references/antigravity-tools.md",
+      "tokens": {
+        "HARNESS_NAME": "Antigravity CLI",
+        "TOOL_REF": "skills/verify-and-fix/references/antigravity-tools.md",
+        "PLUGIN_ROOT_RESOLUTION": "Resolve `<PLUGIN_ROOT>` to the plugin's `skills/verify-and-fix` directory (from the parent directory of the loaded `SKILL.md` or `agents/` root) and pass the resolved `PLUGIN_ROOT` explicitly into every spawned subagent prompt that executes scripts.",
+        "ESCALATE_TOOL": "`ask_question`",
+        "READ_TOOL": "`read_file`",
+        "EDIT_TOOL": "`edit_file`",
+        "SHELL_TOOL": "`run_command`",
+        "DISPATCH_LIFECYCLE_NOTE": "Register custom subagents (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`) via `define_subagent` if not pre-registered (or invoke using `TypeName: \"self\"`) and pass your conversation ID so delegated subagents can report via `send_message`.",
+        "DISPATCH_AUDITOR": "`invoke_subagent` (`TypeName: \"auditor\"`, `Role: \"Auditor Agent\"`, `Workspace: \"inherit\"`)",
+        "DISPATCH_SYNTHESIZER": "`invoke_subagent` (`TypeName: \"auditor-synthesizer\"`, `Role: \"Auditor Synthesizer Agent\"`)",
+        "DISPATCH_VERIFIER": "`invoke_subagent` (`TypeName: \"verifier\"`, `Role: \"Verifier Agent\"`, `Workspace: \"inherit\"`)",
+        "DISPATCH_SUB_ORCHESTRATOR": "`invoke_subagent` (`TypeName: \"sub-orchestrator\"`, `Role: \"Sub-Orchestrator Agent\"`, `Workspace: \"inherit\"`)",
+        "DISPATCH_PLANNER": "`invoke_subagent` (`TypeName: \"planner\"`, `Role: \"Planner Agent\"`)",
+        "DISPATCH_IMPLEMENTER": "`invoke_subagent` (`TypeName: \"implementer\"`, `Role: \"Implementer Agent\"`, `Workspace: \"inherit\"`)",
+        "DISPATCH_REVIEWER": "`invoke_subagent` (`TypeName: \"reviewer\"`, `Role: \"Reviewer Agent\"`, `Workspace: \"inherit\"`)",
+        "AUDITOR_READONLY_NOTE": "This read-only boundary is **prompt-enforced** (`enable_write_tools: true` is retained strictly so `run_command` can execute `python <PLUGIN_ROOT>/scripts/decision_engine.py ast-query`). You are strictly forbidden from calling file-write/edit tools or invoking mutating shell commands or redirections.",
+        "DELIVERY_EXTRA": "\nWhen operating under Antigravity CLI's async messaging harness as a delegated subagent (see `skills/verify-and-fix/references/antigravity-tools.md`), also call `send_message` with:\n- `Recipient`: The parent orchestrator conversation ID (provided in your prompt).\n- `Message`: The exact JSON payload emitted inside `<output>`.",
+        "ORCHESTRATOR_FOOTER": ""
+      },
+      "frontmatter": {
+        "orchestrator": {
+          "name": "orchestrator",
+          "use_role_description": true,
+          "user-invokable": true,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": true,
+          "enable_write_tools": true,
+          "enable_mcp_tools": true
+        },
+        "sub-orchestrator": {
+          "name": "sub-orchestrator",
+          "use_role_description": true,
+          "user-invokable": false,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": true,
+          "enable_write_tools": true,
+          "enable_mcp_tools": true
+        },
+        "auditor": {
+          "name": "auditor",
+          "use_role_description": true,
+          "user-invokable": false,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": false,
+          "enable_write_tools": true,
+          "enable_mcp_tools": true
+        },
+        "auditor-synthesizer": {
+          "name": "auditor-synthesizer",
+          "use_role_description": true,
+          "user-invokable": false,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": false,
+          "enable_write_tools": false,
+          "enable_mcp_tools": false
+        },
+        "verifier": {
+          "name": "verifier",
+          "use_role_description": true,
+          "user-invokable": false,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": false,
+          "enable_write_tools": true,
+          "enable_mcp_tools": true
+        },
+        "planner": {
+          "name": "planner",
+          "use_role_description": true,
+          "user-invokable": false,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": false,
+          "enable_write_tools": false,
+          "enable_mcp_tools": false
+        },
+        "implementer": {
+          "name": "implementer",
+          "use_role_description": true,
+          "user-invokable": false,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": false,
+          "enable_write_tools": true,
+          "enable_mcp_tools": true
+        },
+        "reviewer": {
+          "name": "reviewer",
+          "use_role_description": true,
+          "user-invokable": false,
+          "disable-model-invocation": false,
+          "license": "MIT",
+          "enable_subagent_tools": false,
+          "enable_write_tools": false,
+          "enable_mcp_tools": true
+        }
+      }
+    },
+    "opencode": {
+      "display_name": "OpenCode",
+      "output_dir": ".opencode/agents",
+      "filename_template": "{role}.md",
+      "tool_ref": "skills/verify-and-fix/references/opencode-tools.md",
+      "tokens": {
+        "HARNESS_NAME": "OpenCode",
+        "TOOL_REF": "skills/verify-and-fix/references/opencode-tools.md",
+        "PLUGIN_ROOT_RESOLUTION": "Resolve `<PLUGIN_ROOT>` from the OpenCode-injected `pluginRootDir` / skill script root (`<pluginRootDir>/skills/verify-and-fix`, or parent directory of the loaded `SKILL.md`) and pass the resolved `PLUGIN_ROOT` explicitly into every spawned subagent prompt that executes scripts.",
+        "ESCALATE_TOOL": "`ask_user` / interactive prompt",
+        "READ_TOOL": "`read`",
+        "EDIT_TOOL": "`patch` / `edit`",
+        "SHELL_TOOL": "`shell`",
+        "DISPATCH_LIFECYCLE_NOTE": "Dispatch custom worker subagents (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`) via OpenCode's native `subagent` tool; subagents return `<output>...</output>` directly upon task completion.",
+        "DISPATCH_AUDITOR": "`subagent(agent: \"auditor\", prompt: \"...\")`",
+        "DISPATCH_SYNTHESIZER": "`subagent(agent: \"auditor-synthesizer\", prompt: \"...\")`",
+        "DISPATCH_VERIFIER": "`subagent(agent: \"verifier\", prompt: \"...\")`",
+        "DISPATCH_SUB_ORCHESTRATOR": "`subagent(agent: \"sub-orchestrator\", prompt: \"...\")`",
+        "DISPATCH_PLANNER": "`subagent(agent: \"planner\", prompt: \"...\")`",
+        "DISPATCH_IMPLEMENTER": "`subagent(agent: \"implementer\", prompt: \"...\")`",
+        "DISPATCH_REVIEWER": "`subagent(agent: \"reviewer\", prompt: \"...\")`",
+        "AUDITOR_READONLY_NOTE": "Direct file write/edit tools are disabled (`edit: false`, `patch: false`, `write: false`); `shell` / `bash` is retained strictly to execute `python <PLUGIN_ROOT>/scripts/decision_engine.py ast-query` under a **prompt-enforced** read-only boundary (never invoke mutating shell commands or redirections).",
+        "DELIVERY_EXTRA": "",
+        "ORCHESTRATOR_FOOTER": "\n\n## Subagent Invocation Invariant\nWhen delegating to subagents in OpenCode, use the native `subagent` tool with the designated agent name (`agent: \"auditor\"`, `agent: \"auditor-synthesizer\"`, `agent: \"verifier\"`, `agent: \"planner\"`, `agent: \"implementer\"`, `agent: \"reviewer\"`, `agent: \"sub-orchestrator\"`) and pass the structured task instructions in `prompt`. The subagent returns its output contract directly upon completion."
+      },
+      "frontmatter": {
+        "orchestrator": {
+          "description": "Primary orchestrator for the multi-agent defect verification and resolution workflow",
+          "mode": "primary",
+          "tools": {
+            "read": true,
+            "task": true,
+            "subagent": true,
+            "shell": true,
+            "bash": true,
+            "skill": true,
+            "edit": false,
+            "patch": false,
+            "write": false
+          }
+        },
+        "sub-orchestrator": {
+          "description": "Coordinates scoped work unit implementation and review within an assigned architectural domain",
+          "mode": "subagent",
+          "tools": {
+            "read": true,
+            "subagent": true,
+            "task": true,
+            "shell": true,
+            "bash": true,
+            "edit": false,
+            "patch": false,
+            "write": false
+          }
+        },
+        "auditor": {
+          "description": "Passive, read-only codebase scanning subagent for software defect and bottleneck discovery",
+          "mode": "subagent",
+          "tools": {
+            "read": true,
+            "grep": true,
+            "glob": true,
+            "shell": true,
+            "bash": true,
+            "edit": false,
+            "patch": false,
+            "write": false
+          }
+        },
+        "auditor-synthesizer": {
+          "description": "Correlates AST symbol intersections across discrete auditor streams, deduplicates candidate findings, and emits a canonical RawAuditReport",
+          "mode": "subagent",
+          "tools": {
+            "read": true,
+            "grep": true,
+            "glob": true,
+            "edit": false,
+            "patch": false,
+            "write": false,
+            "shell": false,
+            "bash": false
+          }
+        },
+        "verifier": {
+          "description": "Empirical reproduction and validation subagent for candidate findings",
+          "mode": "subagent",
+          "tools": {
+            "read": true,
+            "bash": true,
+            "shell": true,
+            "write": true,
+            "edit": false,
+            "patch": false
+          }
+        },
+        "planner": {
+          "description": "Dynamic dependency graph and symbol reservation subagent for complex tasks (Tc >= 1.5)",
+          "mode": "subagent",
+          "tools": {
+            "read": true,
+            "grep": true,
+            "glob": true,
+            "edit": false,
+            "patch": false,
+            "write": false,
+            "shell": false,
+            "bash": false
+          }
+        },
+        "implementer": {
+          "description": "Scoped, minimally invasive patcher subagent executing within isolated worktrees",
+          "mode": "subagent",
+          "tools": {
+            "read": true,
+            "edit": true,
+            "patch": true,
+            "write": true,
+            "bash": true,
+            "shell": true
+          }
+        },
+        "reviewer": {
+          "description": "Adversarial quality inspector operating in a clean context window to detect regressions",
+          "mode": "subagent",
+          "tools": {
+            "read": true,
+            "grep": true,
+            "glob": true,
+            "edit": false,
+            "patch": false,
+            "write": false,
+            "shell": false,
+            "bash": false
+          }
+        }
+      }
+    },
+    "claude": {
+      "display_name": "Claude Code",
+      "output_dir": ".claude-plugin/agents",
+      "filename_template": "{role}.md",
+      "tool_ref": "skills/verify-and-fix/references/claude-tools.md",
+      "tokens": {
+        "HARNESS_NAME": "Claude Code",
+        "TOOL_REF": "skills/verify-and-fix/references/claude-tools.md",
+        "PLUGIN_ROOT_RESOLUTION": "Resolve `<PLUGIN_ROOT>` to `${CLAUDE_PLUGIN_ROOT}/skills/verify-and-fix` (or the parent directory of the loaded `SKILL.md`) and pass the resolved `PLUGIN_ROOT` explicitly into every spawned subagent prompt that executes scripts.",
+        "ESCALATE_TOOL": "`AskUserQuestion`",
+        "READ_TOOL": "`Read`",
+        "EDIT_TOOL": "`Edit` / `Write`",
+        "SHELL_TOOL": "`Bash`",
+        "DISPATCH_LIFECYCLE_NOTE": "Dispatch custom worker subagents (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`) via Claude Code's native `Task` tool; subagents return `<output>...</output>` directly as their final response.",
+        "DISPATCH_AUDITOR": "`Task` (`auditor`)",
+        "DISPATCH_SYNTHESIZER": "`Task` (`auditor-synthesizer`)",
+        "DISPATCH_VERIFIER": "`Task` (`verifier`)",
+        "DISPATCH_SUB_ORCHESTRATOR": "`Task` (`sub-orchestrator`)",
+        "DISPATCH_PLANNER": "`Task` (`planner`)",
+        "DISPATCH_IMPLEMENTER": "`Task` (`implementer`)",
+        "DISPATCH_REVIEWER": "`Task` (`reviewer`)",
+        "AUDITOR_READONLY_NOTE": "`Write` and `Edit` are disallowed via `disallowedTools`; `Bash` is retained strictly to execute `python <PLUGIN_ROOT>/scripts/decision_engine.py ast-query` under a **prompt-enforced** read-only boundary (never invoke mutating shell commands or redirections).",
+        "DELIVERY_EXTRA": "",
+        "ORCHESTRATOR_FOOTER": ""
+      },
+      "frontmatter": {
+        "orchestrator": {
+          "name": "orchestrator",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob", "Bash", "Task", "AskUserQuestion"],
+          "disallowedTools": ["Write", "Edit"]
+        },
+        "sub-orchestrator": {
+          "name": "sub-orchestrator",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob", "Bash", "Task"],
+          "disallowedTools": ["Write", "Edit"]
+        },
+        "auditor": {
+          "name": "auditor",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob", "Bash"],
+          "disallowedTools": ["Write", "Edit"]
+        },
+        "auditor-synthesizer": {
+          "name": "auditor-synthesizer",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob"],
+          "disallowedTools": ["Write", "Edit", "Bash"]
+        },
+        "verifier": {
+          "name": "verifier",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob", "Write", "Edit", "Bash"]
+        },
+        "planner": {
+          "name": "planner",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob"],
+          "disallowedTools": ["Write", "Edit", "Bash"]
+        },
+        "implementer": {
+          "name": "implementer",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob", "Write", "Edit", "Bash"]
+        },
+        "reviewer": {
+          "name": "reviewer",
+          "use_role_description": true,
+          "model": "inherit",
+          "tools": ["Read", "Grep", "Glob"],
+          "disallowedTools": ["Write", "Edit", "Bash"]
+        }
+      }
+    },
+    "codex": {
+      "display_name": "Codex CLI",
+      "output_dir": ".codex-plugin/agents",
+      "filename_template": "{role}.md",
+      "tool_ref": "skills/verify-and-fix/references/codex-tools.md",
+      "tokens": {
+        "HARNESS_NAME": "Codex CLI",
+        "TOOL_REF": "skills/verify-and-fix/references/codex-tools.md",
+        "PLUGIN_ROOT_RESOLUTION": "Resolve `<PLUGIN_ROOT>` to the installed `skills/verify-and-fix` directory (parent directory of the loaded `SKILL.md`) and pass the resolved `PLUGIN_ROOT` explicitly into every spawned subagent prompt that executes scripts.",
+        "ESCALATE_TOOL": "`ask_user`",
+        "READ_TOOL": "`read_file`",
+        "EDIT_TOOL": "`edit_file`",
+        "SHELL_TOOL": "`bash`",
+        "DISPATCH_LIFECYCLE_NOTE": "Dispatch custom worker subagents (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`) via Codex CLI's `task` tool; subagents return `<output>...</output>` directly as their final response.",
+        "DISPATCH_AUDITOR": "`task` (`auditor`)",
+        "DISPATCH_SYNTHESIZER": "`task` (`auditor-synthesizer`)",
+        "DISPATCH_VERIFIER": "`task` (`verifier`)",
+        "DISPATCH_SUB_ORCHESTRATOR": "`task` (`sub-orchestrator`)",
+        "DISPATCH_PLANNER": "`task` (`planner`)",
+        "DISPATCH_IMPLEMENTER": "`task` (`implementer`)",
+        "DISPATCH_REVIEWER": "`task` (`reviewer`)",
+        "AUDITOR_READONLY_NOTE": "Enforced via `sandbox: read-only` (`edit_file` omitted); `bash` is retained strictly to execute `python <PLUGIN_ROOT>/scripts/decision_engine.py ast-query`. Never attempt mutating commands or shell redirections.",
+        "DELIVERY_EXTRA": "",
+        "ORCHESTRATOR_FOOTER": ""
+      },
+      "frontmatter": {
+        "orchestrator": {
+          "name": "orchestrator",
+          "use_role_description": true,
+          "tools": ["read_file", "search", "bash", "task", "ask_user"],
+          "sandbox": "workspace-write"
+        },
+        "sub-orchestrator": {
+          "name": "sub-orchestrator",
+          "use_role_description": true,
+          "tools": ["read_file", "search", "bash", "task"],
+          "sandbox": "workspace-write"
+        },
+        "auditor": {
+          "name": "auditor",
+          "use_role_description": true,
+          "tools": ["read_file", "search", "bash"],
+          "sandbox": "read-only"
+        },
+        "auditor-synthesizer": {
+          "name": "auditor-synthesizer",
+          "use_role_description": true,
+          "tools": ["read_file", "search"],
+          "sandbox": "read-only"
+        },
+        "verifier": {
+          "name": "verifier",
+          "use_role_description": true,
+          "tools": ["read_file", "edit_file", "bash"],
+          "sandbox": "workspace-write"
+        },
+        "planner": {
+          "name": "planner",
+          "use_role_description": true,
+          "tools": ["read_file", "search"],
+          "sandbox": "read-only"
+        },
+        "implementer": {
+          "name": "implementer",
+          "use_role_description": true,
+          "tools": ["read_file", "edit_file", "bash"],
+          "sandbox": "workspace-write"
+        },
+        "reviewer": {
+          "name": "reviewer",
+          "use_role_description": true,
+          "tools": ["read_file", "search"],
+          "sandbox": "read-only"
+        }
+      }
+    },
+    "cursor": {
+      "display_name": "Cursor",
+      "output_dir": ".cursor-plugin/agents",
+      "filename_template": "{role}.md",
+      "tool_ref": "skills/verify-and-fix/references/cursor-tools.md",
+      "tokens": {
+        "HARNESS_NAME": "Cursor",
+        "TOOL_REF": "skills/verify-and-fix/references/cursor-tools.md",
+        "PLUGIN_ROOT_RESOLUTION": "Resolve `<PLUGIN_ROOT>` to the installed `skills/verify-and-fix` directory (parent directory of the loaded `SKILL.md`) and pass the resolved `PLUGIN_ROOT` explicitly into every spawned subagent prompt that executes scripts.",
+        "ESCALATE_TOOL": "user input prompt",
+        "READ_TOOL": "`read_file`",
+        "EDIT_TOOL": "`edit_file`",
+        "SHELL_TOOL": "`terminal` / `run_terminal_command`",
+        "DISPATCH_LIFECYCLE_NOTE": "Dispatch custom worker subagents (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`) via Cursor's subagent task mode; subagents return `<output>...</output>` directly as their final response.",
+        "DISPATCH_AUDITOR": "Cursor subagent task mode (`auditor`)",
+        "DISPATCH_SYNTHESIZER": "Cursor subagent task mode (`auditor-synthesizer`)",
+        "DISPATCH_VERIFIER": "Cursor subagent task mode (`verifier`)",
+        "DISPATCH_SUB_ORCHESTRATOR": "Cursor subagent task mode (`sub-orchestrator`)",
+        "DISPATCH_PLANNER": "Cursor subagent task mode (`planner`)",
+        "DISPATCH_IMPLEMENTER": "Cursor subagent task mode (`implementer`)",
+        "DISPATCH_REVIEWER": "Cursor subagent task mode (`reviewer`)",
+        "AUDITOR_READONLY_NOTE": "This read-only boundary is **prompt-enforced** (`readonly: false` is retained strictly so `terminal` / `run_terminal_command` can execute `python <PLUGIN_ROOT>/scripts/decision_engine.py ast-query`). Never call `edit_file` or run mutating commands or shell redirections.",
+        "DELIVERY_EXTRA": "",
+        "ORCHESTRATOR_FOOTER": ""
+      },
+      "frontmatter": {
+        "orchestrator": {
+          "name": "orchestrator",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": false
+        },
+        "sub-orchestrator": {
+          "name": "sub-orchestrator",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": false
+        },
+        "auditor": {
+          "name": "auditor",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": false
+        },
+        "auditor-synthesizer": {
+          "name": "auditor-synthesizer",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": true
+        },
+        "verifier": {
+          "name": "verifier",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": false
+        },
+        "planner": {
+          "name": "planner",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": true
+        },
+        "implementer": {
+          "name": "implementer",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": false
+        },
+        "reviewer": {
+          "name": "reviewer",
+          "use_role_description": true,
+          "model": "inherit",
+          "readonly": true
+        }
+      }
+    }
+  }
+}

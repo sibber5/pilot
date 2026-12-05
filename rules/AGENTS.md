@@ -40,7 +40,7 @@ The trigger decision is governed entirely by the **depth and rigor** of the requ
 - **Tier 3 (Mandatory Human Sign-off):** Merging into `main`/default branch, pushing to a remote origin, deleting files/directories outside the active worktree, or mutating databases strictly requires interactive human approval via modal.
 
 ### Rule 2: Specialized Stage Invariants
-- **Auditor:** Passive read-only scanning only. Direct file write/edit tools are disabled, while the read-only boundary is **prompt-enforced** because shell execution is retained strictly so the Auditor can invoke `<PLUGIN_ROOT>/scripts/decision_engine.py ast-query` (all repository mutations are owned exclusively by the Orchestrator and worktree-isolated workers). No code diffs or implementation plans. Hard ceiling: 15 tool turns.
+- **Auditor:** Passive read-only scanning only. Direct file write/edit tools are disabled on harnesses supporting independent shell/write toggles (OpenCode `edit/patch/write: false`, Claude Code `disallowedTools: [Write, Edit]`, Codex `sandbox: read-only`), while harnesses that couple shell execution with write permissions (Antigravity `enable_write_tools: true`, Cursor `readonly: false`) retain combined tool access strictly so the Auditor can invoke `<PLUGIN_ROOT>/scripts/decision_engine.py ast-query`; across all non-sandboxed harnesses, the read-only boundary is **prompt-enforced** (all repository mutations are owned exclusively by the Orchestrator and worktree-isolated workers). No code diffs or implementation plans. Hard ceiling: 15 tool turns.
 - **Auditor Synthesizer:** Passive fan-in deduplication and AST symbol correlation across Auditor streams; zero code editing; emits canonical `RawAuditReport` JSON.
 - **Verifier:** Empirical reproduction proofs required (`exit 1` unpatched, `exit 0` resolved) inside isolated `workflow/verify/<finding_id>` worktrees. In zero-test repositories, author self-contained scripts inside `.agent_harness/`. Hard ceiling: 10 tool turns per finding.
 - **Planner:** Conditionally activated when Task Complexity $T_C \ge 1.5$. Bounds work units to $\le 3$ files and $\le 5$ symbols. Localized fixes ($T_C < 1.5$) bypass planning.
@@ -58,7 +58,8 @@ The trigger decision is governed entirely by the **depth and rigor** of the requ
 
 ## 3. Reference Architecture Map
 - [`workflow.md`](../workflow.md): Complete end-to-end workflow architecture.
-- [`agents/`](../agents/): Native agent declarations (`*.agent.md`).
+- [`scripts/agent_templates/README.md`](../scripts/agent_templates/README.md): Single-source-of-truth maintainer guide for agent generation (`scripts/generate_agents.py`).
+- [`agents/`](../agents/): Auto-generated Antigravity CLI native agent declarations (`*.agent.md`; generated alongside `.opencode/agents/`, `.claude-plugin/agents/`, `.codex-plugin/agents/`, and `.cursor-plugin/agents/` from `scripts/agent_templates/` + `workflow/roles/` — do not hand-edit directly).
 - [`skills/verify-and-fix/SKILL.md`](../skills/verify-and-fix/SKILL.md): Orchestrator execution runbook for local sessions and CI pipelines.
-- [`workflow/roles/`](../workflow/roles/): Specialized role system prompts and Draft-07 JSON schemas.
+- [`workflow/roles/`](../workflow/roles/): Canonical role specifications and Draft-07 JSON schemas (schema source of truth).
 - [`workflow/protocols/`](../workflow/protocols/): Decision logic ($T_C$), safeguards, multi-iteration convergence, and HITL escalation.

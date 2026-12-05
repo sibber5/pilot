@@ -12,6 +12,8 @@
     "index.js",
     ".opencode/",
     "skills/",
+    "!skills/**/__pycache__/**",
+    "!skills/**/*.pyc",
     "agents/",
     "rules/",
     "workflow/",

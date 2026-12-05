@@ -1,0 +1,140 @@
+name: Generate & Sync Multi-Harness Agents
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/generate_agents.py"
+      - "scripts/agent_templates/**"
+      - "workflow/roles/**"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "scripts/generate_agents.py"
+      - "scripts/agent_templates/**"
+      - "workflow/roles/**"
+      - "agents/**"
+      - ".opencode/agents/**"
+      - ".claude-plugin/agents/**"
+      - ".codex-plugin/agents/**"
+      - ".cursor-plugin/agents/**"
+
+concurrency:
+  group: generate-agents-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-pr:
+    name: Verify Generated Agents (PR Check)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Check generated agent parity
+        shell: bash
+        run: |
+          python3 scripts/generate_agents.py --check
+          python3 -m unittest tests/test_schema_and_link_parity.py -v
+
+  generate-and-pr:
+    name: Regenerate Agents & Open PR
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Regenerate all 40 multi-harness agent files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/generate_agents.py
+          python3 scripts/generate_agents.py --check
+
+      - name: Run schema, link, & agent parity tests
+        shell: bash
+        run: |
+          python3 -m unittest tests/test_schema_and_link_parity.py -v
+
+      - name: Commit generated agent files and open/update Pull Request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_BRANCH: ${{ github.ref_name }}
+          PR_BRANCH: chore/regenerate-agent-files
+        run: |
+          set -euo pipefail
+
+          AGENT_DIRS=(
+            agents
+            .opencode/agents
+            .claude-plugin/agents
+            .codex-plugin/agents
+            .cursor-plugin/agents
+          )
+
+          git add "${AGENT_DIRS[@]}"
+
+          if git diff --cached --quiet -- "${AGENT_DIRS[@]}"; then
+            echo "No changes to generated agent files; skipping commit and PR."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$PR_BRANCH"
+          git commit -m "chore(agents): regenerate multi-harness agent files [skip ci]"
+          git push --force origin "$PR_BRANCH"
+
+          SUMMARY="$(git show --stat --format='' HEAD -- "${AGENT_DIRS[@]}")"
+          PR_BODY="$(cat <<EOF
+          Automated regeneration of all 40 multi-harness native agent files from commit \`${GITHUB_SHA}\` using \`scripts/generate_agents.py\`.
+
+          ### Regenerated Targets
+          - \`agents/*.agent.md\` (Antigravity CLI)
+          - \`.opencode/agents/*.md\` (OpenCode)
+          - \`.claude-plugin/agents/*.md\` (Claude Code)
+          - \`.codex-plugin/agents/*.md\` (Codex CLI)
+          - \`.cursor-plugin/agents/*.md\` (Cursor)
+
+          \`\`\`text
+          ${SUMMARY}
+          \`\`\`
+          EOF
+          )"
+
+          EXISTING_PR="$(gh pr list --head "$PR_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number' || true)"
+          if [[ -n "$EXISTING_PR" ]]; then
+            gh pr edit "$EXISTING_PR" --body "$PR_BODY"
+            echo "Updated existing PR #${EXISTING_PR}."
+          else
+            gh pr create \
+              --base "$BASE_BRANCH" \
+              --head "$PR_BRANCH" \
+              --title "chore(agents): regenerate multi-harness agent files" \
+              --body "$PR_BODY"
+          fi

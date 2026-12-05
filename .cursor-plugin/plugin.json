@@ -5,6 +5,9 @@
   "version": "1.0.0",
   "license": "MIT",
   "skills": "./skills/",
+  "rules": [
+    "./rules/AGENTS.md"
+  ],
   "agents": [
     "./.cursor-plugin/agents/orchestrator.md",
     "./.cursor-plugin/agents/sub-orchestrator.md",

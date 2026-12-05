@@ -2,6 +2,7 @@ import json
 import re
 import struct
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -272,8 +273,15 @@ class TestLinksPathsAndBinariesParity(unittest.TestCase):
         self.assertTrue((REPO_ROOT / pkg["main"]).is_file(), msg=f"Missing package.json main entrypoint: {pkg['main']}")
         files = pkg.get("files")
         self.assertIsInstance(files, list, msg="package.json must declare explicit 'files' array for OpenCode/npm bundling")
-        for required_entry in ("index.js", ".opencode/", "skills/"):
+        for required_entry in ("index.js", ".opencode/", "skills/", "!skills/**/__pycache__/**", "!skills/**/*.pyc"):
             self.assertIn(required_entry, files, msg=f"package.json 'files' missing '{required_entry}'")
+
+        cursor_manifest = json.loads((REPO_ROOT / ".cursor-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            cursor_manifest.get("rules"),
+            ["./rules/AGENTS.md"],
+            msg=".cursor-plugin/plugin.json should declare './rules/AGENTS.md'",
+        )
 
         for manifest_rel in (
             "plugin.json",
@@ -288,6 +296,79 @@ class TestLinksPathsAndBinariesParity(unittest.TestCase):
                 self.assertIn("./skills/", skills_val, msg=f"{manifest_rel} missing './skills/'")
             else:
                 self.assertEqual(skills_val, "./skills/", msg=f"{manifest_rel} must point 'skills' to './skills/'")
+
+    def test_orchestrator_step7_receipts_and_step8_iteration_head_parity(self):
+        receipt_docs = (
+            "skills/verify-and-fix/SKILL.md",
+            "agents/orchestrator.agent.md",
+            ".opencode/agents/orchestrator.md",
+            ".claude-plugin/agents/orchestrator.md",
+            ".codex-plugin/agents/orchestrator.md",
+            ".cursor-plugin/agents/orchestrator.md",
+            "workflow/roles/orchestrator.md",
+        )
+        for rel in receipt_docs:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("execution_receipt", text, msg=f"{rel} missing execution_receipt verification")
+            self.assertIn("TAMPERED_RECEIPT_ERROR", text, msg=f"{rel} missing TAMPERED_RECEIPT_ERROR")
+
+        for rel in (
+            "skills/verify-and-fix/SKILL.md",
+            "agents/orchestrator.agent.md",
+            ".opencode/agents/orchestrator.md",
+            ".claude-plugin/agents/orchestrator.md",
+            ".codex-plugin/agents/orchestrator.md",
+            ".cursor-plugin/agents/orchestrator.md",
+        ):
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertRegex(
+                text,
+                re.compile(r"update[^\n]*`iteration_start_head`[^\n]*workflow/candidate-fixes", re.IGNORECASE),
+                msg=f"{rel} must advance iteration_start_head from workflow/candidate-fixes before next round",
+            )
+
+    def test_generated_agents_match_single_source_of_truth_and_have_no_cross_harness_leaks(self):
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "generate_agents.py"), "--check"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=f"scripts/generate_agents.py --check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+
+        antigravity_only_tokens = (
+            "user-invokable",
+            "disable-model-invocation",
+            "enable_write_tools",
+            "enable_subagent_tools",
+            "enable_mcp_tools",
+            "invoke_subagent",
+            "send_message",
+            "define_subagent",
+            "manage_subagents",
+            "ask_question",
+            "antigravity-tools.md",
+        )
+        for harness_dir in (
+            ".opencode/agents",
+            ".claude-plugin/agents",
+            ".codex-plugin/agents",
+            ".cursor-plugin/agents",
+        ):
+            for md_path in sorted((REPO_ROOT / harness_dir).glob("*.md")):
+                text = md_path.read_text(encoding="utf-8")
+                leaks = [tok for tok in antigravity_only_tokens if tok in text]
+                self.assertEqual(
+                    leaks,
+                    [],
+                    msg=f"Antigravity-only tokens leaked into {md_path.relative_to(REPO_ROOT)}: {leaks}",
+                )
 
 
 if __name__ == "__main__":
