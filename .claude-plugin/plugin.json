@@ -1,5 +1,5 @@
 {
-  "name": "verify-and-fix",
+  "name": "pilot",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
   "version": "1.0.0",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "./.claude-plugin/agents/reviewer.md"
   ],
   "keywords": [
+    "pilot",
     "skills",
     "verify-and-fix",
     "autonomous-agents",

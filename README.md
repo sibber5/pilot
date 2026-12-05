@@ -1,4 +1,4 @@
-# Automated Defect Verification & Resolution Plugin
+# Pilot — Automated Defect Verification & Resolution Plugin
 
 A research-grounded, multi-harness agentic plugin that discovers, empirically reproduces, plans, fixes, adversarially reviews, and safely integrates software defects, behavioral inconsistencies, and performance bottlenecks across any codebase.
 
@@ -22,7 +22,7 @@ Compatible with modern AI harnesses: **Antigravity CLI**, **OpenCode**, **OpenAI
 ## 2. Directory & Plugin Structure
 
 ```text
-workflow-setup/
+pilot/
 ├── plugin.json                     # Canonical plugin manifest (Antigravity & modern harnesses)
 ├── package.json                    # Node/OpenCode package manifest (main -> .opencode/plugins/...)
 ├── index.js                        # OpenCode directory-based plugin entrypoint
@@ -57,7 +57,7 @@ workflow-setup/
 │   └── {cpp,csharp,go,java,kotlin,python,rust,ts}/
 ├── .opencode/
 │   ├── plugins/
-│   │   └── verify-and-fix.js       # OpenCode native plugin implementation
+│   │   └── pilot.js                # OpenCode native plugin implementation
 │   └── agents/                     # OpenCode-native Markdown agent definitions (8 roles)
 │       ├── orchestrator.md
 │       ├── sub-orchestrator.md
@@ -89,21 +89,21 @@ workflow-setup/
 ## 3. Harness Installation & Usage
 
 ### Antigravity CLI (`agy`)
-- **Workspace Discovery:** Place this repository or symlink it inside `.agents/plugins/verify-and-fix`.
-- **Global Installation:** Symlink or copy to `~/.gemini/config/plugins/verify-and-fix`.
+- **Workspace Discovery:** Place this repository or symlink it inside `.agents/plugins/pilot`.
+- **Global Installation:** Symlink or copy to `~/.gemini/config/plugins/pilot`.
 - **Trigger:** Type `/verify-and-fix` or prompt: `"Run a deep empirical defect verification pass on this codebase"`. Antigravity automatically discovers all 8 agent roles declared in `plugin.json` (`orchestrator` plus 7 specialized subagents: `sub-orchestrator`, `auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, and `reviewer`).
 
 ### OpenCode
 - **Local Directory Configuration:** In `opencode.json`, add the repository path to `plugins`:
   ```json
   {
-    "plugins": ["/path/to/workflow-setup"]
+    "plugins": ["/path/to/pilot"]
   }
   ```
 - **Git Spec Installation:**
   ```json
   {
-    "plugins": ["verify-and-fix@git+https://github.com/<owner>/workflow-setup.git"]
+    "plugins": ["pilot@git+https://github.com/sibber5/pilot.git"]
   }
   ```
 - **Trigger:** Type `/verify-and-fix` or invoke the primary orchestrator `@orchestrator`. All 7 subagents (`@sub-orchestrator`, `@auditor`, `@auditor-synthesizer`, `@verifier`, `@planner`, `@implementer`, and `@reviewer`) are registered automatically.

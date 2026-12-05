@@ -1,6 +1,6 @@
 {
-  "name": "verify-and-fix",
-  "displayName": "Verify & Fix",
+  "name": "pilot",
+  "displayName": "Pilot",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
   "version": "1.0.0",
   "license": "MIT",

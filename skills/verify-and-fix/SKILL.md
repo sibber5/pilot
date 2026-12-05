@@ -46,7 +46,7 @@ When activated by the user (or via `/verify-and-fix`), execution proceeds in two
      - **Feature / Section Mode:** Scoped strictly to designated directory or module (e.g., `--path src/auth/`).
      - **Commit / Diff Mode:** Scoped to a git diff range (e.g., `--commit-range main..HEAD` or specific commit).
    - Resolve `<PLUGIN_ROOT>` (the absolute path to the `skills/verify-and-fix` directory) before running any script or dispatching subagents:
-     1. Use the harness-injected root if set (e.g., `${CLAUDE_PLUGIN_ROOT}` in Claude Code, or `pluginRootDir` injected by `.opencode/plugins/verify-and-fix.js` in OpenCode), OR
+     1. Use the harness-injected root if set (e.g., `${CLAUDE_PLUGIN_ROOT}` in Claude Code, or `pluginRootDir` injected by `.opencode/plugins/pilot.js` in OpenCode), OR
      2. Derive `<PLUGIN_ROOT>` from the parent directory of this loaded `SKILL.md` file.
      *(Never rely on CWD-relative script or `agents/` paths, as the target repository CWD may differ from the plugin directory.)*
 2. **Target Workspace Bootstrap:**

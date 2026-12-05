@@ -21,7 +21,7 @@ const REQUIRED_AGENTS = [
 ];
 
 test('exports plugin metadata and setup function via root index.js', () => {
-  assert.equal(plugin.id, 'verify-and-fix');
+  assert.equal(plugin.id, 'pilot');
   assert.equal(typeof plugin.setup, 'function');
   assert.equal(typeof OPENCODE_TOOL_MAPPING, 'string');
 });

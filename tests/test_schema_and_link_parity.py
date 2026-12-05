@@ -142,6 +142,7 @@ class TestSchemaAndManifestParity(unittest.TestCase):
         for mp in manifest_paths:
             self.assertTrue(mp.is_file(), msg=f"Missing manifest: {mp}")
             data = json.loads(mp.read_text(encoding="utf-8"))
+            self.assertEqual(data.get("name"), "pilot", msg=f"{mp} expected 'name': 'pilot'")
             self.assertEqual(data.get("license"), "MIT", msg=f"{mp} missing 'license': 'MIT'")
 
 
@@ -267,6 +268,8 @@ class TestLinksPathsAndBinariesParity(unittest.TestCase):
 
     def test_all_harness_manifests_bundle_skills_and_bin(self):
         pkg = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(pkg.get("main"), ".opencode/plugins/pilot.js")
+        self.assertTrue((REPO_ROOT / pkg["main"]).is_file(), msg=f"Missing package.json main entrypoint: {pkg['main']}")
         files = pkg.get("files")
         self.assertIsInstance(files, list, msg="package.json must declare explicit 'files' array for OpenCode/npm bundling")
         for required_entry in ("index.js", ".opencode/", "skills/"):

@@ -1,5 +1,5 @@
 {
-  "name": "verify-and-fix",
+  "name": "pilot",
   "version": "1.0.0",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
   "license": "MIT",
@@ -17,7 +17,7 @@
     "./.codex-plugin/agents/reviewer.md"
   ],
   "interface": {
-    "displayName": "Verify & Fix",
+    "displayName": "Pilot",
     "shortDescription": "Automated Defect Verification & Resolution workflow",
     "longDescription": "Deep empirical defect verification and resolution pass with autonomous reproduction harnesses, scoped worktree patching, AST symbol locks, and adversarial review.",
     "category": "Developer Tools",

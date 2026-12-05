@@ -1,5 +1,5 @@
 /**
- * Verify and Fix plugin for OpenCode
+ * Pilot plugin for OpenCode
  *
  * Implements the native OpenCode plugin contract loaded by PluginSupervisor.
  * - setup(ctx): registers skills natively via ctx.skill.transform()
@@ -100,7 +100,7 @@ async function setup(ctx) {
             try {
               draft.add(skill);
             } catch (err) {
-              console.error(`[verify-and-fix] skill "${skill.id}" rejected by host:`, err);
+              console.error(`[pilot] skill "${skill.id}" rejected by host:`, err);
             }
           }
         });
@@ -110,7 +110,7 @@ async function setup(ctx) {
         }
       }
     } catch (err) {
-      console.error('[verify-and-fix] skill registration failed:', err);
+      console.error('[pilot] skill registration failed:', err);
     }
   }
 
@@ -123,11 +123,11 @@ async function setup(ctx) {
       });
     }
   } catch (err) {
-    console.error('[verify-and-fix] session context hook registration failed:', err);
+    console.error('[pilot] session context hook registration failed:', err);
   }
 }
 
 export default {
-  id: 'verify-and-fix',
+  id: 'pilot',
   setup,
 };

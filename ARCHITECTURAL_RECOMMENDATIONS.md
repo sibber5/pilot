@@ -1,6 +1,6 @@
 # Architectural Recommendations for the Automated Defect Verification & Resolution Plugin
 
-- **Target Component:** Automated Defect Verification & Resolution Harness Plugin (`verify-and-fix`)
+- **Target Component:** Automated Defect Verification & Resolution Harness Plugin (`pilot`)
 - **Document Status:** Production Architectural Specification
 - **Author:** Principal AI Systems Researcher & Senior Agentic Architect
 - **Grounding Literature:** [`docs/research_dossiers/`](./docs/research_dossiers/README.md) (BOAD ICLR 2026, *Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents* Sept 2026, *Scaling Test-Time Compute for Agentic Coding* April 2026, *SWE-Replay* Jan 2026, *Opera* Sept 2026, *SWE-bench-Live* NeurIPS 2025, MutGen IEEE TSE, *ReVeal*, *Agent-RLVR*, *Don't Judge Code by Its Cover* 2025, *TRACE* 2026)

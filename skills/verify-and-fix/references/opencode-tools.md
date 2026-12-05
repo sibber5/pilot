@@ -8,7 +8,7 @@ When the workflow specifies actions, use OpenCode native tools:
 | **Read File** | `read` | Read contents of files with path and optional line ranges. |
 | **Edit / Patch File** | `patch`, `edit`, `write` | Use `patch` with `patchText` (anchored blocks/diffs); use `edit` for targeted changes, or `write` to create files. |
 | **Run Shell Command** | `shell` | Arguments: `command`, `workdir`, `timeout`, `background`. |
-| **Deterministic Decision Engine & Scripts** | `shell` | Execute `python <PLUGIN_ROOT>/scripts/decision_engine.py <subcommand>` and `<PLUGIN_ROOT>/scripts/setup-workspace.*` / `clean-workspace.*`. `<PLUGIN_ROOT>` is injected as `pluginRootDir` by `.opencode/plugins/verify-and-fix.js` or resolved from the parent directory of the loaded `SKILL.md`. |
+| **Deterministic Decision Engine & Scripts** | `shell` | Execute `python <PLUGIN_ROOT>/scripts/decision_engine.py <subcommand>` and `<PLUGIN_ROOT>/scripts/setup-workspace.*` / `clean-workspace.*`. `<PLUGIN_ROOT>` is injected as `pluginRootDir` by `.opencode/plugins/pilot.js` or resolved from the parent directory of the loaded `SKILL.md`. |
 | **Search Files** | `grep`, `glob` | Search symbol patterns, regex matches, and directory trees. |
 | **Web Fetch / Search** | `webfetch`, `websearch` | Web queries and external documentation retrieval. |
 | **Skill Invocation** | `skill` | OpenCode's native `skill` tool to list and load skills. |

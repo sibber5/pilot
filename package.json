@@ -1,10 +1,10 @@
 {
-  "name": "verify-and-fix",
+  "name": "pilot",
   "version": "1.0.0",
   "description": "Automated Defect Verification & Resolution plugin for coding agents",
   "license": "MIT",
   "type": "module",
-  "main": ".opencode/plugins/verify-and-fix.js",
+  "main": ".opencode/plugins/pilot.js",
   "exports": {
     ".": "./index.js"
   },
@@ -21,6 +21,7 @@
     "README.md"
   ],
   "keywords": [
+    "pilot",
     "skills",
     "verify-and-fix",
     "autonomous-agents",

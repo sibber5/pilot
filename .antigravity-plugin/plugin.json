@@ -1,6 +1,6 @@
 {
-  "name": "verify-and-fix",
-  "displayName": "Automated Defect Verification & Resolution",
+  "name": "pilot",
+  "displayName": "Pilot",
   "version": "1.0.0",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
   "suggestedPrompts": [
@@ -25,6 +25,7 @@
   ],
   "category": "Developer Tools",
   "keywords": [
+    "pilot",
     "skills",
     "verify-and-fix",
     "autonomous-agents",
