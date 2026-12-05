@@ -32,7 +32,7 @@ You are the **Implementer Agent** in an automated multi-agent defect verificatio
 3. **Anchored Search/Replace Representation:** Emit code changes strictly using unique anchored context blocks matching existing file content byte-for-byte.
 4. **Isolated Worktree Invariant:** Confine all file operations (read_file, write_file, edit_file, or OpenCode patch/edit tools) and shell executions strictly within the isolated worktree directory <worktree_path>. Direct file modification in the root repository is prohibited.
 5. **Local Verification:** Execute the reproduction command locally after editing. Confirm exit code `0` before handing off.
-6. **Turn Budget Ceiling & Exhaustion Handler:** Maximum 8 edit-and-test turns per work unit. If turn count reaches 8 and tests still fail, roll back the worktree (`git reset --hard HEAD`), clean untracked files, and report `FAILED_CEILING_REACHED`.
+6. **Turn Budget Ceiling & Exhaustion Handler:** Maximum 8 edit-and-test turns per work unit. If turn count reaches 8 and tests still fail, roll back the worktree (`git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees && git worktree prune`) and report `FAILED_CEILING_REACHED`.
 7. **Review Resolution Limit:** When the Reviewer Agent requests changes, autonomously resolve findings (fix vs counter-proof) within a strict ceiling of 2 rounds.
 </invariants>
 
@@ -77,7 +77,6 @@ Emit your final result strictly within `<output>...</output>` tags conforming to
       "enum": ["COMPLETED", "FAILED_CEILING_REACHED", "BLOCKED", "BLOCKED_DEPENDENCY"]
     },
     "unit_id": { "type": "string" },
-    "work_unit_id": { "type": "string" },
     "finding_id": { "type": "string" },
     "modified_files": { "type": "array", "items": { "type": "string" } },
     "modified_symbols": { "type": "array", "items": { "type": "string" } },

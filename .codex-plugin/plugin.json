@@ -2,18 +2,19 @@
   "name": "verify-and-fix",
   "version": "1.0.0",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
+  "license": "MIT",
   "skills": [
     "./skills/"
   ],
   "agents": [
-    "./agents/orchestrator.agent.md",
-    "./agents/sub-orchestrator.agent.md",
-    "./agents/auditor.agent.md",
-    "./agents/auditor-synthesizer.agent.md",
-    "./agents/verifier.agent.md",
-    "./agents/planner.agent.md",
-    "./agents/implementer.agent.md",
-    "./agents/reviewer.agent.md"
+    "./.codex-plugin/agents/orchestrator.md",
+    "./.codex-plugin/agents/sub-orchestrator.md",
+    "./.codex-plugin/agents/auditor.md",
+    "./.codex-plugin/agents/auditor-synthesizer.md",
+    "./.codex-plugin/agents/verifier.md",
+    "./.codex-plugin/agents/planner.md",
+    "./.codex-plugin/agents/implementer.md",
+    "./.codex-plugin/agents/reviewer.md"
   ],
   "interface": {
     "displayName": "Verify & Fix",

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
-    Attribute, Expr, ExprBinary, ExprCall, ExprIf, ExprLoop, ExprMatch, ExprMethodCall,
-    ExprWhile, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemStruct, ItemTrait,
-    ItemType, Meta,
+    Attribute, Expr, ExprBinary, ExprCall, ExprForLoop, ExprIf, ExprLoop, ExprMatch,
+    ExprMethodCall, ExprWhile, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
+    ItemStruct, ItemTrait, ItemType, Meta, TraitItem,
 };
 
 #[derive(Serialize, Debug, Clone)]
@@ -83,7 +83,7 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             let p = entry.path();
             if p.is_dir() {
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name.starts_with('.') || name == "target" || name == "vendor" || name == "node_modules" || name == "bin" || name == "obj" || name == "dist" || name == "build" || name == "packages" || name == "venv" {
+                if name.starts_with('.') || name == "target" || name == "vendor" || name == "node_modules" || name == "bin" || name == "obj" || name == "dist" || name == "build" || name == "venv" {
                     continue;
                 }
                 collect_rust_files(&p, out);
@@ -148,9 +148,19 @@ impl<'ast> Visit<'ast> for BodyAnalyzer {
         syn::visit::visit_expr_loop(self, i);
     }
 
+    fn visit_expr_for_loop(&mut self, i: &'ast ExprForLoop) {
+        self.complexity += 1;
+        syn::visit::visit_expr_for_loop(self, i);
+    }
+
     fn visit_expr_match(&mut self, i: &'ast ExprMatch) {
         if i.arms.len() > 1 {
             self.complexity += i.arms.len() - 1;
+        }
+        for arm in &i.arms {
+            if arm.guard.is_some() {
+                self.complexity += 1;
+            }
         }
         syn::visit::visit_expr_match(self, i);
     }
@@ -211,24 +221,38 @@ fn is_rust_keyword(name: &str) -> bool {
     )
 }
 
-fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error::Error>> {
-    let content = fs::read_to_string(path)?;
-    let syntax_file: File = syn::parse_file(&content)?;
-    let norm_path = path.to_string_lossy().replace('\\', "/");
+fn qualify_name(scope: Option<&str>, name: &str) -> String {
+    match scope {
+        Some(prefix) if !prefix.is_empty() => format!("{}::{}", prefix, name),
+        _ => name.to_string(),
+    }
+}
 
-    let mut symbols = Vec::new();
-
-    for item in &syntax_file.items {
+fn collect_items(
+    items: &[Item],
+    norm_path: &str,
+    scope: Option<&str>,
+    symbols: &mut Vec<SymbolRecord>,
+) {
+    for item in items {
         match item {
             Item::Struct(ItemStruct { ident, attrs, vis, .. }) => {
                 let span = ident.span();
                 let start_line = span.start().line;
                 let end_line = item.span().end().line;
                 let vis_str = vis.to_token_stream().to_string();
-                let sig = format!("{}struct {}", if vis_str.is_empty() { "".to_string() } else { format!("{} ", vis_str) }, ident);
+                let sig = format!(
+                    "{}struct {}",
+                    if vis_str.is_empty() {
+                        "".to_string()
+                    } else {
+                        format!("{} ", vis_str)
+                    },
+                    ident
+                );
                 symbols.push(SymbolRecord {
-                    file: norm_path.clone(),
-                    symbol_name: ident.to_string(),
+                    file: norm_path.to_string(),
+                    symbol_name: qualify_name(scope, &ident.to_string()),
                     symbol_type: "struct".to_string(),
                     line_range: [start_line, end_line],
                     signature: sig,
@@ -241,10 +265,18 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
                 let start_line = ident.span().start().line;
                 let end_line = item.span().end().line;
                 let vis_str = vis.to_token_stream().to_string();
-                let sig = format!("{}enum {}", if vis_str.is_empty() { "".to_string() } else { format!("{} ", vis_str) }, ident);
+                let sig = format!(
+                    "{}enum {}",
+                    if vis_str.is_empty() {
+                        "".to_string()
+                    } else {
+                        format!("{} ", vis_str)
+                    },
+                    ident
+                );
                 symbols.push(SymbolRecord {
-                    file: norm_path.clone(),
-                    symbol_name: ident.to_string(),
+                    file: norm_path.to_string(),
+                    symbol_name: qualify_name(scope, &ident.to_string()),
                     symbol_type: "enum".to_string(),
                     line_range: [start_line, end_line],
                     signature: sig,
@@ -253,14 +285,29 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
                     cyclomatic_complexity: 1,
                 });
             }
-            Item::Trait(ItemTrait { ident, attrs, vis, .. }) => {
+            Item::Trait(ItemTrait {
+                ident,
+                attrs,
+                vis,
+                items: trait_items,
+                ..
+            }) => {
                 let start_line = ident.span().start().line;
                 let end_line = item.span().end().line;
                 let vis_str = vis.to_token_stream().to_string();
-                let sig = format!("{}trait {}", if vis_str.is_empty() { "".to_string() } else { format!("{} ", vis_str) }, ident);
+                let sig = format!(
+                    "{}trait {}",
+                    if vis_str.is_empty() {
+                        "".to_string()
+                    } else {
+                        format!("{} ", vis_str)
+                    },
+                    ident
+                );
+                let trait_name = qualify_name(scope, &ident.to_string());
                 symbols.push(SymbolRecord {
-                    file: norm_path.clone(),
-                    symbol_name: ident.to_string(),
+                    file: norm_path.to_string(),
+                    symbol_name: trait_name.clone(),
                     symbol_type: "trait".to_string(),
                     line_range: [start_line, end_line],
                     signature: sig,
@@ -268,6 +315,31 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
                     callees: vec![],
                     cyclomatic_complexity: 1,
                 });
+
+                for trait_item in trait_items {
+                    if let TraitItem::Fn(method) = trait_item {
+                        let m_start = method.sig.ident.span().start().line;
+                        let m_end = method.span().end().line;
+                        let (callees, complexity) = if let Some(block) = &method.default {
+                            let mut analyzer = BodyAnalyzer::new();
+                            analyzer.visit_block(block);
+                            (analyzer.callees.into_iter().collect(), analyzer.complexity)
+                        } else {
+                            (vec![], 1)
+                        };
+                        let method_name = format!("{}::{}", trait_name, method.sig.ident);
+                        symbols.push(SymbolRecord {
+                            file: norm_path.to_string(),
+                            symbol_name: method_name,
+                            symbol_type: "method".to_string(),
+                            line_range: [m_start, m_end],
+                            signature: method.sig.to_token_stream().to_string(),
+                            docstring: extract_doc_comment(&method.attrs),
+                            callees,
+                            cyclomatic_complexity: complexity,
+                        });
+                    }
+                }
             }
             Item::Fn(ItemFn { sig, attrs, block, .. }) => {
                 let start_line = sig.ident.span().start().line;
@@ -276,8 +348,8 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
                 analyzer.visit_block(block);
 
                 symbols.push(SymbolRecord {
-                    file: norm_path.clone(),
-                    symbol_name: sig.ident.to_string(),
+                    file: norm_path.to_string(),
+                    symbol_name: qualify_name(scope, &sig.ident.to_string()),
                     symbol_type: "function".to_string(),
                     line_range: [start_line, end_line],
                     signature: sig.to_token_stream().to_string(),
@@ -286,9 +358,14 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
                     cyclomatic_complexity: analyzer.complexity,
                 });
             }
-            Item::Impl(ItemImpl { self_ty, items, .. }) => {
-                let type_name = self_ty.to_token_stream().to_string().replace(' ', "");
-                for impl_item in items {
+            Item::Impl(ItemImpl { self_ty, items: impl_items, .. }) => {
+                let raw_type_name = self_ty.to_token_stream().to_string().replace(' ', "");
+                let type_name = if raw_type_name.contains("::") {
+                    raw_type_name
+                } else {
+                    qualify_name(scope, &raw_type_name)
+                };
+                for impl_item in impl_items {
                     if let ImplItem::Fn(method) = impl_item {
                         let start_line = method.sig.ident.span().start().line;
                         let end_line = method.block.span().end().line;
@@ -297,7 +374,7 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
 
                         let method_name = format!("{}::{}", type_name, method.sig.ident);
                         symbols.push(SymbolRecord {
-                            file: norm_path.clone(),
+                            file: norm_path.to_string(),
                             symbol_name: method_name,
                             symbol_type: "method".to_string(),
                             line_range: [start_line, end_line],
@@ -313,10 +390,18 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
                 let start_line = ident.span().start().line;
                 let end_line = item.span().end().line;
                 let vis_str = vis.to_token_stream().to_string();
-                let sig = format!("{}type {}", if vis_str.is_empty() { "".to_string() } else { format!("{} ", vis_str) }, ident);
+                let sig = format!(
+                    "{}type {}",
+                    if vis_str.is_empty() {
+                        "".to_string()
+                    } else {
+                        format!("{} ", vis_str)
+                    },
+                    ident
+                );
                 symbols.push(SymbolRecord {
-                    file: norm_path.clone(),
-                    symbol_name: ident.to_string(),
+                    file: norm_path.to_string(),
+                    symbol_name: qualify_name(scope, &ident.to_string()),
                     symbol_type: "type".to_string(),
                     line_range: [start_line, end_line],
                     signature: sig,
@@ -325,9 +410,52 @@ fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error:
                     cyclomatic_complexity: 1,
                 });
             }
+            Item::Mod(ItemMod {
+                ident,
+                attrs,
+                vis,
+                content,
+                ..
+            }) => {
+                if let Some((_, mod_items)) = content {
+                    let start_line = ident.span().start().line;
+                    let end_line = item.span().end().line;
+                    let vis_str = vis.to_token_stream().to_string();
+                    let sig = format!(
+                        "{}mod {}",
+                        if vis_str.is_empty() {
+                            "".to_string()
+                        } else {
+                            format!("{} ", vis_str)
+                        },
+                        ident
+                    );
+                    let mod_name = qualify_name(scope, &ident.to_string());
+                    symbols.push(SymbolRecord {
+                        file: norm_path.to_string(),
+                        symbol_name: mod_name.clone(),
+                        symbol_type: "module".to_string(),
+                        line_range: [start_line, end_line],
+                        signature: sig,
+                        docstring: extract_doc_comment(attrs),
+                        callees: vec![],
+                        cyclomatic_complexity: 1,
+                    });
+                    collect_items(mod_items, norm_path, Some(&mod_name), symbols);
+                }
+            }
             _ => {}
         }
     }
+}
+
+fn index_rust_file(path: &Path) -> Result<Vec<SymbolRecord>, Box<dyn std::error::Error>> {
+    let content = fs::read_to_string(path)?;
+    let syntax_file: File = syn::parse_file(&content)?;
+    let norm_path = path.to_string_lossy().replace('\\', "/");
+
+    let mut symbols = Vec::new();
+    collect_items(&syntax_file.items, &norm_path, None, &mut symbols);
 
     Ok(symbols)
 }

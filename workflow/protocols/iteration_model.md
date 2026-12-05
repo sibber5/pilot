@@ -3,7 +3,7 @@
 ## 1. Multi-Iteration Parameters & Durable Checkpointing
 - **Iteration Count ($X$):** Configured at launch (default $X=3$, recommended bounds $1 \le X \le 5$). The full workflow runs from iteration $1$ through $X$ completely autonomously.
 - **Durable Checkpointing:** SQLite/JSON durable state store tracking across iterations:
-  - Base and active Git commit hashes.
+  - Base, `iteration_start_head`, and active Git commit hashes (tracked in `.workflow_state.json`, with `iteration_start_head` initialized from `git rev-parse workflow/candidate-fixes` so Step 8 diffs `$iteration_start_head..workflow/candidate-fixes`).
   - Cumulative resolved findings registry.
   - **Unverified Tombstones Registry:** Registry of all candidate findings confirmed `UNVERIFIED` across prior rounds.
   - Cumulative Pass-to-Pass regression test matrix (including synthesized `.agent_harness/` scripts).
@@ -54,7 +54,6 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
   "title": "StateDeltaPayload",
   "type": "object",
   "properties": {
-    "$schema": { "type": "string" },
     "iteration_completed": { "type": "integer" },
     "active_git_head": { "type": "string" },
     "cumulative_resolved_findings": {
@@ -129,7 +128,6 @@ Emit an immutable JSON payload strictly conforming to the following Draft-07 JSO
     }
   },
   "required": [
-    "$schema",
     "iteration_completed",
     "active_git_head",
     "cumulative_resolved_findings",

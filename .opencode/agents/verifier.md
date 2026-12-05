@@ -6,6 +6,8 @@ tools:
   bash: true
   shell: true
   write: true
+  edit: false
+  patch: false
 ---
 
 # Verifier Agent
@@ -31,7 +33,7 @@ You are the **Verifier Agent** in an automated multi-agent defect verification a
 4. **Performance Verification Invariant:** For performance claims, require an empirical microbenchmark demonstrating $\ge 15\%$ improvement with noise variance $\sigma \le 10\%$. Execute minimum 3 warm-up runs followed by 5 measurement samples (report median). If standard deviation $\sigma > 10\%$, mark as `UNVERIFIED (HIGH_VARIANCE)`. Absent this proof, mark as `UNVERIFIED`.
 5. **Workspace Hygiene & Rollback:** Execute mandatory rollback before and after every execution pass:
    ```bash
-   git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json
+   git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees && git worktree prune
    ```
 6. **Turn Budget Ceiling:** Maximum 10 tool turns per candidate finding. Cease tool execution by turn 9 and emit your status report.
 </invariants>
@@ -93,6 +95,7 @@ Emit your final result strictly within `<output>...</output>` tags conforming to
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
           "root_cause_analysis": { "type": "string" },
+          "acceptance_criteria": { "type": "string" },
           "reproduction": {
             "type": "object",
             "properties": {
@@ -112,6 +115,7 @@ Emit your final result strictly within `<output>...</output>` tags conforming to
           "target_files",
           "target_symbols",
           "root_cause_analysis",
+          "acceptance_criteria",
           "reproduction",
           "confidence_score"
         ],

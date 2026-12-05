@@ -85,7 +85,6 @@ fn collect_cpp_files(dir: &Path, out: &mut Vec<PathBuf>) {
                     || name == "bin"
                     || name == "obj"
                     || name == "dist"
-                    || name == "packages"
                     || name == "venv"
                 {
                     continue;
@@ -151,6 +150,9 @@ fn traverse_node(
             // Do not recurse into function bodies for top-level symbol declarations
             return;
         }
+        "declaration" | "field_declaration" => {
+            parse_function_declarations(node, source, file_path, enclosing_type, symbols);
+        }
         "class_specifier" | "struct_specifier" | "enum_specifier" | "union_specifier" => {
             if let Some(record) = parse_type(node, source, file_path, enclosing_type) {
                 next_enclosing = Some(record.symbol_name.clone());
@@ -201,7 +203,7 @@ fn clean_comment_text(raw: &str) -> String {
 
 fn extract_doc_from_previous_sibling(node: Node, source: &[u8]) -> Option<String> {
     let target = if let Some(parent) = node.parent() {
-        if parent.kind() == "template_declaration" {
+        if parent.kind() == "template_declaration" || parent.kind() == "type_definition" {
             parent
         } else {
             node
@@ -232,23 +234,36 @@ fn extract_doc_from_previous_sibling(node: Node, source: &[u8]) -> Option<String
     }
 }
 
-fn parse_function(
-    node: Node,
+fn extract_declared_function_name(
+    mut decl_opt: Option<Node>,
     source: &[u8],
-    file_path: &str,
-    enclosing_type: Option<&str>,
-) -> Option<SymbolRecord> {
-    let mut declarator = node.child_by_field_name("declarator");
-    let mut fn_name = String::new();
+    require_function_declarator: bool,
+) -> Option<String> {
+    let mut saw_func_decl = false;
 
-    while let Some(decl) = declarator {
+    while let Some(decl) = decl_opt {
         match decl.kind() {
             "function_declarator" => {
+                saw_func_decl = true;
                 if let Some(sub) = decl.child_by_field_name("declarator") {
-                    declarator = Some(sub);
+                    // Distinguish function pointer variables like `void (*fp)(int);`
+                    // from actual function declarations like `void *foo(int);`.
+                    if require_function_declarator && sub.kind() == "parenthesized_declarator" {
+                        let mut inner = sub.named_child(0);
+                        while let Some(n) = inner {
+                            if n.kind() == "pointer_declarator"
+                                || n.kind() == "abstract_pointer_declarator"
+                                || n.kind() == "reference_declarator"
+                            {
+                                return None;
+                            }
+                            inner = n.named_child(0);
+                        }
+                    }
+                    decl_opt = Some(sub);
                 } else {
-                    fn_name = get_node_text(decl, source).trim().to_string();
-                    break;
+                    let name = get_node_text(decl, source).trim().to_string();
+                    return if name.is_empty() { None } else { Some(name) };
                 }
             }
             "qualified_identifier"
@@ -256,33 +271,124 @@ fn parse_function(
             | "field_identifier"
             | "destructor_name"
             | "operator_name" => {
-                fn_name = get_node_text(decl, source).trim().to_string();
-                break;
+                if require_function_declarator && !saw_func_decl {
+                    return None;
+                }
+                let name = get_node_text(decl, source).trim().to_string();
+                return if name.is_empty() { None } else { Some(name) };
             }
             "pointer_declarator"
             | "reference_declarator"
             | "parenthesized_declarator"
-            | "attributed_declarator" => {
-                declarator = decl.child_by_field_name("declarator");
+            | "attributed_declarator"
+            | "init_declarator" => {
+                decl_opt = decl
+                    .child_by_field_name("declarator")
+                    .or_else(|| decl.named_child(0));
             }
             "template_function" => {
-                if let Some(sub) = decl.child_by_field_name("name") {
-                    fn_name = get_node_text(sub, source).trim().to_string();
-                } else {
-                    fn_name = get_node_text(decl, source).trim().to_string();
+                if require_function_declarator && !saw_func_decl {
+                    return None;
                 }
-                break;
+                let name = if let Some(sub) = decl.child_by_field_name("name") {
+                    get_node_text(sub, source).trim().to_string()
+                } else {
+                    get_node_text(decl, source).trim().to_string()
+                };
+                return if name.is_empty() { None } else { Some(name) };
             }
             _ => {
-                fn_name = get_node_text(decl, source).trim().to_string();
-                break;
+                if require_function_declarator && !saw_func_decl {
+                    return None;
+                }
+                let name = get_node_text(decl, source).trim().to_string();
+                return if name.is_empty() { None } else { Some(name) };
             }
         }
     }
 
-    if fn_name.is_empty() {
-        return None;
+    None
+}
+
+fn normalize_signature(raw: &str) -> String {
+    raw.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_function_declarations(
+    node: Node,
+    source: &[u8],
+    file_path: &str,
+    enclosing_type: Option<&str>,
+    symbols: &mut Vec<SymbolRecord>,
+) {
+    let span_node = if let Some(parent) = node.parent() {
+        if parent.kind() == "template_declaration" {
+            parent
+        } else {
+            node
+        }
+    } else {
+        node
+    };
+
+    let mut cursor = node.walk();
+    let declarators: Vec<Node> = node
+        .children_by_field_name("declarator", &mut cursor)
+        .collect();
+    if declarators.is_empty() {
+        return;
     }
+
+    let start_line = span_node.start_position().row + 1;
+    let end_line = node.end_position().row + 1;
+    let sig_raw = get_node_text(span_node, source)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
+    let sig = normalize_signature(sig_raw);
+    let doc = extract_doc_from_previous_sibling(node, source);
+
+    for decl in declarators {
+        let Some(fn_name) = extract_declared_function_name(Some(decl), source, true) else {
+            continue;
+        };
+
+        let (full_symbol_name, symbol_type) = if let Some(enc) = enclosing_type {
+            if fn_name.contains("::") {
+                (fn_name, "method".to_string())
+            } else {
+                (format!("{}::{}", enc, fn_name), "method".to_string())
+            }
+        } else if fn_name.contains("::") {
+            (fn_name, "method".to_string())
+        } else {
+            (fn_name, "function".to_string())
+        };
+
+        symbols.push(SymbolRecord {
+            file: file_path.to_string(),
+            symbol_name: full_symbol_name,
+            symbol_type,
+            line_range: [start_line, end_line],
+            signature: sig.clone(),
+            docstring: doc.clone(),
+            callees: vec![],
+            cyclomatic_complexity: 1,
+        });
+    }
+}
+
+fn parse_function(
+    node: Node,
+    source: &[u8],
+    file_path: &str,
+    enclosing_type: Option<&str>,
+) -> Option<SymbolRecord> {
+    let fn_name = extract_declared_function_name(node.child_by_field_name("declarator"), source, false)?;
 
     let (full_symbol_name, symbol_type) = if let Some(enc) = enclosing_type {
         if fn_name.contains("::") {
@@ -316,17 +422,21 @@ fn parse_function(
         (vec![], 1)
     };
 
-    let full_text = get_node_text(span_node, source);
-    let sig_raw = if let Some(idx) = full_text.find('{') {
-        full_text[..idx].trim()
+    let sig_raw = if let Some(b) = body {
+        let start = span_node.start_byte();
+        let end = b.start_byte();
+        if end >= start && end <= source.len() {
+            std::str::from_utf8(&source[start..end]).unwrap_or("").trim()
+        } else {
+            get_node_text(span_node, source).trim()
+        }
     } else {
-        full_text.lines().next().unwrap_or("").trim()
+        get_node_text(span_node, source)
+            .trim()
+            .trim_end_matches(';')
+            .trim()
     };
-    let sig = sig_raw
-        .lines()
-        .map(|l| l.trim())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let sig = normalize_signature(sig_raw);
 
     let doc = extract_doc_from_previous_sibling(node, source);
 
@@ -342,6 +452,35 @@ fn parse_function(
     })
 }
 
+fn extract_typedef_declarator_name(typedef_node: Node, source: &[u8]) -> Option<String> {
+    let mut cursor = typedef_node.walk();
+    let mut fallback: Option<String> = None;
+    for decl in typedef_node.children_by_field_name("declarator", &mut cursor) {
+        if decl.kind() == "type_identifier" || decl.kind() == "identifier" {
+            let text = get_node_text(decl, source).trim();
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+        }
+        if fallback.is_none() {
+            let mut cur = Some(decl);
+            while let Some(n) = cur {
+                if n.kind() == "type_identifier" || n.kind() == "identifier" {
+                    let text = get_node_text(n, source).trim();
+                    if !text.is_empty() {
+                        fallback = Some(text.to_string());
+                    }
+                    break;
+                }
+                cur = n
+                    .child_by_field_name("declarator")
+                    .or_else(|| n.named_child(0));
+            }
+        }
+    }
+    fallback
+}
+
 fn parse_type(
     node: Node,
     source: &[u8],
@@ -349,30 +488,42 @@ fn parse_type(
     enclosing_type: Option<&str>,
 ) -> Option<SymbolRecord> {
     // Only index type definitions that have a body (field_declaration_list or enumerator_list)
-    let has_body = node.child_by_field_name("body").is_some();
-    if !has_body {
-        return None;
+    let body = node.child_by_field_name("body")?;
+
+    let mut from_typedef = false;
+    let mut raw_name = node
+        .child_by_field_name("name")
+        .map(|n| get_node_text(n, source).trim().to_string())
+        .unwrap_or_default();
+
+    if raw_name.is_empty() {
+        if let Some(parent) = node.parent() {
+            if parent.kind() == "type_definition" {
+                if let Some(td_name) = extract_typedef_declarator_name(parent, source) {
+                    raw_name = td_name;
+                    from_typedef = true;
+                }
+            }
+        }
     }
 
-    let name_node = node.child_by_field_name("name");
-    let raw_name = name_node
-        .map(|n| get_node_text(n, source).trim())
-        .unwrap_or("");
     if raw_name.is_empty() {
         return None;
     }
 
     let full_name = if let Some(enc) = enclosing_type {
         if raw_name.contains("::") {
-            raw_name.to_string()
+            raw_name.clone()
         } else {
             format!("{}::{}", enc, raw_name)
         }
     } else {
-        raw_name.to_string()
+        raw_name.clone()
     };
 
-    let span_node = if let Some(parent) = node.parent() {
+    let span_node = if from_typedef {
+        node.parent().unwrap_or(node)
+    } else if let Some(parent) = node.parent() {
         if parent.kind() == "template_declaration" {
             parent
         } else {
@@ -383,7 +534,7 @@ fn parse_type(
     };
 
     let start_line = span_node.start_position().row + 1;
-    let end_line = node.end_position().row + 1;
+    let end_line = span_node.end_position().row + 1;
 
     let kind_str = match node.kind() {
         "class_specifier" => "class",
@@ -393,17 +544,18 @@ fn parse_type(
         _ => "type",
     };
 
-    let full_text = get_node_text(span_node, source);
-    let sig_raw = if let Some(idx) = full_text.find('{') {
-        full_text[..idx].trim()
+    let sig = if from_typedef {
+        format!("typedef {} {}", kind_str, raw_name)
     } else {
-        full_text.lines().next().unwrap_or("").trim()
+        let start = span_node.start_byte();
+        let end = body.start_byte();
+        let sig_raw = if end >= start && end <= source.len() {
+            std::str::from_utf8(&source[start..end]).unwrap_or("").trim()
+        } else {
+            get_node_text(span_node, source).trim()
+        };
+        normalize_signature(sig_raw)
     };
-    let sig = sig_raw
-        .lines()
-        .map(|l| l.trim())
-        .collect::<Vec<_>>()
-        .join(" ");
 
     let doc = extract_doc_from_previous_sibling(node, source);
 

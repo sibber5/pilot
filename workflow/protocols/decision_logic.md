@@ -4,8 +4,8 @@
 At execution launch, the Orchestrator probes the target environment to configure execution parameters dynamically:
 - **Scope Detection:**
   - *Full Codebase:* Entire repository symbol tree active.
-  - *Feature / Subsystem:* Path filter active; Tree-sitter map restricted to subsystem subtree.
-  - *Commit / Diff Range:* Commit range (`git diff A..B`) analyzed; analysis restricted to modified AST nodes and direct callers.
+  - *Feature / Subsystem:* Path filter active; AST symbol map restricted to subsystem subtree.
+  - *Commit / Diff Range:* Commit range (`git diff A..B`, via `--commit-range <base..head>` or `--files`) analyzed; modified files are wired as Personalized PageRank seeds so modified AST nodes and direct callers rank first.
 - **Directory-Scoped Toolchain & Virtual Environment Resolution:**
   To support polyglot monorepos and isolated language runtimes, toolchain discovery traverses upward from the target finding's `target_files` rather than assuming a single root runner:
   - If Python: Inspects closest directory for `pyproject.toml` (Poetry/Flit/Hatch), `uv.lock` (`uv run pytest`), or `.venv/` (`.venv/Scripts/pytest` or `.venv/bin/pytest`).
@@ -22,28 +22,31 @@ At execution launch, the Orchestrator probes the target environment to configure
 To prevent context saturation, shallow AST recall, and sequential verification bottlenecks, the Orchestrator dynamically sizes parallel agent pools for both the Audit and Verification stages.
 
 ### 2.1 Auditor Pool Sizing Heuristic ($N_{\text{auditors}}$)
-The Orchestrator calculates the number of parallel Auditor agents dynamically based on codebase size, architectural domains, and commit scope:
+The Orchestrator calculates the number of parallel Auditor agents dynamically based on codebase size, architectural domains, and commit scope using a **monotonically non-decreasing** sizing rule (increasing $F_{\text{files}}$ or $D_{\text{domains}}$ never reduces $N_{\text{auditors}}$):
 
-$$N_{\text{auditors}} = \text{clamp}\left(1, \; \max\left(D_{\text{domains}}, \; \left\lceil \frac{F_{\text{files}}}{25} \right\rceil \right), \; K_{\text{max\_auditors}}\right)$$
+$$N_{\text{min}} = \begin{cases} 2 & \text{if } F_{\text{files}} \ge 10 \\ 1 & \text{otherwise} \end{cases}$$
+
+$$N_{\text{auditors}} = \min\left(\max\left(N_{\text{min}}, \; D_{\text{domains}}, \; \left\lceil \frac{F_{\text{files}}}{25} \right\rceil \right), \; K_{\text{max\_auditors}}\right)$$
 
 Where:
 - $F_{\text{files}}$: Total source file count in target scope.
 - $D_{\text{domains}}$: Count of decoupled top-level directories / modules (e.g., `src/api/`, `src/core/`, `src/data/`).
-- $K_{\text{max\_auditors}} = 4$: Concurrency ceiling to prevent host saturation.
+- $N_{\text{min}}$: Minimum pool floor ($2$ once $F_{\text{files}} \ge 10$, ensuring multi-lens coverage without exceeding multi-domain pool sizes).
+- $K_{\text{max\_auditors}} = 4$: Concurrency ceiling to prevent host saturation ($K_{\text{max\_auditors}} \ge 1$).
 
 #### Partitioning Strategy Selection:
 1. **Domain / Directory Partitioning (Default when $D_{\text{domains}} \ge 2$):**  
-   Partitions the repository by architectural subsystem. Each Auditor is dispatched with a scoped Tree-sitter AST subgraph, drastically reducing input token load and maximizing prompt caching hits.
+   Partitions the repository across $N_{\text{auditors}}$ architectural subsystems. Each Auditor is dispatched with a scoped AST subgraph, drastically reducing input token load and maximizing prompt caching hits.
 2. **Orthogonal Analysis Lens Partitioning (When $D_{\text{domains}} < 2$ and $F_{\text{files}} \ge 10$):**  
-   Dispatches auditors across the same target module under specialized heuristic lenses:
+   Dispatches $N_{\text{auditors}}$ auditors ($2 \le N_{\text{auditors}} \le K_{\text{max\_auditors}}$, scaling monotonically with $F_{\text{files}}$) across the same target module using the top $N_{\text{auditors}}$ specialized heuristic lenses in priority order:
    - *Auditor 1 (Correctness & Edge Cases):* Boundary conditions, null safety, off-by-one errors.
    - *Auditor 2 (Performance & Resource Leaks):* Unclosed descriptors, memory allocations, N+1 queries.
    - *Auditor 3 (Concurrency & Thread Safety):* Race conditions, deadlocks, shared mutable state.
    - *Auditor 4 (Security & Invariant Assertions):* Input validation, sanitization, defensive programming.
-3. **Single Auditor ($N_{\text{auditors}} = 1$):** Localized feature paths ($< 10$ files) or single-commit diff reviews.
+3. **Single Auditor ($N_{\text{auditors}} = 1$, when $D_{\text{domains}} < 2$ and $F_{\text{files}} < 10$):** Localized feature paths ($< 10$ files) or single-commit diff reviews.
 
 ### 2.2 Auditor Synthesis & Deduplication (Fan-In Reduction)
-When $N_{\text{auditors}} > 1$, the Orchestrator routes all incoming `RawAuditReport` outputs through the **Auditor Synthesizer Agent** ([`auditor_synthesizer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor_synthesizer.md)):
+When $N_{\text{auditors}} > 1$, the Orchestrator routes all incoming `IndividualAuditReport` outputs through the **Auditor Synthesizer Agent** ([`auditor_synthesizer.md`](../roles/auditor_synthesizer.md)):
 1. **AST Symbol Intersection Matching:** Merges findings that share target files and overlapping AST symbols.
 2. **Corroboration Score Boosting:** If an issue is independently flagged by $\ge 2$ auditors, sets `corroboration_count`, elevates `estimated_impact`, and increases verification priority.
 3. **Contradiction Resolution:** If one auditor flags a pattern as a defect and another treats it as an intentional idiom, keeps the finding but tags `requires_strict_verification = true`.
@@ -59,8 +62,8 @@ Where:
 - $K_{\text{max\_verifiers}} = 4$: Maximum concurrent verification worktrees.
 
 #### Parallel Verification Isolation & Aggregation:
-- **Dedicated Worktrees:** Each Verifier executes in an isolated ephemeral worktree:  
-  `git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD`
+- **Dedicated Worktrees:** Each Verifier executes in an isolated ephemeral worktree branched from `workflow/candidate-fixes`:  
+  `git worktree add -B workflow/verify/<finding_id> .worktrees/verify-<finding_id> workflow/candidate-fixes`
 - **Zero Collision in `.agent_harness/`:** In Zero-Test Codebases, each verifier writes `.agent_harness/reproduce_<finding_id>.<ext>`.
 - **Verifier Aggregation:** Completed payloads are combined by the Orchestrator:
   - Union of `verified_findings` $\rightarrow$ Stage 3 ($T_C$ Calculation).
@@ -88,7 +91,7 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 > **Deterministic Evaluation via `decision_engine.py`:**
 > The Orchestrator invokes the zero-dependency Python script to eliminate floating-point calculation drift:
 > ```bash
-> python skills/verify-and-fix/scripts/decision_engine.py tc --files <F> --symbols <S> --depth <D> --coupling <A>
+> python <PLUGIN_ROOT>/scripts/decision_engine.py tc --files <F> --symbols <S> --depth <D> --coupling <A>
 > ```
 > Outputs structured JSON: `{"tc": 1.72, "requires_planning": true, "route": "PLANNER_DAG"}`.
 
@@ -156,22 +159,22 @@ $$T_C = w_f \cdot F_{\text{count}} + w_s \cdot S_{\text{count}} + w_d \cdot D_{\
 
 To provide structured architectural context without context saturation, the workflow employs a **Deterministic AST & Symbol Indexing Protocol** natively integrated into `decision_engine.py`.
 
-### 4.1 Supported Languages & Grammar Extraction
-The engine supports 10 major programming languages without external runtime dependencies:
-- **Python (`.py`):** Standard library `ast` parsing for classes, async/sync functions, decorators, arguments, docstrings, and call references.
-- **C# (`.cs`):** Namespaces, classes, interfaces, structs, records, enums, async/sync methods, properties, and XML `/// <summary>` docstrings.
-- **Java (`.java`):** Packages, classes, interfaces, records, enums, constructors, methods, and Javadoc `/** ... */` comments.
-- **Go (`.go`):** Package declarations, structs, interfaces, standalone functions, receiver methods (`func (r *Receiver) Method(...)`), and `//` doc comments.
-- **C / C++ (`.c`, `.h`, `.cpp`, `.hpp`, `.cc`, `.cxx`, `.hxx`):** Namespaces, classes, structs, functions, methods, operator overloads, and header declarations.
-- **TypeScript / JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`):** Classes, interfaces, type aliases, enums, functions, class methods, exported arrow functions, and JSDoc blocks.
-- **Rust (`.rs`):** Modules, structs, enums, traits, `impl` blocks, `fn` / `pub fn` functions, generics, and `///` doc comments.
-- **Kotlin (`.kt`, `.kts`):** Packages, classes, data classes, interfaces, objects, `fun` / `suspend fun` methods, and KDoc blocks.
+### 4.1 Supported Languages, Symbol Extraction & Runtime Requirements
+The engine supports 10 major programming languages across 8 dedicated indexers. Native Go, Rust, and C/C++ binaries execute standalone; the remaining indexers require their standard host runtimes (**Python 3** for Python, **.NET 10** runtime for C#, **JDK** for Java and Kotlin, and **Node.js** for TypeScript/JavaScript):
+- **Python (`.py`)** *(Python 3 standard library `ast`)*: Classes (including nested classes), async/sync functions and methods (including conditional definitions inside `if`/`else`/`try`/`with`), base classes, parameter lists, docstrings, cyclomatic complexity, and call references.
+- **C# (`.cs`)** *(Roslyn syntax parser; requires `.NET 10` runtime)*: Classes, interfaces, structs, records, enums, constructors, async/sync methods, properties, XML `/// <summary>` docstrings, cyclomatic complexity, and call references.
+- **Java (`.java`)** *(JDK `javac` Compiler Tree API; requires JDK, not JRE)*: Classes (including nested classes), interfaces, records, enums, constructors, methods, Javadoc `/** ... */` comments, cyclomatic complexity, and call references.
+- **Go (`.go`)** *(Native `go/parser` binary; standalone)*: Structs, interfaces, type aliases, standalone functions, receiver methods (`func (r *Receiver) Method(...)`), `//` doc comments, cyclomatic complexity, and call references.
+- **C / C++ (`.c`, `.h`, `.cpp`, `.hpp`, `.cc`, `.cxx`, `.hxx`)** *(Native Tree-sitter binary; standalone)*: Classes, structs, enums, unions (including anonymous C `typedef struct`/`typedef enum`), functions, methods, operator overloads, header prototypes / pure virtual declarations, doc comments, cyclomatic complexity, and call references.
+- **TypeScript / JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`)** *(Bundled TypeScript Compiler API; requires Node.js)*: Classes, interfaces, type aliases, enums, functions, constructors, class methods, class arrow/function properties, `get`/`set` accessors, `const`/`let` arrow and function expressions, JSDoc/leading comments, cyclomatic complexity, and call references.
+- **Rust (`.rs`)** *(Native `syn` AST binary; standalone)*: Inline `mod` blocks, structs, enums, traits (including trait methods), type aliases, `impl` methods, standalone `fn` functions, `///` doc comments, cyclomatic complexity, and call references.
+- **Kotlin (`.kt`, `.kts`)** *(Regex- and brace-scoped scanner packaged as JAR; requires JDK/JVM)*: Classes (including `data`, `sealed`, `enum`, `value`, and `inline` classes), interfaces, objects, `companion object` declarations, `fun` / `suspend fun` functions and class-qualified methods, preceding KDoc/line comments, estimated cyclomatic complexity, and call references.
 
 ### 4.2 Centrality Ranking & Token-Budgeted Subgraphs
 1. **Symbol Dependency Graph:** Constructs directed caller/callee edges across all partition symbols.
-2. **Centrality Scoring:** Computes architectural hub importance:
-   $$\text{Score}(s) = 2.0 \cdot \text{InDegree}(s) + 1.0 \cdot \text{OutDegree}(s) + W_{\text{kind}}(s) + 0.1 \cdot \text{Complexity}(s)$$
-   where $W_{\text{kind}} = 2.5$ for classes, interfaces, traits, and structs ($1.0$ for functions/methods).
+2. **Centrality Scoring:** Runs Personalized PageRank ($d = 0.85$, 15 power iterations, seeded by symbol kind, capped complexity, and a $3\times$ boost on active/modified task files) over the directed symbol graph and combines it with structural hub metrics:
+   $$\text{Score}(s) = \text{PageRank}(s) \cdot N_{\text{syms}} \cdot 3.0 + 2.0 \cdot \text{InDegree}(s) + 1.0 \cdot \text{OutDegree}(s) + W_{\text{kind}}(s) + 0.1 \cdot \text{Complexity}(s)$$
+   where $\text{PageRank}(s)$ is the symbol's Personalized PageRank value (`ranks[i]`), $N_{\text{syms}}$ is the total indexed symbol count, and $W_{\text{kind}} = 2.5$ for classes, interfaces, traits, structs, records, and objects ($1.0$ for functions/methods).
 3. **Token-Budget Packing:** Sorts symbols by score descending and formats a compact markdown block (`<partition_ast_subgraph>`) fitted strictly within the configured ceiling (default: 1,024 tokens $\approx 4,096$ characters).
 4. **Prompt Caching Placement:** Injected into Auditor system prompt `<codebase_context>` with `cache_control={"type": "ephemeral"}` prefix breakpoint (yielding a 90% read cost discount).
 
@@ -185,7 +188,7 @@ The engine supports 10 major programming languages without external runtime depe
 1. **AST Symbol Reservation Lock:** Before dispatching an Implementer, the Orchestrator reserves write locks on target AST symbols and read locks on immediate callers.
 2. **Work Unit Sizing Cap:** Every individual work unit is strictly capped at $\le 3$ files and $\le 5$ AST symbols to prevent LLM focus degradation and context rot. Tasks exceeding these thresholds must be partitioned into sequential units by the Planner.
 3. **Execution Partitioning:**
-   - **Disjoint Symbol Sets:** Executed concurrently across separate Git worktrees. Concurrency ceiling:
+   - **Disjoint Symbol Sets:** Executed concurrently across separate Git worktrees branched from `workflow/candidate-fixes` (e.g., `git worktree add -B workflow/feature/<unit_id> .worktrees/feature-<unit_id> workflow/candidate-fixes`). Concurrency ceiling:
      $$N_{\text{agents}} = \min(M_{\text{disjoint\_clusters}}, K_{\text{max\_concurrency}})$$
      where $K_{\text{max\_concurrency}} = 4$ to prevent host CPU and memory saturation.
    - **Intersecting Symbol Sets:** Scheduled sequentially in a single lane, ordered by dependency depth.

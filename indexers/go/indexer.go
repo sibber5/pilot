@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -51,18 +53,22 @@ func main() {
 	if filePath != "" {
 		filesToIndex = append(filesToIndex, filePath)
 	} else if dirPath != "" {
+		cleanRoot := filepath.Clean(dirPath)
 		err := filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return nil
 			}
 			if info.IsDir() {
+				if filepath.Clean(path) == cleanRoot {
+					return nil
+				}
 				name := info.Name()
-				if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "bin" || name == "obj" || name == "target" || name == "dist" || name == "build" || name == "packages" || name == "venv" {
+				if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "bin" || name == "obj" || name == "target" || name == "dist" || name == "build" || name == "venv" {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+			if strings.HasSuffix(path, ".go") {
 				filesToIndex = append(filesToIndex, path)
 			}
 			return nil
@@ -137,14 +143,25 @@ func indexGoFile(path string) ([]SymbolRecord, error) {
 				symType = "interface"
 			}
 
+			specDoc := doc
+			if typeSpec.Doc != nil {
+				d := strings.TrimSpace(typeSpec.Doc.Text())
+				if d != "" {
+					specDoc = &d
+				}
+			}
+
 			sig := fmt.Sprintf("type %s %s", typeSpec.Name.Name, symType)
+			if typeSpec.TypeParams != nil && len(typeSpec.TypeParams.List) > 0 {
+				sig = fmt.Sprintf("type %s[%s] %s", typeSpec.Name.Name, formatFieldList(fset, typeSpec.TypeParams), symType)
+			}
 			symbols = append(symbols, SymbolRecord{
 				File:                 normPath,
 				SymbolName:           typeSpec.Name.Name,
 				SymbolType:           symType,
 				LineRange:            [2]int{startPos.Line, endPos.Line},
 				Signature:            sig,
-				Docstring:            doc,
+				Docstring:            specDoc,
 				Callees:              []string{},
 				CyclomaticComplexity: 1,
 			})
@@ -176,12 +193,12 @@ func indexGoFile(path string) ([]SymbolRecord, error) {
 		if fnDecl.Recv != nil && len(fnDecl.Recv.List) > 0 {
 			symType = "method"
 			recvType := fnDecl.Recv.List[0].Type
-			receiverName = exprToString(recvType)
+			receiverName = exprToString(fset, recvType)
 			symName = fmt.Sprintf("%s.%s", receiverName, fnDecl.Name.Name)
 		}
 
 		// Compute signature
-		sig := formatFuncSignature(fnDecl, receiverName)
+		sig := formatFuncSignature(fset, fnDecl, receiverName)
 
 		// Callees and Cyclomatic Complexity
 		callees, complexity := analyzeFuncBody(fnDecl.Body)
@@ -201,54 +218,65 @@ func indexGoFile(path string) ([]SymbolRecord, error) {
 	return symbols, nil
 }
 
-func exprToString(expr ast.Expr) string {
-	switch t := expr.(type) {
-	case *ast.Ident:
-		return t.Name
-	case *ast.StarExpr:
-		return "*" + exprToString(t.X)
-	case *ast.SelectorExpr:
-		return exprToString(t.X) + "." + t.Sel.Name
-	default:
+func exprToString(fset *token.FileSet, expr ast.Expr) string {
+	if expr == nil {
+		return ""
+	}
+	var buf bytes.Buffer
+	if err := printer.Fprint(&buf, fset, expr); err != nil {
 		return fmt.Sprintf("%T", expr)
 	}
+	s := strings.TrimSpace(buf.String())
+	if strings.ContainsAny(s, "\n\r\t") {
+		lines := strings.Split(s, "\n")
+		for i, l := range lines {
+			lines[i] = strings.TrimSpace(l)
+		}
+		s = strings.Join(lines, " ")
+	}
+	return s
 }
 
-func formatFuncSignature(fn *ast.FuncDecl, receiver string) string {
+func formatFieldList(fset *token.FileSet, fields *ast.FieldList) string {
+	if fields == nil || len(fields.List) == 0 {
+		return ""
+	}
+	var items []string
+	for _, field := range fields.List {
+		typeStr := exprToString(fset, field.Type)
+		if len(field.Names) > 0 {
+			var names []string
+			for _, n := range field.Names {
+				names = append(names, n.Name)
+			}
+			items = append(items, fmt.Sprintf("%s %s", strings.Join(names, ", "), typeStr))
+		} else {
+			items = append(items, typeStr)
+		}
+	}
+	return strings.Join(items, ", ")
+}
+
+func formatFuncSignature(fset *token.FileSet, fn *ast.FuncDecl, receiver string) string {
 	var parts []string
 	parts = append(parts, "func")
 	if receiver != "" {
 		parts = append(parts, fmt.Sprintf("(%s)", receiver))
 	}
-	parts = append(parts, fn.Name.Name)
-
-	var params []string
-	if fn.Type.Params != nil {
-		for _, p := range fn.Type.Params.List {
-			typeStr := exprToString(p.Type)
-			if len(p.Names) > 0 {
-				var names []string
-				for _, n := range p.Names {
-					names = append(names, n.Name)
-				}
-				params = append(params, fmt.Sprintf("%s %s", strings.Join(names, ", "), typeStr))
-			} else {
-				params = append(params, typeStr)
-			}
-		}
+	fnName := fn.Name.Name
+	if fn.Type.TypeParams != nil && len(fn.Type.TypeParams.List) > 0 {
+		fnName = fmt.Sprintf("%s[%s]", fnName, formatFieldList(fset, fn.Type.TypeParams))
 	}
+	parts = append(parts, fnName)
 
-	sig := fmt.Sprintf("%s(%s)", strings.Join(parts, " "), strings.Join(params, ", "))
+	paramsStr := formatFieldList(fset, fn.Type.Params)
+	sig := fmt.Sprintf("%s(%s)", strings.Join(parts, " "), paramsStr)
 
 	if fn.Type.Results != nil && len(fn.Type.Results.List) > 0 {
-		var returns []string
-		for _, r := range fn.Type.Results.List {
-			returns = append(returns, exprToString(r.Type))
-		}
-		if len(returns) == 1 {
-			sig += " " + returns[0]
+		if len(fn.Type.Results.List) == 1 && len(fn.Type.Results.List[0].Names) == 0 {
+			sig += " " + exprToString(fset, fn.Type.Results.List[0].Type)
 		} else {
-			sig += fmt.Sprintf(" (%s)", strings.Join(returns, ", "))
+			sig += fmt.Sprintf(" (%s)", formatFieldList(fset, fn.Type.Results))
 		}
 	}
 
@@ -309,6 +337,10 @@ func getCallTargetName(fun ast.Expr) string {
 		return f.Name
 	case *ast.SelectorExpr:
 		return f.Sel.Name
+	case *ast.IndexExpr:
+		return getCallTargetName(f.X)
+	case *ast.IndexListExpr:
+		return getCallTargetName(f.X)
 	default:
 		return ""
 	}

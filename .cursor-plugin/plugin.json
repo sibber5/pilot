@@ -3,15 +3,16 @@
   "displayName": "Verify & Fix",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
   "version": "1.0.0",
+  "license": "MIT",
   "skills": "./skills/",
   "agents": [
-    "./agents/orchestrator.agent.md",
-    "./agents/sub-orchestrator.agent.md",
-    "./agents/auditor.agent.md",
-    "./agents/auditor-synthesizer.agent.md",
-    "./agents/verifier.agent.md",
-    "./agents/planner.agent.md",
-    "./agents/implementer.agent.md",
-    "./agents/reviewer.agent.md"
+    "./.cursor-plugin/agents/orchestrator.md",
+    "./.cursor-plugin/agents/sub-orchestrator.md",
+    "./.cursor-plugin/agents/auditor.md",
+    "./.cursor-plugin/agents/auditor-synthesizer.md",
+    "./.cursor-plugin/agents/verifier.md",
+    "./.cursor-plugin/agents/planner.md",
+    "./.cursor-plugin/agents/implementer.md",
+    "./.cursor-plugin/agents/reviewer.md"
   ]
 }

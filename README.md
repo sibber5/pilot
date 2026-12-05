@@ -23,31 +23,44 @@ Compatible with modern AI harnesses: **Antigravity CLI**, **OpenCode**, **OpenAI
 
 ```text
 workflow-setup/
-├── plugin.json                 # Canonical plugin manifest (Antigravity & modern harnesses)
-├── package.json                # Node/OpenCode package manifest (main -> .opencode/plugins/...)
-├── index.js                    # OpenCode directory-based plugin entrypoint
-├── AGENTS.md                   # Universal workspace rules and reversibility taxonomy
-├── workflow.md                 # Complete architectural specification
+├── plugin.json                     # Canonical plugin manifest (Antigravity & modern harnesses)
+├── package.json                    # Node/OpenCode package manifest (main -> .opencode/plugins/...)
+├── index.js                        # OpenCode directory-based plugin entrypoint
+├── AGENTS.md                       # Universal workspace rules and reversibility taxonomy
+├── workflow.md                     # Complete architectural specification
+├── ARCHITECTURAL_RECOMMENDATIONS.md # Research-grounded architectural roadmap & specifications
 ├── rules/
-│   └── AGENTS.md               # Bundled rules for Antigravity plugin loading
-├── agents/                     # Native agent definitions (*.agent.md)
-│   ├── orchestrator.agent.md   # Primary lifecycle orchestrator
-│   ├── auditor.agent.md        # Passive read-only scanning agent
+│   └── AGENTS.md                   # Bundled rules for Antigravity plugin loading
+├── agents/                         # Native agent definitions (8 roles, *.agent.md)
+│   ├── orchestrator.agent.md       # Primary lifecycle orchestrator
+│   ├── sub-orchestrator.agent.md   # Domain-partitioned tactical sub-orchestrator
+│   ├── auditor.agent.md            # Passive read-only scanning agent (prompt-enforced)
 │   ├── auditor-synthesizer.agent.md # Fan-in correlation & deduplication agent
-│   ├── verifier.agent.md       # Empirical reproduction testing agent
-│   ├── planner.agent.md        # DAG decomposition & symbol locking agent
-│   ├── implementer.agent.md    # Scoped worktree patching agent
-│   └── reviewer.agent.md       # Adversarial quality review agent
+│   ├── verifier.agent.md           # Empirical reproduction testing agent
+│   ├── planner.agent.md            # DAG decomposition & symbol locking agent
+│   ├── implementer.agent.md        # Scoped worktree patching agent
+│   └── reviewer.agent.md           # Adversarial quality review agent
+├── workflow/                       # Canonical role specifications & operational protocols
+│   ├── roles/                      # 8 role system prompts & Draft-07 JSON Schema contracts
+│   └── protocols/                  # Decision logic (Tc), safeguards, iteration model, & HITL
 ├── skills/
-│   └── verify-and-fix/         # Canonical Agent Skills standard directory
-│       ├── SKILL.md            # Entrypoint orchestrator skill
-│       ├── references/         # Tool mappings (Antigravity, OpenCode, Codex, Cursor, Claude)
-│       └── scripts/            # Workspace hygiene rollback scripts (.sh / .ps1)
+│   └── verify-and-fix/             # Canonical Agent Skills standard directory
+│       ├── SKILL.md                # Entrypoint orchestrator skill
+│       ├── bin/
+│       │   ├── common/             # Shared platform-independent indexers (.jar, .cjs, .py)
+│       │   └── <os>-<arch>/        # Native platform binaries (Go, C#, C/C++, Rust)
+│       ├── references/             # Tool mappings (Antigravity, OpenCode, Codex, Cursor, Claude)
+│       └── scripts/                # decision_engine.py & workspace lifecycle scripts (.ps1 / .sh)
+├── indexers/                       # Source code & build scripts for all 8 language AST indexers
+│   ├── build-indexers.ps1          # Windows/cross-platform indexer build script
+│   ├── build-indexers.sh           # POSIX/Linux/macOS indexer build script
+│   └── {cpp,csharp,go,java,kotlin,python,rust,ts}/
 ├── .opencode/
 │   ├── plugins/
-│   │   └── verify-and-fix.js   # OpenCode native plugin implementation
-│   └── agents/                 # OpenCode-native Markdown agent definitions
+│   │   └── verify-and-fix.js       # OpenCode native plugin implementation
+│   └── agents/                     # OpenCode-native Markdown agent definitions (8 roles)
 │       ├── orchestrator.md
+│       ├── sub-orchestrator.md
 │       ├── auditor.md
 │       ├── auditor-synthesizer.md
 │       ├── verifier.md
@@ -55,19 +68,21 @@ workflow-setup/
 │       ├── implementer.md
 │       └── reviewer.md
 ├── .antigravity-plugin/
-│   └── plugin.json             # Antigravity CLI plugin manifest
+│   └── plugin.json                 # Antigravity CLI plugin manifest
 ├── .codex-plugin/
-│   └── plugin.json             # OpenAI Codex CLI plugin manifest
+│   └── plugin.json                 # OpenAI Codex CLI plugin manifest
 ├── .cursor-plugin/
-│   └── plugin.json             # Cursor IDE plugin manifest
+│   └── plugin.json                 # Cursor IDE plugin manifest
 ├── .claude-plugin/
-│   └── plugin.json             # Claude Code plugin manifest
-├── docs/
-│   ├── README.md               # Master documentation index & agent navigation router
-│   ├── agent_architecture/     # Operational specifications, patterns, & implementation rules
-│   └── research_dossiers/      # Empirical literature dossiers & benchmark foundations
-└── .agent_harness/             # Designated folder for autonomous reproduction tests
+│   └── plugin.json                 # Claude Code plugin manifest
+└── docs/
+    ├── README.md                   # Master documentation index & agent navigation router
+    ├── agent_architecture/         # Operational specifications, patterns, & implementation rules
+    └── research_dossiers/          # Empirical literature dossiers & benchmark foundations
 ```
+
+> **Runtime-Generated Artifacts (Gitignored — Not Committed to the Repository):**
+> During execution inside a target workspace, the plugin dynamically creates `.agent_harness/` (synthesized reproduction scripts and ephemeral AST caches), `.workflow_state.json` (durable iteration state), and `.worktrees/` (isolated Git worktrees for `workflow/verify/*` and `workflow/feature/*` branches).
 
 ---
 
@@ -76,7 +91,7 @@ workflow-setup/
 ### Antigravity CLI (`agy`)
 - **Workspace Discovery:** Place this repository or symlink it inside `.agents/plugins/verify-and-fix`.
 - **Global Installation:** Symlink or copy to `~/.gemini/config/plugins/verify-and-fix`.
-- **Trigger:** Type `/verify-and-fix` or prompt: `"Run a deep empirical defect verification pass on this codebase"`. Antigravity automatically discovers all 7 subagents declared in `plugin.json`.
+- **Trigger:** Type `/verify-and-fix` or prompt: `"Run a deep empirical defect verification pass on this codebase"`. Antigravity automatically discovers all 8 agent roles declared in `plugin.json` (`orchestrator` plus 7 specialized subagents: `sub-orchestrator`, `auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, and `reviewer`).
 
 ### OpenCode
 - **Local Directory Configuration:** In `opencode.json`, add the repository path to `plugins`:
@@ -91,7 +106,7 @@ workflow-setup/
     "plugins": ["verify-and-fix@git+https://github.com/<owner>/workflow-setup.git"]
   }
   ```
-- **Trigger:** Type `/verify-and-fix` or invoke the primary orchestrator `@orchestrator`. Subagents `@auditor`, `@verifier`, `@planner`, `@implementer`, and `@reviewer` are registered automatically.
+- **Trigger:** Type `/verify-and-fix` or invoke the primary orchestrator `@orchestrator`. All 7 subagents (`@sub-orchestrator`, `@auditor`, `@auditor-synthesizer`, `@verifier`, `@planner`, `@implementer`, and `@reviewer`) are registered automatically.
 
 ### OpenAI Codex CLI
 - **Installation:** Symlink or copy to `~/.codex/skills/` or declare under your Codex plugin marketplace.
@@ -106,7 +121,26 @@ workflow-setup/
 
 ---
 
-## 4. Empirical Grounding & Research References
+## 4. Runtime & Maintainer Build Prerequisites
+
+### Runtime Prerequisites (Plugin Users)
+- **Core Requirements:** **Git** (for isolated worktrees and `workflow/*` branch lifecycle) and **Python 3** (for `skills/verify-and-fix/scripts/decision_engine.py` and `bin/common/ast-indexer-python.py`).
+- **Language-Specific AST Indexer Runtimes** *(required only when indexing repositories in that language; native Go, Rust, and C/C++ indexers execute standalone)*:
+  - **C# (`.cs`):** Requires the **.NET 10 runtime** (`ast-indexer-csharp` is published framework-dependent with `SelfContained=false` targeting `net10.0` to avoid ~450+ MiB cross-platform binary bloat).
+  - **Java (`.java`) & Kotlin (`.kt`, `.kts`):** Requires a **JDK** (full JDK with `javac` Compiler Tree API for Java; JVM/JDK for Kotlin, invoking `skills/verify-and-fix/bin/common/ast-indexer-{java,kotlin}.jar`).
+  - **TypeScript / JavaScript:** Requires **Node.js** (invoking `skills/verify-and-fix/bin/common/ast-indexer-ts.cjs`).
+
+### Maintainer Build Prerequisites (Rebuilding AST Indexers)
+Rebuilding all 8 indexers locally via `indexers/build-indexers.ps1` or `indexers/build-indexers.sh` requires:
+- **.NET 10 SDK** (`indexers/csharp/indexer.cs` uses `.NET 10` single-file `#:package` directives)
+- **Go toolchain** (`go`)
+- **Rust / Cargo toolchain** (`cargo` with the corresponding `--target` triples installed for cross-compilation)
+- **JDK** (`javac` with `JAVA_HOME` configured; `kotlinc` is auto-discovered or fetched by the build script)
+- **Node.js & npm** (for bundling `ast-indexer-ts.cjs` via `esbuild`)
+
+---
+
+## 5. Empirical Grounding & Research References
 
 The design of this plugin is grounded in published empirical research across software engineering benchmarks:
 - **AutoCodeRover (ISSTA 2024, arXiv:2404.05427):** AST symbol extraction and localized search.
@@ -118,5 +152,5 @@ The design of this plugin is grounded in published empirical research across sof
 
 ---
 
-## 5. License
+## 6. License
 MIT

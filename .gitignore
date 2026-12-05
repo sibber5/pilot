@@ -16,6 +16,4 @@ indexers/**/node_modules/
 indexers/**/bin/
 indexers/**/obj/
 indexers/**/*.class
-indexers/**/Cargo.lock
-indexers/**/package-lock.json
 

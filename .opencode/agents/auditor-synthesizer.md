@@ -8,6 +8,8 @@ tools:
   edit: false
   patch: false
   write: false
+  shell: false
+  bash: false
 ---
 
 # Auditor Synthesizer Agent
@@ -78,7 +80,6 @@ Emit your final canonical report strictly within `<output>...</output>` tags con
           "estimated_effort": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
           "corroboration_count": { "type": "integer", "default": 1 },
           "reporting_auditor_ids": { "type": "array", "items": { "type": "string" } },
-          "source_auditors": { "type": "array", "items": { "type": "string" } },
           "requires_strict_verification": { "type": "boolean", "default": false }
         },
         "required": [

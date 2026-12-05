@@ -3,8 +3,12 @@ package indexer
 import com.sun.source.tree.*
 import com.sun.source.util.*
 import java.io.File
+import java.io.PrintStream
+import java.nio.charset.StandardCharsets
 import java.util.TreeSet
 import javax.tools.JavaCompiler
+import javax.tools.JavaFileObject
+import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardJavaFileManager
 import javax.tools.ToolProvider
 import kotlin.system.exitProcess
@@ -45,13 +49,26 @@ data class SymbolRecord(
 
     private fun escapeJson(s: String?): String {
         if (s == null) return ""
-        return s.replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\b", "\\b")
-            .replace("\u000C", "\\f")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t")
+        val sb = StringBuilder(s.length + 16)
+        for (ch in s) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> {
+                    if (ch.code < 0x20) {
+                        sb.append(String.format("\\u%04x", ch.code))
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+            }
+        }
+        return sb.toString()
     }
 }
 
@@ -94,14 +111,15 @@ fun main(args: Array<String>) {
         exitProcess(1)
     }
 
-    val fileManager = compiler.getStandardFileManager(null, null, null)
     val allSymbols = mutableListOf<SymbolRecord>()
 
-    for (f in files) {
-        try {
-            allSymbols.addAll(indexJavaFile(compiler, fileManager, f))
-        } catch (ex: Exception) {
-            System.err.println("Warning: failed to index $f: ${ex.message}")
+    compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8).use { fileManager ->
+        for (f in files) {
+            try {
+                allSymbols.addAll(indexJavaFile(compiler, fileManager, f))
+            } catch (ex: Exception) {
+                System.err.println("Warning: failed to index $f: ${ex.message}")
+            }
         }
     }
 
@@ -114,7 +132,9 @@ fun main(args: Array<String>) {
     }
     sb.append("]\n")
 
-    print(sb.toString())
+    val utf8Out = PrintStream(System.out, true, StandardCharsets.UTF_8)
+    utf8Out.print(sb.toString())
+    utf8Out.flush()
 }
 
 private fun collectJavaFiles(dir: File, out: MutableList<File>) {
@@ -122,7 +142,7 @@ private fun collectJavaFiles(dir: File, out: MutableList<File>) {
     for (e in entries) {
         if (e.isDirectory) {
             val name = e.name
-            if (name.startsWith(".") || name == "target" || name == "build" || name == "node_modules" || name == "bin" || name == "obj" || name == "dist" || name == "vendor" || name == "packages" || name == "venv") {
+            if (name.startsWith(".") || name == "target" || name == "build" || name == "node_modules" || name == "bin" || name == "obj" || name == "dist" || name == "vendor" || name == "venv") {
                 continue
             }
             collectJavaFiles(e, out)
@@ -132,12 +152,20 @@ private fun collectJavaFiles(dir: File, out: MutableList<File>) {
     }
 }
 
+private class InMemoryJavaFileObject(
+    file: File,
+    private val sourceCode: String
+) : SimpleJavaFileObject(file.toURI(), JavaFileObject.Kind.SOURCE) {
+    override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence = sourceCode
+}
+
 fun indexJavaFile(
     compiler: JavaCompiler,
     fileManager: StandardJavaFileManager,
     file: File
 ): List<SymbolRecord> {
-    val fileObjects = fileManager.getJavaFileObjects(file)
+    val sourceText = file.readText(StandardCharsets.UTF_8).removePrefix("\uFEFF")
+    val fileObjects = listOf(InMemoryJavaFileObject(file, sourceText))
     val task = compiler.getTask(
         null,
         fileManager,
@@ -157,52 +185,63 @@ fun indexJavaFile(
         val lineMap = cu.lineMap
 
         val scanner = object : TreePathScanner<Void?, Void?>() {
-            private var currentClassName = ""
+            // Stack entries are Pair(simpleName, qualifiedName) for named types, or null for anonymous classes.
+            private val classStack = ArrayDeque<Pair<String, String>?>()
 
             override fun visitClass(node: ClassTree, p: Void?): Void? {
-                val prevClass = currentClassName
                 val className = node.simpleName.toString()
                 if (className.isEmpty()) {
-                    super.visitClass(node, p)
+                    classStack.addLast(null)
+                    try {
+                        super.visitClass(node, p)
+                    } finally {
+                        classStack.removeLast()
+                    }
                     return null
                 }
-                currentClassName = className
 
-                val startPos = sourcePositions.getStartPosition(cu, node)
-                val endPos = sourcePositions.getEndPosition(cu, node)
-                val startLine = lineMap.getLineNumber(startPos).toInt()
-                val endLine = lineMap.getLineNumber(endPos).toInt()
+                val enclosing = classStack.lastOrNull()
+                val qualifiedName = if (enclosing != null) "${enclosing.second}.$className" else className
+                classStack.addLast(className to qualifiedName)
 
-                val tk = node.kind
-                val kind = when {
-                    tk == Tree.Kind.INTERFACE -> "interface"
-                    tk == Tree.Kind.ENUM -> "enum"
-                    tk.toString() == "RECORD" -> "record"
-                    else -> "class"
-                }
+                try {
+                    val startPos = sourcePositions.getStartPosition(cu, node)
+                    val endPos = sourcePositions.getEndPosition(cu, node)
+                    val startLine = lineMap.getLineNumber(startPos).toInt()
+                    val endLine = lineMap.getLineNumber(endPos).toInt()
 
-                var sig = "$kind $className"
-                if (node.extendsClause != null) {
-                    sig += " extends " + node.extendsClause.toString()
-                }
+                    val tk = node.kind
+                    val kind = when {
+                        tk == Tree.Kind.INTERFACE -> "interface"
+                        tk == Tree.Kind.ENUM -> "enum"
+                        tk.toString() == "RECORD" -> "record"
+                        else -> "class"
+                    }
 
-                val doc = extractDoc(currentPath, docTrees)
+                    var sig = "$kind $qualifiedName"
+                    if (node.extendsClause != null) {
+                        sig += " extends " + node.extendsClause.toString()
+                    }
 
-                records.add(
-                    SymbolRecord(
-                        file = normPath,
-                        symbol_name = className,
-                        symbol_type = kind,
-                        line_range = intArrayOf(startLine, endLine),
-                        signature = sig,
-                        docstring = doc,
-                        callees = emptyList(),
-                        cyclomatic_complexity = 1
+                    val doc = extractDoc(currentPath, docTrees)
+
+                    records.add(
+                        SymbolRecord(
+                            file = normPath,
+                            symbol_name = qualifiedName,
+                            symbol_type = kind,
+                            line_range = intArrayOf(startLine, endLine),
+                            signature = sig,
+                            docstring = doc,
+                            callees = emptyList(),
+                            cyclomatic_complexity = 1
+                        )
                     )
-                )
 
-                super.visitClass(node, p)
-                currentClassName = prevClass
+                    super.visitClass(node, p)
+                } finally {
+                    classStack.removeLast()
+                }
                 return null
             }
 
@@ -211,12 +250,18 @@ fun indexJavaFile(
                 if (methodName.isEmpty()) {
                     return super.visitMethod(node, p)
                 }
-                if (currentClassName.isEmpty() && methodName == "<init>") {
+                if (classStack.isNotEmpty() && classStack.last() == null) {
+                    // Method belongs to an anonymous inner class; do not attribute it to the enclosing named class.
                     return super.visitMethod(node, p)
                 }
 
-                val displayMethodName = if (methodName == "<init>") currentClassName else methodName
-                val fullName = if (currentClassName.isEmpty()) displayMethodName else "$currentClassName.$displayMethodName"
+                val enclosing = classStack.lastOrNull()
+                if (enclosing == null && methodName == "<init>") {
+                    return super.visitMethod(node, p)
+                }
+
+                val displayMethodName = if (methodName == "<init>") enclosing!!.first else methodName
+                val fullName = if (enclosing == null) displayMethodName else "${enclosing.second}.$displayMethodName"
 
                 val startPos = sourcePositions.getStartPosition(cu, node)
                 val endPos = sourcePositions.getEndPosition(cu, node)
@@ -259,6 +304,8 @@ fun indexJavaFile(
 private fun extractDoc(path: TreePath?, docTrees: DocTrees): String? {
     if (path == null) return null
     return try {
+        val raw = docTrees.getDocComment(path)?.trim()
+        if (!raw.isNullOrEmpty()) return raw
         val doc = docTrees.getDocCommentTree(path)
         val text = doc?.toString()?.trim()
         if (text.isNullOrEmpty()) null else text

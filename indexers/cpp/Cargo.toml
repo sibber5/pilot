@@ -8,8 +8,8 @@ name = "ast-indexer-cpp"
 path = "indexer.rs"
 
 [dependencies]
-tree-sitter = "0.27"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+tree-sitter = "=0.27.2"
+tree-sitter-c = "=0.24.2"
+tree-sitter-cpp = "=0.23.4"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"

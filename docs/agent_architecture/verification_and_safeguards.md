@@ -95,7 +95,7 @@ To prevent verifier gaming and synthetic regressions from slipping into the repo
                                 │
                                 ▼
        ┌──────────────────────────────────────────────────┐
-       │ Gate 1: Diff AST & Path Boundary Validation      │
+       │ Gate 1: Diff Path & Boundary Validation          │
        │ (Rejects patches modifying tests or build files) │
        └────────────────────────┬─────────────────────────┘
                                 │ PASS
@@ -121,10 +121,10 @@ To prevent verifier gaming and synthetic regressions from slipping into the repo
                          Ready to Commit
 ```
 
-#### Gate 1: Diff AST & Path Boundary Validation
+#### Gate 1: Diff Path & Boundary Validation
 The orchestrator inspects the generated patch *before* execution:
-- **Rule:** If the patch modifies any file matching test patterns (`tests/**`, `*_test.py`, `*.spec.ts`) or environment configurations (`pyproject.toml`, `package.json`, `conftest.py`, `Makefile`) during a bug-fix workflow, the patch is **immediately rejected** (whitelisting `.agent_harness/`).
-- **AST Scan:** AST comparison verifies that no production functions were replaced with trivial stubs or constant return literals.
+- **Rule:** If the patch modifies any file outside `--allowed-files`, or modifies existing test patterns (`tests/**`, `test_*.py`, `*_test.*`, `*.spec.*`, `__tests__/`, `*Tests.*`) or build/lint/CI configurations (`pyproject.toml`, `package.json`, `conftest.py`, `Makefile`, `tsconfig.json`, `ruff.toml`, etc.) without explicit Tier 2 authorization (`--allow-build-files` paired with `--allowed-files`), the patch is **immediately rejected** (whitelisting `.agent_harness/`).
+- **Scope Boundary:** Gate 1 enforces deterministic path and boundary integrity only; semantic inspection for trivial stubs, constant return literals, or bypassed production logic is performed by the Adversarial Reviewer Agent in **Gate 4**.
 
 #### Gate 2: External Test Runner Isolation & Checksum Integrity
 - In containers, test directories are mounted as **read-only volumes** (`:ro`).
@@ -137,7 +137,7 @@ Automated linters (Ruff, ESLint, Semgrep, mypy/tsc) run over the diff.
 #### Gate 4: Adversarial Reviewer Agent (Opera Framework, [arXiv:2609.33987](https://arxiv.org/abs/2609.33987))
 An independent Reviewer Agent is initialized with a completely blank context window:
 - Receives strictly: (1) Verified issue report, (2) Git unified diff, (3) Static analysis report.
-- Audits for logic regressions, test tampering, hardcoded constants, and unhandled edge cases.
+- Audits raw unified diffs semantically for logic regressions, trivial stubs, hardcoded constants, bypassed production logic, test tampering, and unhandled edge cases.
 - Enforces anti-verbosity guidelines: does not penalize concise solutions in favor of bloated scaffolding (targeted safeguard to counter verbosity bias).
 
 ---

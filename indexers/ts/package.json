@@ -5,7 +5,7 @@
   "main": "indexer.js",
   "type": "commonjs",
   "devDependencies": {
-    "esbuild": "^0.25.0",
-    "typescript": "^5.8.2"
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
   }
 }

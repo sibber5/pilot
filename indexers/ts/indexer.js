@@ -54,7 +54,7 @@ function collectFiles(dir, out) {
     for (const entry of entries) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-            if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'build' || entry.name === 'bin' || entry.name === 'obj' || entry.name === 'target' || entry.name === 'vendor' || entry.name === 'packages' || entry.name === 'venv') {
+            if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'build' || entry.name === 'bin' || entry.name === 'obj' || entry.name === 'target' || entry.name === 'vendor' || entry.name === 'venv') {
                 continue;
             }
             collectFiles(full, out);
@@ -160,6 +160,22 @@ function indexSourceFile(filePath) {
         return builtins.has(name);
     }
 
+    function extractSignature(node) {
+        const fullText = sourceFile.getFullText();
+        if (node.body) {
+            return fullText.slice(node.getStart(sourceFile), node.body.getStart(sourceFile)).trim();
+        }
+        return node.getText(sourceFile).trim();
+    }
+
+    function extractCallableSignature(init) {
+        const fullText = sourceFile.getFullText();
+        if (init.body) {
+            return fullText.slice(init.getStart(sourceFile), init.body.getStart(sourceFile)).trim();
+        }
+        return init.getText(sourceFile).trim();
+    }
+
     function visit(node, parentScope) {
         const startPos = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
         const endPos = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
@@ -168,10 +184,11 @@ function indexSourceFile(filePath) {
 
         if (ts.isClassDeclaration(node)) {
             const className = node.name ? node.name.text : 'AnonymousClass';
+            const fullName = parentScope ? `${parentScope}.${className}` : className;
             const sig = `class ${className}` + (node.heritageClauses ? ' ' + node.heritageClauses.map(h => h.getText(sourceFile)).join(' ') : '');
             symbols.push({
                 file: normPath,
-                symbol_name: className,
+                symbol_name: fullName,
                 symbol_type: 'class',
                 line_range: [startLine, endLine],
                 signature: sig,
@@ -179,7 +196,7 @@ function indexSourceFile(filePath) {
                 callees: [],
                 cyclomatic_complexity: 1
             });
-            ts.forEachChild(node, child => visit(child, className));
+            ts.forEachChild(node, child => visit(child, fullName));
             return;
         }
 
@@ -231,11 +248,11 @@ function indexSourceFile(filePath) {
 
         if (ts.isFunctionDeclaration(node) && node.name) {
             const fnName = node.name.text;
-            const fullText = node.getText(sourceFile);
-            const sig = fullText.split('{')[0].trim();
+            const fullName = parentScope ? `${parentScope}.${fnName}` : fnName;
+            const sig = extractSignature(node);
             symbols.push({
                 file: normPath,
-                symbol_name: fnName,
+                symbol_name: fullName,
                 symbol_type: 'function',
                 line_range: [startLine, endLine],
                 signature: sig,
@@ -250,8 +267,7 @@ function indexSourceFile(filePath) {
             const isConstructor = ts.isConstructorDeclaration(node);
             const mName = isConstructor ? 'constructor' : (node.name ? node.name.getText(sourceFile) : 'method');
             const fullName = parentScope ? `${parentScope}.${mName}` : mName;
-            const fullText = node.getText(sourceFile);
-            const sig = fullText.split('{')[0].trim();
+            const sig = extractSignature(node);
             symbols.push({
                 file: normPath,
                 symbol_name: fullName,
@@ -265,18 +281,65 @@ function indexSourceFile(filePath) {
             return;
         }
 
-        // Detect const/let arrow functions: const foo = async () => ...
+        if (ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) {
+            const isGetter = ts.isGetAccessorDeclaration(node);
+            const aName = node.name ? node.name.getText(sourceFile) : (isGetter ? 'get' : 'set');
+            const fullName = parentScope ? `${parentScope}.${aName}` : aName;
+            const sig = extractSignature(node);
+            symbols.push({
+                file: normPath,
+                symbol_name: fullName,
+                symbol_type: isGetter ? 'getter' : 'setter',
+                line_range: [startLine, endLine],
+                signature: sig,
+                docstring: getDocstring(node),
+                callees: extractCallees(node.body || node),
+                cyclomatic_complexity: calculateComplexity(node.body || node)
+            });
+            return;
+        }
+
+        if (ts.isPropertyDeclaration(node)) {
+            if (node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) {
+                const propName = node.name ? node.name.getText(sourceFile) : 'property';
+                const fullName = parentScope ? `${parentScope}.${propName}` : propName;
+                const fullText = sourceFile.getFullText();
+                const sig = node.initializer.body
+                    ? fullText.slice(node.getStart(sourceFile), node.initializer.body.getStart(sourceFile)).trim()
+                    : node.getText(sourceFile).trim();
+                symbols.push({
+                    file: normPath,
+                    symbol_name: fullName,
+                    symbol_type: 'method',
+                    line_range: [startLine, endLine],
+                    signature: sig,
+                    docstring: getDocstring(node),
+                    callees: extractCallees(node.initializer.body || node.initializer),
+                    cyclomatic_complexity: calculateComplexity(node.initializer.body || node.initializer)
+                });
+            }
+            return;
+        }
+
+        // Detect const/let/var arrow functions and function expressions: const foo = async () => ...
         if (ts.isVariableStatement(node)) {
+            let handledCallable = false;
+            const declKeyword = (node.declarationList.flags & ts.NodeFlags.Const)
+                ? 'const'
+                : (node.declarationList.flags & ts.NodeFlags.Let)
+                    ? 'let'
+                    : 'var';
             for (const decl of node.declarationList.declarations) {
                 if (decl.initializer && (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))) {
+                    handledCallable = true;
                     const varName = decl.name.getText(sourceFile);
-                    const initText = decl.initializer.getText(sourceFile);
-                    const sig = `const ${varName} = ${initText.split('=>')[0].split('{')[0].trim()}`;
+                    const fullName = parentScope ? `${parentScope}.${varName}` : varName;
+                    const sig = `${declKeyword} ${varName} = ${extractCallableSignature(decl.initializer)}`;
                     const varStart = sourceFile.getLineAndCharacterOfPosition(decl.getStart(sourceFile));
                     const varEnd = sourceFile.getLineAndCharacterOfPosition(decl.getEnd());
                     symbols.push({
                         file: normPath,
-                        symbol_name: varName,
+                        symbol_name: fullName,
                         symbol_type: 'function',
                         line_range: [varStart.line + 1, varEnd.line + 1],
                         signature: sig,
@@ -285,6 +348,9 @@ function indexSourceFile(filePath) {
                         cyclomatic_complexity: calculateComplexity(decl.initializer.body || decl.initializer)
                     });
                 }
+            }
+            if (handledCallable) {
+                return;
             }
         }
 

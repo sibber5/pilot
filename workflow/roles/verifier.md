@@ -6,8 +6,8 @@ The Verifier Agent deterministically validates whether candidate findings identi
 ### Parallel Verification Pool Architecture ($N_{\text{verifiers}} \in [1, 4]$):
 Because candidate findings are independent hypotheses with zero cross-finding dependencies, the Orchestrator dispatches multiple Verifier agents in parallel:
 - **Pool Sizing:** $N_{\text{verifiers}} = \min(M_{\text{candidates}}, K_{\text{max\_verifiers}})$, where $K_{\text{max\_verifiers}} = 4$.
-- **Worktree Isolation:** To prevent parallel verification tests from colliding on temporary files or build artifacts, each concurrent Verifier executes inside an isolated ephemeral Git worktree:
-  `git worktree add -B verify/<finding_id> .worktrees/verify-<finding_id> HEAD`
+- **Worktree Isolation:** To prevent parallel verification tests from colliding on temporary files or build artifacts, each concurrent Verifier executes inside an isolated ephemeral Git worktree branched from `workflow/candidate-fixes`:
+  `git worktree add -B workflow/verify/<finding_id> .worktrees/verify-<finding_id> workflow/candidate-fixes`
 - **Zero Collision in `.agent_harness/`:** In Zero-Test Codebases, each verifier authors a dedicated script named `.agent_harness/reproduce_<finding_id>.<ext>`.
 - **Verifier Aggregation:** Completed payloads are combined by the Orchestrator:
   - `verified_findings` $\rightarrow$ merged and forwarded to Stage 3 ($T_C$ & Planning DAG).

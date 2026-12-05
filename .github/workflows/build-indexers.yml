@@ -1,0 +1,308 @@
+name: Build & Bundle AST Indexers
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "indexers/**"
+
+concurrency:
+  group: build-indexers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    name: Build Native (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            shell: bash
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            shell: bash
+          - platform: darwin-amd64
+            runner: macos-15
+            rust_target: x86_64-apple-darwin
+            shell: bash
+          - platform: darwin-arm64
+            runner: macos-15
+            rust_target: aarch64-apple-darwin
+            shell: bash
+          - platform: windows-amd64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            msvc_arch: amd64
+            shell: pwsh
+          - platform: windows-arm64
+            runner: windows-latest
+            rust_target: aarch64-pc-windows-msvc
+            msvc_arch: amd64_arm64
+            shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Initialize MSVC Developer Environment (Windows)
+        if: matrix.shell == 'pwsh'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+
+      - name: Set up Rust toolchain & target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build native indexers (Unix)
+        if: matrix.shell == 'bash'
+        shell: bash
+        run: |
+          chmod +x indexers/build-indexers.sh
+          ./indexers/build-indexers.sh "${{ matrix.platform }}" --skip-common
+          chmod +x "skills/verify-and-fix/bin/${{ matrix.platform }}"/*
+
+      - name: Build native indexers (Windows)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          ./indexers/build-indexers.ps1 -Platform "${{ matrix.platform }}" -SkipCommon
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Verify target binary architectures
+        shell: python
+        run: |
+          import os, struct, sys
+
+          platform = "${{ matrix.platform }}"
+          bin_dir = os.path.join("skills", "verify-and-fix", "bin", platform)
+          ext = ".exe" if platform.startswith("windows-") else ""
+          expected_bins = [
+              f"ast-indexer-go{ext}",
+              f"ast-indexer-csharp{ext}",
+              f"ast-indexer-rust{ext}",
+              f"ast-indexer-cpp{ext}",
+          ]
+
+          for name in expected_bins:
+              path = os.path.join(bin_dir, name)
+              if not os.path.isfile(path):
+                  sys.exit(f"Missing expected binary: {path}")
+              with open(path, "rb") as f:
+                  header = f.read(4096)
+
+              if platform.startswith("windows-"):
+                  if header[:2] != b"MZ":
+                      sys.exit(f"{path} is not a PE binary")
+                  pe_off = struct.unpack_from("<I", header, 0x3C)[0]
+                  if header[pe_off:pe_off + 4] != b"PE\x00\x00":
+                      sys.exit(f"{path} missing PE signature")
+                  machine = struct.unpack_from("<H", header, pe_off + 4)[0]
+                  want = 0xAA64 if platform.endswith("-arm64") else 0x8664
+                  if machine != want:
+                      sys.exit(f"{path}: expected PE machine 0x{want:04x}, got 0x{machine:04x}")
+              elif platform.startswith("linux-"):
+                  if header[:4] != b"\x7fELF":
+                      sys.exit(f"{path} is not an ELF binary")
+                  e_machine = struct.unpack_from("<H", header, 18)[0]
+                  want = 0x00B7 if platform.endswith("-arm64") else 0x003E
+                  if e_machine != want:
+                      sys.exit(f"{path}: expected ELF e_machine 0x{want:04x}, got 0x{e_machine:04x}")
+              elif platform.startswith("darwin-"):
+                  magic = struct.unpack_from("<I", header, 0)[0]
+                  if magic not in (0xFEEDFACF, 0xCFFAEDFE):
+                      sys.exit(f"{path} is not a 64-bit Mach-O binary (magic=0x{magic:08x})")
+                  cputype = struct.unpack_from("<I", header, 4)[0]
+                  want = 0x0100000C if platform.endswith("-arm64") else 0x01000007
+                  if cputype != want:
+                      sys.exit(f"{path}: expected Mach-O cputype 0x{want:08x}, got 0x{cputype:08x}")
+              print(f"OK: {path}")
+
+      - name: Upload platform native artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: indexers-${{ matrix.platform }}
+          path: skills/verify-and-fix/bin/${{ matrix.platform }}/ast-indexer-*
+          if-no-files-found: error
+
+  build-common:
+    name: Build Common Artifacts (Java, Kotlin, TS/JS, Python)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build platform-independent indexers
+        shell: bash
+        run: |
+          set -euo pipefail
+          COMMON_DIR="skills/verify-and-fix/bin/common"
+          mkdir -p "$COMMON_DIR"
+
+          # Verify & bootstrap Kotlin 2.5.0 compiler
+          KOTLIN_VERSION="2.5.0"
+          KOTLIN_SHA256="eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip" -o "$TMP_DIR/kotlin.zip"
+          echo "${KOTLIN_SHA256}  $TMP_DIR/kotlin.zip" | sha256sum -c -
+          unzip -q "$TMP_DIR/kotlin.zip" -d "$TMP_DIR"
+          KOTLINC="$TMP_DIR/kotlinc/bin/kotlinc"
+
+          "$KOTLINC" indexers/java/indexer.kt -jvm-target 17 -include-runtime -d "$COMMON_DIR/ast-indexer-java.jar"
+          "$KOTLINC" indexers/kotlin/indexer.kt -jvm-target 17 -include-runtime -d "$COMMON_DIR/ast-indexer-kotlin.jar"
+
+          (
+            cd indexers/ts
+            npm ci --ignore-scripts --no-audit --no-fund --silent
+            ./node_modules/.bin/esbuild indexer.js --bundle --minify --platform=node --target=node18 --outfile="../../$COMMON_DIR/ast-indexer-ts.cjs"
+          )
+
+          cp -f indexers/python/indexer.py "$COMMON_DIR/ast-indexer-python.py"
+          ls -lh "$COMMON_DIR"
+
+      - name: Upload common artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: indexers-common
+          path: skills/verify-and-fix/bin/common/ast-indexer-*
+          if-no-files-found: error
+
+  open-pr:
+    name: Commit Bundled Binaries & Open PR
+    needs: [build-native, build-common]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist-raw
+
+      - name: Install artifacts into skills/verify-and-fix/bin/ & set executable modes
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_ROOT="skills/verify-and-fix/bin"
+
+          for plat in common linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do
+            src="dist-raw/indexers-${plat}"
+            dest="${BIN_ROOT}/${plat}"
+            if [[ ! -d "$src" ]]; then
+              echo "ERROR: Missing downloaded artifact directory: $src" >&2
+              exit 1
+            fi
+            mkdir -p "$dest"
+            cp -f "$src"/* "$dest"/
+            if [[ "$plat" == linux-* || "$plat" == darwin-* ]]; then
+              chmod +x "$dest"/*
+            fi
+          done
+
+          rm -rf dist-raw
+
+          git add "$BIN_ROOT"
+          for plat in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            git update-index --chmod=+x "${BIN_ROOT}/${plat}"/*
+          done
+
+      - name: Run binary & manifest parity tests
+        shell: bash
+        run: |
+          python3 -m unittest tests/test_schema_and_link_parity.py -v
+
+      - name: Commit binaries and open/update Pull Request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_BRANCH: ${{ github.ref_name }}
+          PR_BRANCH: chore/rebuild-indexer-binaries
+        run: |
+          set -euo pipefail
+
+          if git diff --cached --quiet -- skills/verify-and-fix/bin/; then
+            echo "No changes to skills/verify-and-fix/bin/; skipping commit and PR."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$PR_BRANCH"
+          git commit -m "chore(indexers): rebuild bundled AST indexer binaries [skip ci]"
+          git push --force origin "$PR_BRANCH"
+
+          SUMMARY="$(git show --stat --format='' HEAD -- skills/verify-and-fix/bin/)"
+          PR_BODY="$(cat <<EOF
+          Automated rebuild of bundled multi-platform AST indexer binaries under \`skills/verify-and-fix/bin/\` from commit \`${GITHUB_SHA}\`.
+
+          ### Included Targets
+          - \`bin/common/\`: Java (\`.jar\`), Kotlin (\`.jar\`), TypeScript/JavaScript (\`.cjs\`), Python (\`.py\`)
+          - \`bin/linux-amd64/\`, \`bin/linux-arm64/\`: Go, C#, Rust, C/C++ (ELF verified, Git mode \`100755\`)
+          - \`bin/darwin-amd64/\`, \`bin/darwin-arm64/\`: Go, C#, Rust, C/C++ (Mach-O verified, Git mode \`100755\`)
+          - \`bin/windows-amd64/\`, \`bin/windows-arm64/\`: Go, C#, Rust, C/C++ (PE verified)
+
+          \`\`\`text
+          ${SUMMARY}
+          \`\`\`
+          EOF
+          )"
+
+          EXISTING_PR="$(gh pr list --head "$PR_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number' || true)"
+          if [[ -n "$EXISTING_PR" ]]; then
+            gh pr edit "$EXISTING_PR" --body "$PR_BODY"
+            echo "Updated existing PR #${EXISTING_PR}."
+          else
+            gh pr create \
+              --base "$BASE_BRANCH" \
+              --head "$PR_BRANCH" \
+              --title "chore(indexers): rebuild bundled AST indexer binaries" \
+              --body "$PR_BODY"
+          fi

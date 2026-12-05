@@ -7,7 +7,7 @@ Human engagement is governed by a formal Human-in-the-Loop (HITL) Action Reversi
 ### Universal Scope & Dynamic Fan-Out / Fan-In Parallelism
 To prevent context saturation, shallow AST recall, and sequential verification bottlenecks, the workflow incorporates **Dynamic Fan-Out / Fan-In (MapReduce)** architecture across both the Audit and Verification stages:
 1. **Dynamic Audit Fan-Out ($N_{\text{auditors}} \in [1, 4]$):** Codebases are partitioned across architectural subsystems or orthogonal analysis lenses (Correctness, Performance, Concurrency, Security). Discrete audit streams are merged and deduplicated by a specialized **Auditor Synthesizer Agent**.
-2. **Parallel Verification Pool ($N_{\text{verifiers}} \in [1, 4]$):** Candidate findings are dispatched concurrently into dedicated isolated Git worktrees (`verify/<finding_id>`), collapsing verification latency by up to ~70%.
+2. **Parallel Verification Pool ($N_{\text{verifiers}} \in [1, 4]$):** Candidate findings are dispatched concurrently into dedicated isolated Git worktrees (`workflow/verify/<finding_id>`), collapsing verification latency by up to ~70%.
 
 ### Universal Scope & Codebase Adaptability
 The workflow operates reliably across any arbitrary codebase regardless of architecture, programming language, framework, or tooling differences, supporting three operational execution scopes:
@@ -19,11 +19,11 @@ The workflow operates reliably across any arbitrary codebase regardless of archi
 - **Codebases with Existing Tests:** Employs the formal SWE-bench dual-suite protocol (Fail-to-Pass reproduction + delta Pass-to-Pass regression suite).
 - **Codebases with ZERO Existing Tests:** The absence of a pre-existing test suite does not block execution. The Verifier autonomously synthesizes self-contained execution scripts in `.agent_harness/reproduce_<finding_id>.<ext>` to establish deterministic Fail-to-Pass proofs, and constructs an ephemeral baseline smoke/compilation suite to guarantee non-regression.
 
-The architecture is organized modularly into specialized role specifications and operational protocols located in [`workflow/`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/):
-- **Role Specifications:** [`orchestrator.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/orchestrator.md), [`sub_orchestrator.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/sub_orchestrator.md), [`auditor.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor.md), [`auditor_synthesizer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor_synthesizer.md), [`verifier.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/verifier.md), [`planner.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/planner.md), [`implementer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/implementer.md), [`reviewer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/reviewer.md).
-- **Protocol Specifications:** [`decision_logic.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/decision_logic.md), [`iteration_model.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/iteration_model.md), [`safeguards_and_gates.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/safeguards_and_gates.md), [`human_input_and_blockers.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/human_input_and_blockers.md).
+The architecture is organized modularly into specialized role specifications and operational protocols located in [`workflow/`](./workflow/):
+- **Role Specifications:** [`orchestrator.md`](./workflow/roles/orchestrator.md), [`sub_orchestrator.md`](./workflow/roles/sub_orchestrator.md), [`auditor.md`](./workflow/roles/auditor.md), [`auditor_synthesizer.md`](./workflow/roles/auditor_synthesizer.md), [`verifier.md`](./workflow/roles/verifier.md), [`planner.md`](./workflow/roles/planner.md), [`implementer.md`](./workflow/roles/implementer.md), [`reviewer.md`](./workflow/roles/reviewer.md).
+- **Protocol Specifications:** [`decision_logic.md`](./workflow/protocols/decision_logic.md), [`iteration_model.md`](./workflow/protocols/iteration_model.md), [`safeguards_and_gates.md`](./workflow/protocols/safeguards_and_gates.md), [`human_input_and_blockers.md`](./workflow/protocols/human_input_and_blockers.md).
 
-The workflow is launchable natively via the [`skills/verify-and-fix/SKILL.md`](file:///C:/Users/ghass/Desktop/workflow-setup/skills/verify-and-fix/SKILL.md) skill (invoked via `/verify-and-fix` in conversational sessions or `--prompt "/verify-and-fix"` in CI) and powered by specialized harness subagents in [`agents/`](file:///C:/Users/ghass/Desktop/workflow-setup/agents/), decoupled from specific IDEs through Model Context Protocol (MCP) tool interfaces, universal JSON agent contracts, and a durable state machine.
+The workflow is launchable natively via the [`skills/verify-and-fix/SKILL.md`](./skills/verify-and-fix/SKILL.md) skill (invoked via `/verify-and-fix` in conversational sessions or `--prompt "/verify-and-fix"` in CI) and powered by specialized harness subagents in [`agents/`](./agents/), decoupled from specific IDEs through Model Context Protocol (MCP) tool interfaces, universal JSON agent contracts, and a durable state machine.
 
 ### Core Lifecycle Stages
 1. **Stage 1: Deterministic Multi-Language AST Pre-Indexing, Audit Fan-Out & Deduplication Synthesis:** Deterministically pre-indexes target partitions across 10 major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin) into `.agent_harness/ast_cache/` in $<50\text{ms}$ with zero LLM generation tokens. Dynamically partitions the codebase and spawns up to 4 parallel Auditor agents with cached `<partition_ast_subgraph>` prefixes. An Auditor Synthesizer correlates AST symbol intersections, boosts confidence on corroborated issues, suppresses known false-positive tombstones, and outputs a canonical `RawAuditReport`.
@@ -107,7 +107,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
                                └─────────────────────────┘
 ```
 
-### 2.1 Primary Orchestrator Agent ([`orchestrator.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/orchestrator.md))
+### 2.1 Primary Orchestrator Agent ([`orchestrator.md`](./workflow/roles/orchestrator.md))
 - **Objective:** Coordinate end-to-end execution, calculate dynamic pool sizing for Auditors and Verifiers, profile codebase toolchains and scope, maintain durable workflow state, calculate task complexity ($T_C$), manage concurrency locks and the automated rebase merge queue, enforce the Two-Stage Integration boundary, and evaluate iteration convergence.
 - **Strict Invariants:**
   - Delegates all source code editing, test modification, and patch authoring strictly to specialized worker agents.
@@ -115,35 +115,40 @@ Every agent role is defined with explicit operational boundaries, tool access co
   - Pauses execution to query the user strictly for Tier 3 actions, subjective design decisions, missing business context, or `BLOCKED` findings.
   - Enforces hard loop limits ($X$ iterations) and financial/token budget ceilings.
 
-### 2.2 Auditor Agent(s) ([`auditor.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor.md))
+### 2.2 Auditor Agent(s) ([`auditor.md`](./workflow/roles/auditor.md))
 - **Objective:** Perform non-destructive syntactic, architectural, and static analysis across an assigned partition or analysis lens to identify candidate bugs, behavioral inconsistencies, and lightweight performance optimization opportunities.
 - **Dynamic Sizing:** Sized dynamically as $N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F / 25 \rceil), 4)$.
-- **Strict Invariants:** Maintain an exclusively passive, read-only analysis workflow; zero write permissions; forbidden from authoring code diffs or implementation plans; hard ceiling of 15 tool turns per audit pass; respects `<suppressed_candidates>` Unverified Tombstone list.
+- **Strict Invariants:** Maintain an exclusively passive, read-only analysis workflow (prompt-enforced: direct write/edit tools are disabled while shell execution is retained strictly for `decision_engine.py ast-query`); forbidden from authoring code diffs or implementation plans; hard ceiling of 15 tool turns per audit pass; respects `<suppressed_candidates>` Unverified Tombstone list.
 
-### 2.3 Auditor Synthesizer Agent ([`auditor_synthesizer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor_synthesizer.md))
+### 2.3 Auditor Synthesizer Agent ([`auditor_synthesizer.md`](./workflow/roles/auditor_synthesizer.md))
 - **Objective:** Fan-in reduction engine of Stage 1. Correlates AST symbol intersections across discrete auditor streams, deduplicates overlapping issues, boosts corroboration scores, filters known false-positive tombstones, and emits a canonical `RawAuditReport`.
 - **Strict Invariants:** Passive synthesis posture; zero code editing; outputs strictly valid Draft-07 JSON Schema.
 
-### 2.4 Verifier Agent(s) ([`verifier.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/verifier.md))
+### 2.4 Verifier Agent(s) ([`verifier.md`](./workflow/roles/verifier.md))
 - **Objective:** Deterministically validate assigned candidate findings through empirical reproduction prior to any planning or coding.
-- **Parallel Pool Execution:** Sized dynamically as $N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$. Dispatched concurrently into dedicated isolated Git worktrees (`verify/<finding_id>`).
+- **Parallel Pool Execution:** Sized dynamically as $N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$. Dispatched concurrently into dedicated isolated Git worktrees (`workflow/verify/<finding_id>`).
 - **Test Infrastructure Adaptability:**
   - *When tests exist:* Executes targeted reproduction test ($K=3$ consecutive runs to verify determinism) and records existing Pass-to-Pass baseline.
   - *When ZERO tests exist:* Autonomously authors standalone reproduction script in `.agent_harness/reproduce_<finding_id>.<ext>` (`exit 1` on unpatched code, `exit 0` when fixed) and records an ephemeral baseline compilation/smoke check.
 - **Performance Verification:** Enforces microbenchmarks requiring $\ge 15\%$ gain with noise variance $\sigma \le 10\%$; unproven claims marked `UNVERIFIED`.
 - **Strict Invariants:** Output strictly categorized into `CONFIRMED`, `UNVERIFIED`, or `BLOCKED` conforming to `VerifierHandoffPayload` JSON Schema; workspace clean rollback (`git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees && git worktree prune`) before and after runs; hard ceiling of 10 tool turns per finding.
 
-### 2.5 Planner Agent ([`planner.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/planner.md))
+### 2.5 Planner Agent ([`planner.md`](./workflow/roles/planner.md))
 - **Objective:** Decompose verified audit findings into a Directed Acyclic Graph (DAG) of discrete, isolated work units with explicit AST symbol reservations.
 - **Strict Invariants:** Only invoked when Task Complexity $T_C \ge 1.5$ (localized fixes bypass planning via `DirectImplementationManifest`); bounds work units to $\le 3$ files and $\le 5$ symbols; claims mutually disjoint symbol sets; forbidden from planning items marked `UNVERIFIED` or `BLOCKED`.
 
-### 2.6 Implementer Agent(s) ([`implementer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/implementer.md))
+### 2.6 Implementer Agent(s) ([`implementer.md`](./workflow/roles/implementer.md))
 - **Objective:** Apply targeted code modifications to resolve assigned verified findings or plan work units, and autonomously resolve review findings from the Reviewer Agent.
 - **Strict Invariants:** Dispatched with strictly ONE work unit per context; blast radius containment (strictly restricted to assigned files and AST symbols); preserves existing comments, docstrings, formatting, and public APIs; emits anchored search/replace blocks; operates exclusively inside an isolated Git worktree; hard ceiling of 8 edit-and-test turns per work unit; handles turn exhaustion by rolling back worktree and reporting `FAILED_CEILING_REACHED`.
 
-### 2.7 Reviewer Agent ([`reviewer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/reviewer.md))
-- **Objective:** Act as an autonomous, adversarial quality gate to detect logic regressions, synthetic bugs, test tampering, hardcoded constants, and static analysis violations.
-- **Strict Invariants:** Blank context window (zero exposure to Implementer's trajectory); prohibited from modifying code; audits diff against base commits in Commit Review Mode; returns structured line-level findings with a binary verdict adhering to `ReviewerReport` JSON Schema: `APPROVED` or `CHANGES_REQUESTED`.
+### 2.7 Reviewer Agent ([`reviewer.md`](./workflow/roles/reviewer.md))
+- **Objective:** Act as an autonomous, adversarial quality gate to detect logic regressions, trivial stubs, synthetic bugs, test tampering, hardcoded constants, and static analysis violations.
+- **Strict Invariants:** Blank context window (zero exposure to Implementer's trajectory); prohibited from modifying code; audits raw unified diffs against base commits in Commit Review Mode; returns structured line-level findings with a binary verdict adhering to `ReviewerReport` JSON Schema: `APPROVED` or `CHANGES_REQUESTED`.
+
+### 2.8 Sub-Orchestrator Agent ([`sub_orchestrator.md`](./workflow/roles/sub_orchestrator.md))
+- **Objective:** Dynamically instantiated by the Primary Orchestrator at Stage 3 when verified findings span $\ge 2$ decoupled architectural domains or when workload volume ($M \ge 6$) warrants decentralized worker coordination, preventing context and tool saturation in the primary orchestrator.
+- **Operational Scope:** Evaluates Task Complexity ($T_C$) via `decision_engine.py tc` (routing to `DirectImplementationManifest` or a Planner subagent), schedules conflict-free stages via `decision_engine.py partition-units`, provisions isolated Implementer worktrees (`workflow/feature/<unit_id>` at `.worktrees/feature-<unit_id>`, branched from `workflow/candidate-fixes`, copying only `.agent_harness/reproduce_*` scripts), runs automated Gates 1–3 (`check-boundary`, `test-integrity --repo-dir`, `check-suppressions`), and dispatches clean-context Gate 4 Reviewers with CDATA-wrapped raw unified diffs.
+- **Strict Invariants:** Never edits source code directly or merges into `main`; emits structured `DomainRollupReport` JSON containing empirical `execution_receipt` attestations (`diff_sha256`, `gate1_passed`, `gate2_passed`, `gate3_passed`, `reviewer_verdict`, `test_exit_code`) for every resolved unit before handing approved candidate branches to the Primary Orchestrator's serialized rebase queue.
 
 ---
 
@@ -166,7 +171,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
 - **Input:** Synthesized `RawAuditReport`, sandboxed execution environment.
 - **Execution:**
   1. The Orchestrator sizes the Verifier pool: $N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$.
-  2. Spawns $N_{\text{verifiers}}$ parallel Verifier agents in dedicated isolated worktrees (`verify/<finding_id>`).
+  2. Spawns $N_{\text{verifiers}}$ parallel Verifier agents in dedicated isolated worktrees (`workflow/verify/<finding_id>`).
   3. Each Verifier executes reproduction command $K=3$ consecutive times to confirm determinism; in Zero-Test mode, writes `.agent_harness/reproduce_<finding_id>.<ext>`.
   4. Findings are classified into `CONFIRMED`, `UNVERIFIED`, or `BLOCKED`.
   5. The Orchestrator combines completed payloads into an aggregated `VerifierHandoffPayload`.
@@ -227,7 +232,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
 
 ## 4. Orchestrator Decision Logic
 
-The Orchestrator governs workflow execution autonomously using mathematical formulations and algorithmic decision trees (detailed in [`decision_logic.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/decision_logic.md)).
+The Orchestrator governs workflow execution autonomously using mathematical formulations and algorithmic decision trees (detailed in [`decision_logic.md`](./workflow/protocols/decision_logic.md)).
 
 ### 4.1 Dynamic Pool Sizing Formulations
 - **Auditor Pool Sizing:**
@@ -254,7 +259,7 @@ $$T_C = 0.35 \cdot F_{\text{count}} + 0.25 \cdot S_{\text{count}} + 0.25 \cdot D
 
 ## 5. Iteration Model
 
-Codebase improvement is an iterative process where resolving primary defects may reveal secondary optimizations or latent regressions. The workflow formalizes full multi-iteration execution for $X$ cycles autonomously (detailed in [`iteration_model.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/iteration_model.md)).
+Codebase improvement is an iterative process where resolving primary defects may reveal secondary optimizations or latent regressions. The workflow formalizes full multi-iteration execution for $X$ cycles autonomously (detailed in [`iteration_model.md`](./workflow/protocols/iteration_model.md)).
 
 ### 5.1 Multi-Iteration Configuration & State Management
 - **Iteration Parameter ($X$):** Configurable at launch (default $X=3$, recommended bounds $1 \le X \le 5$). Executes completely autonomously.
@@ -275,7 +280,7 @@ Codebase improvement is an iterative process where resolving primary defects may
 
 ## 6. Failure, Blocker, and User-Input Handling
 
-The workflow is architected for autonomous operation across all reversible actions (detailed in [`human_input_and_blockers.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/human_input_and_blockers.md)). Human interaction is strictly scoped to operations defined by the Action Reversibility Taxonomy.
+The workflow is architected for autonomous operation across all reversible actions (detailed in [`human_input_and_blockers.md`](./workflow/protocols/human_input_and_blockers.md)). Human interaction is strictly scoped to operations defined by the Action Reversibility Taxonomy.
 
 ### 6.1 Action Reversibility Taxonomy
 | Operational Tier | Scope & Blast Radius | Approval Policy | Operations |
@@ -296,12 +301,12 @@ When subjective judgment, missing credentials, or Tier 3 actions require human i
 
 ## 7. Review and Commit Safeguards
 
-Review and commit safeguards are 100% automated up to local integration (detailed in [`safeguards_and_gates.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/protocols/safeguards_and_gates.md)).
+Review and commit safeguards are 100% automated up to local integration (detailed in [`safeguards_and_gates.md`](./workflow/protocols/safeguards_and_gates.md)).
 
-### 7.1 Gate 1: Diff AST & Path Boundary Validation
-- Rejects any patch modifying existing test directories or build configurations during a bug-fix task.
+### 7.1 Gate 1: Diff Path & Boundary Validation
+- Enforces `--allowed-files` blast-radius containment and rejects any patch modifying existing test directories/files or build/lint/CI configurations during a bug-fix task (authorized Tier 2 build edits require explicit `--allow-build-files` paired with `--allowed-files`).
 - Explicitly whitelists additions inside the reserved harness directory `.agent_harness/**` for Zero-Test Codebases.
-- Verifies production functions are not replaced with trivial stubs or constant returns.
+- Enforces deterministic path and boundary integrity only; semantic inspection for trivial stubs, constant returns, or bypassed production logic is performed by the Adversarial Reviewer Agent in **Gate 4**.
 
 ### 7.2 Gate 2: External Test Runner Isolation (Dual-Environment Execution)
 - **Containerized Environments:** Mounts test directories as read-only volumes (`:ro`).
@@ -313,7 +318,7 @@ Review and commit safeguards are 100% automated up to local integration (detaile
 - Zero-tolerance invariant: any inline suppression comments (`# noqa`, `@ts-ignore`, `# type: ignore`) cause immediate rejection.
 
 ### 7.4 Gate 4: Adversarial Reviewer Agent (Clean Context Window)
-- Independent Reviewer in blank context window audits diff for logic regressions, hardcoded constants, and unhandled edge cases. Emits structured `ReviewerReport`.
+- Independent Reviewer in blank context window audits the raw unified diff semantically for logic regressions, trivial stubs, hardcoded constants, bypassed production logic, and unhandled edge cases. Emits structured `ReviewerReport`.
 
 ### 7.5 Implementer Review Resolution Protocol
 - Implementer autonomously fixes issues or provides deterministic technical counter-proofs.

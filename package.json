@@ -2,8 +2,24 @@
   "name": "verify-and-fix",
   "version": "1.0.0",
   "description": "Automated Defect Verification & Resolution plugin for coding agents",
+  "license": "MIT",
   "type": "module",
   "main": ".opencode/plugins/verify-and-fix.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    ".opencode/",
+    "skills/",
+    "agents/",
+    "rules/",
+    "workflow/",
+    "plugin.json",
+    "AGENTS.md",
+    "LICENSE",
+    "README.md"
+  ],
   "keywords": [
     "skills",
     "verify-and-fix",

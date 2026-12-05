@@ -8,6 +8,8 @@ tools:
   edit: false
   patch: false
   write: false
+  shell: false
+  bash: false
 ---
 
 # Planner Agent
@@ -66,7 +68,7 @@ Emit the generated DAG strictly within `<output>...</output>` tags conforming to
         "type": "object",
         "properties": {
           "unit_id": { "type": "string" },
-          "target_finding_id": { "type": "string" },
+          "finding_id": { "type": "string" },
           "target_files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
           "target_symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 5 },
           "symbol_reservation_locks": {
@@ -95,7 +97,7 @@ Emit the generated DAG strictly within `<output>...</output>` tags conforming to
         },
         "required": [
           "unit_id",
-          "target_finding_id",
+          "finding_id",
           "target_files",
           "target_symbols",
           "symbol_reservation_locks",

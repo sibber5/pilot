@@ -2,16 +2,17 @@
   "name": "verify-and-fix",
   "description": "Automated Defect Verification & Resolution workflow: empirical reproduction proofs, scoped worktree implementation, and adversarial review.",
   "version": "1.0.0",
+  "license": "MIT",
   "skills": "./skills/",
   "agents": [
-    "./agents/orchestrator.agent.md",
-    "./agents/sub-orchestrator.agent.md",
-    "./agents/auditor.agent.md",
-    "./agents/auditor-synthesizer.agent.md",
-    "./agents/verifier.agent.md",
-    "./agents/planner.agent.md",
-    "./agents/implementer.agent.md",
-    "./agents/reviewer.agent.md"
+    "./.claude-plugin/agents/orchestrator.md",
+    "./.claude-plugin/agents/sub-orchestrator.md",
+    "./.claude-plugin/agents/auditor.md",
+    "./.claude-plugin/agents/auditor-synthesizer.md",
+    "./.claude-plugin/agents/verifier.md",
+    "./.claude-plugin/agents/planner.md",
+    "./.claude-plugin/agents/implementer.md",
+    "./.claude-plugin/agents/reviewer.md"
   ],
   "keywords": [
     "skills",

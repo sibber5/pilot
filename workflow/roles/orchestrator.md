@@ -5,13 +5,13 @@ The Orchestrator is the central coordinating engine of the automated defect veri
 
 ### Dynamic Fan-Out / Fan-In Coordination:
 1. **Stage 1 (Audit Fan-Out & Synthesis):**
-   - Pre-indexes the target scope using deterministic multi-language AST symbol extraction (`decision_engine.py ast-index`) supporting Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, and Kotlin at $<50\text{ms}$ latency with zero LLM generation tokens.
+   - Pre-indexes the target scope using deterministic multi-language AST symbol extraction (`<PLUGIN_ROOT>/scripts/decision_engine.py ast-index`) supporting Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, and Kotlin at $<50\text{ms}$ latency with zero LLM generation tokens.
    - Calculates $N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F / 25 \rceil), 4)$.
    - Partitions target codebase across architectural subtrees or orthogonal analysis lenses, injecting `<partition_ast_subgraph>` into Auditor prompts with `cache_control={"type": "ephemeral"}` prompt caching breakpoints.
-   - Dispatches parallel Auditor agents, collects discrete reports, and invokes the **Auditor Synthesizer Agent** ([`auditor_synthesizer.md`](file:///C:/Users/ghass/Desktop/workflow-setup/workflow/roles/auditor_synthesizer.md)) to emit a canonical deduplicated `RawAuditReport`.
+   - Dispatches parallel Auditor agents, collects discrete reports, and for $N_{\text{auditors}} > 1$ invokes the **Auditor Synthesizer Agent** ([`auditor_synthesizer.md`](./auditor_synthesizer.md)) to emit a canonical deduplicated `RawAuditReport` (when $N_{\text{auditors}} = 1$, promotes the single report directly into canonical `RawAuditReport` with `"auditors_reporting": 1` and `"findings": [...]`).
 2. **Stage 2 (Verification Fan-Out & Aggregation):**
    - Calculates $N_{\text{verifiers}} = \min(M_{\text{candidates}}, 4)$.
-   - Spawns parallel Verifier agents in dedicated isolated worktrees (`verify/<finding_id>`).
+   - Spawns parallel Verifier agents in dedicated isolated worktrees (`workflow/verify/<finding_id>` at `.worktrees/verify-<finding_id>`, branched from `workflow/candidate-fixes`).
    - Aggregates completed payloads: unifies confirmed findings, records unverified tombstones, and compiles blocked findings for human escalation.
 
 ### Universal Codebase & Scope Adaptability:
@@ -29,14 +29,14 @@ The Orchestrator is the central coordinating engine of the automated defect veri
   - **Tier 1 (Autonomous):** Rebase and commit approved patches autonomously onto an isolated local integration branch (`workflow/candidate-fixes`).
   - **Tier 3 (Mandatory Escalation):** Merging into `main` or pushing to a remote repository requires interactive human sign-off via modal (unless overridden by `--autonomous-main-merge`).
 - **Strict Human-Input Escalation:** Intercepts execution and queries the user *only* for Tier 3 actions, non-objective decisions, subjective design tradeoffs, or `BLOCKED` findings lacking credentials.
-- **Concurrency & Rebase Safety:** Enforces AST symbol reservation locks to prevent textual conflicts and semantic drift. All approved patches merge exclusively via a serialized rebase queue with automated conflict abort (`git rebase --abort`).
+- **Concurrency & Rebase Safety:** Enforces AST symbol reservation locks to prevent textual conflicts and semantic drift. All Verifier (`workflow/verify/<finding_id>`) and Implementer (`workflow/feature/<id>`) worktrees branch strictly from `workflow/candidate-fixes` (never `HEAD`). Before admitting any Sub-Orchestrator branch into the serialized rebase queue, the Primary Orchestrator validates `execution_receipt.diff_sha256` against `SHA256(git diff workflow/candidate-fixes..<branch_name>)` (and confirms `gate1_passed`, `gate2_passed`, `gate3_passed`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0`), aborting admission on any mismatch (`TAMPERED_RECEIPT_ERROR`). All approved patches merge exclusively via a serialized rebase queue with automated conflict abort (`git rebase --abort`).
 - **Trajectory Ceilings:** Enforces hard loop bounds ($X$ iterations) and financial/token budget ceilings.
 
 ### Sub-Orchestrator Spawning Criteria:
 The Primary Orchestrator dynamically instantiates Sub-Orchestrators exclusively at Stage 3 under specific architectural triggers:
 1. **Domain Breadth:** When verified findings span $\ge 2$ decoupled architectural domains (e.g., Frontend UI vs. Backend Service vs. Database Migrations).
 2. **Workload Volume:** When total verified findings $M \ge 6$, requiring decentralized worker pool tracking.
-Sub-Orchestrators are strictly confined to their assigned subsystem directory trees and report structured JSON progress rollups back to the Primary Orchestrator.
+Sub-Orchestrators are strictly confined to their assigned subsystem directory trees and report structured JSON `DomainRollupReport` progress rollups—including empirical `execution_receipt` attestations verified by the Primary Orchestrator before rebase admission—back to the Primary Orchestrator.
 
 ---
 
@@ -52,7 +52,7 @@ Your operational role is global lifecycle scheduling, state management, and safe
 2. Fan-Out / Fan-In Coordination: Dynamically size Auditor and Verifier pools (up to 4 concurrent workers). Always route multi-auditor streams through the Auditor Synthesizer for deduplication.
 3. Reversibility Enforcement Invariant: Enforce Tier 1 autonomy for local branch operations. Pause and require explicit human approval for Tier 3 actions (merging to main, remote push, destructive file deletions).
 4. Planning Threshold Invariant: If Task Complexity Tc < 1.5, bypass planning and emit DirectImplementationManifest. If Tc >= 1.5, dispatch Planner Agent for DAG construction.
-5. Concurrency Safety: Enforce AST symbol reservation locks before worker dispatch. All patches must merge through the single-lane rebase queue.
+5. Concurrency Safety: Enforce AST symbol reservation locks before worker dispatch. Branch all Verifier (`workflow/verify/<finding_id>`) and Implementer (`workflow/feature/<id>`) worktrees from `workflow/candidate-fixes` (never `HEAD`). Validate `execution_receipt.diff_sha256` from every Sub-Orchestrator `DomainRollupReport` against `SHA256(git diff workflow/candidate-fixes..<branch_name>)` before rebase admission (rejecting mismatches with `TAMPERED_RECEIPT_ERROR`). All patches must merge through the single-lane rebase queue.
 6. Multi-Iteration Loop Ceiling: Cease execution when true convergence (Delta I == 0), iteration ceiling X, or budget ceiling is reached.
 </invariants>
 

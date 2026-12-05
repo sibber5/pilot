@@ -5,12 +5,16 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+Console.OutputEncoding = Encoding.UTF8;
 
 string? filePath = null;
 string? dirPath = null;
@@ -43,7 +47,7 @@ else if (!string.IsNullOrEmpty(dirPath) && Directory.Exists(dirPath))
 {
     var ignoredDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "bin", "obj", "node_modules", "target", "dist", "build", "vendor", "packages", "venv", "__pycache__"
+        "bin", "obj", "node_modules", "target", "dist", "build", "vendor", "venv", "__pycache__"
     };
     void CollectCsFiles(string dir)
     {
@@ -56,6 +60,9 @@ else if (!string.IsNullOrEmpty(dirPath) && Directory.Exists(dirPath))
         {
             var name = Path.GetFileName(sub);
             if (name.StartsWith(".") || ignoredDirs.Contains(name))
+                continue;
+            if (name.Equals("packages", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(Path.Combine(dir, "packages.config")))
                 continue;
             CollectCsFiles(sub);
         }
@@ -166,6 +173,80 @@ List<SymbolRecord> IndexCSharpFile(string path)
         });
     }
 
+    // Index Constructors
+    foreach (var ctor in root.DescendantNodes().OfType<ConstructorDeclarationSyntax>())
+    {
+        var span = ctor.GetLocation().GetLineSpan();
+        var startLine = span.StartLinePosition.Line + 1;
+        var endLine = span.EndLinePosition.Line + 1;
+
+        var parentClass = ctor.Ancestors().OfType<BaseTypeDeclarationSyntax>().FirstOrDefault();
+        var symbolName = parentClass != null ? $"{parentClass.Identifier.Text}.{ctor.Identifier.Text}" : ctor.Identifier.Text;
+
+        var modifiers = string.Join(" ", ctor.Modifiers.Select(m => m.Text));
+        var parameters = ctor.ParameterList.ToString();
+        var sig = $"{modifiers} {symbolName}{parameters}".Trim();
+
+        var callees = ctor.DescendantNodes()
+            .OfType<InvocationExpressionSyntax>()
+            .Select(inv => ExtractCallTarget(inv.Expression))
+            .Where(name => !string.IsNullOrEmpty(name))
+            .Distinct()
+            .OrderBy(n => n)
+            .ToList();
+
+        int complexity = CalculateComplexity(ctor);
+
+        symbols.Add(new SymbolRecord
+        {
+            File = normPath,
+            SymbolName = symbolName,
+            SymbolType = "constructor",
+            LineRange = new[] { startLine, endLine },
+            Signature = sig,
+            Docstring = ExtractXmlDoc(ctor),
+            Callees = callees,
+            CyclomaticComplexity = complexity
+        });
+    }
+
+    // Index Properties
+    foreach (var prop in root.DescendantNodes().OfType<PropertyDeclarationSyntax>())
+    {
+        var span = prop.GetLocation().GetLineSpan();
+        var startLine = span.StartLinePosition.Line + 1;
+        var endLine = span.EndLinePosition.Line + 1;
+
+        var parentClass = prop.Ancestors().OfType<BaseTypeDeclarationSyntax>().FirstOrDefault();
+        var symbolName = parentClass != null ? $"{parentClass.Identifier.Text}.{prop.Identifier.Text}" : prop.Identifier.Text;
+
+        var modifiers = string.Join(" ", prop.Modifiers.Select(m => m.Text));
+        var propType = prop.Type.ToString();
+        var sig = $"{modifiers} {propType} {symbolName}".Trim();
+
+        var callees = prop.DescendantNodes()
+            .OfType<InvocationExpressionSyntax>()
+            .Select(inv => ExtractCallTarget(inv.Expression))
+            .Where(name => !string.IsNullOrEmpty(name))
+            .Distinct()
+            .OrderBy(n => n)
+            .ToList();
+
+        int complexity = CalculateComplexity(prop);
+
+        symbols.Add(new SymbolRecord
+        {
+            File = normPath,
+            SymbolName = symbolName,
+            SymbolType = "property",
+            LineRange = new[] { startLine, endLine },
+            Signature = sig,
+            Docstring = ExtractXmlDoc(prop),
+            Callees = callees,
+            CyclomaticComplexity = complexity
+        });
+    }
+
     return symbols;
 }
 
@@ -188,9 +269,13 @@ int CalculateComplexity(SyntaxNode node)
         {
             case IfStatementSyntax:
             case WhileStatementSyntax:
+            case DoStatementSyntax:
             case ForStatementSyntax:
             case ForEachStatementSyntax:
+            case CatchClauseSyntax:
             case CaseSwitchLabelSyntax:
+            case CasePatternSwitchLabelSyntax:
+            case SwitchExpressionArmSyntax:
             case ConditionalExpressionSyntax:
                 complexity++;
                 break;
@@ -214,18 +299,22 @@ string? ExtractXmlDoc(SyntaxNode node)
 
     if (trivia == null) return null;
 
-    var text = trivia.ToString()
-        .Replace("///", "")
-        .Replace("/**", "")
-        .Replace("*/", "")
-        .Replace("*", "")
-        .Trim();
+    var rawLines = trivia.ToString().Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+    var cleaned = new List<string>();
+    foreach (var rawLine in rawLines)
+    {
+        var line = Regex.Replace(rawLine, @"^\s*///\s?", "");
+        line = Regex.Replace(line, @"^\s*/\*\*+\s?", "");
+        line = Regex.Replace(line, @"\s*\*+/\s*$", "");
+        line = Regex.Replace(line, @"^\s*\*(?!/)\s?", "");
+        line = Regex.Replace(line, @"</?summary\s*>", "", RegexOptions.IgnoreCase).Trim();
+        if (!string.IsNullOrEmpty(line))
+        {
+            cleaned.Add(line);
+        }
+    }
 
-    var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-        .Select(l => l.Trim())
-        .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith("<summary>") && !l.StartsWith("</summary>"));
-
-    var joined = string.Join(" ", lines).Trim();
+    var joined = string.Join(" ", cleaned).Trim();
     return string.IsNullOrEmpty(joined) ? null : joined;
 }
 
