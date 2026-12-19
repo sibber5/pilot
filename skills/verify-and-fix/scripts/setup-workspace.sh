@@ -106,27 +106,63 @@ is_strictly_inside_dir() {
 write_fresh_workflow_state() {
     local state_path="$1"
     local integration_sha="$2"
-    cat <<EOF > "$state_path"
+    local integration_branch="${3:-workflow/candidate-fixes}"
+    local bs='\'
+    local escaped_branch
+    escaped_branch="${integration_branch//"$bs"/"$bs$bs"}"
+    escaped_branch="${escaped_branch//\"/\\\"}"
+    local tmp_path="${state_path}.tmp.$$"
+    if ! cat <<EOF > "$tmp_path"
 {
-  "iteration_completed": 0,
+  "state_version": "2.0.0",
+  "iteration_index": 0,
   "active_git_head": "$integration_sha",
   "iteration_start_head": "$integration_sha",
-  "cumulative_resolved_findings": [],
-  "unverified_tombstones": [],
-  "exhausted_implementation_findings": [],
-  "active_regression_test_matrix": [],
-  "cumulative_cost": {
-    "tokens_consumed": 0,
-    "financial_spend_usd": 0.0
+  "integration_branch": "$escaped_branch",
+  "semantic_memory": {
+    "ast_cache_manifest": ".agent_harness/ast_cache/manifest.json",
+    "global_symbol_count": 0,
+    "indexed_languages": []
   },
-  "patch_history": []
+  "episodic_memory": {
+    "resolved_findings": [],
+    "unverified_tombstones": [],
+    "exhausted_implementation_findings": [],
+    "cumulative_patch_hashes": [],
+    "active_regression_test_matrix": [],
+    "regression_test_matrix_checksum": "",
+    "historical_execution_digests": []
+  },
+  "working_state": {
+    "active_phase": "INITIALIZED",
+    "active_domain": "global",
+    "token_spend": {
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "tokens_consumed": 0,
+      "financial_spend_usd": 0.0
+    },
+    "convergence_metrics": {
+      "iterations_completed": 0,
+      "total_resolved": 0,
+      "total_unverified_tombstones": 0,
+      "total_exhausted": 0,
+      "oscillation_detected": false
+    }
+  }
 }
 EOF
+    then
+        rm -f "$tmp_path"
+        return 1
+    fi
+    mv -f "$tmp_path" "$state_path"
 }
 
 update_workflow_state_heads() {
     local state_path="$1"
     local integration_sha="$2"
+    local integration_branch="${3:-workflow/candidate-fixes}"
     local py_cmd=""
 
     if command -v python3 >/dev/null 2>&1 && python3 -c "import json" >/dev/null 2>&1; then
@@ -136,12 +172,13 @@ update_workflow_state_heads() {
     fi
 
     if [[ -n "$py_cmd" ]]; then
-        if ! "$py_cmd" - "$state_path" "$integration_sha" <<'PYEOF'
+        if ! "$py_cmd" - "$state_path" "$integration_sha" "$integration_branch" <<'PYEOF'
 import json
 import os
 import sys
+import tempfile
 
-state_path, integration_sha = sys.argv[1], sys.argv[2]
+state_path, integration_sha, integration_branch = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     with open(state_path, "r", encoding="utf-8-sig") as f:
         data = json.load(f)
@@ -156,12 +193,33 @@ if not isinstance(data, dict):
 data.pop("$schema", None)
 data["active_git_head"] = integration_sha
 data["iteration_start_head"] = integration_sha
+data["integration_branch"] = integration_branch
 
-tmp_path = state_path + ".tmp"
-with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
-os.replace(tmp_path, state_path)
+abs_path = os.path.abspath(state_path)
+parent_dir = os.path.dirname(abs_path) or "."
+tmp_path = None
+try:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        newline="\n",
+        dir=parent_dir,
+        prefix=".workflow_state_tmp_",
+        suffix=".json",
+        delete=False,
+    ) as tmp_f:
+        tmp_path = tmp_f.name
+        json.dump(data, tmp_f, indent=2, ensure_ascii=False)
+        tmp_f.write("\n")
+        tmp_f.flush()
+    os.replace(tmp_path, abs_path)
+    tmp_path = None
+finally:
+    if tmp_path and os.path.exists(tmp_path):
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 PYEOF
         then
             exit 1
@@ -170,20 +228,23 @@ PYEOF
     fi
 
     if command -v jq >/dev/null 2>&1; then
-        local tmp_path="${state_path}.tmp"
-        if ! jq --arg sha "$integration_sha" 'del(."$schema") | .active_git_head = $sha | .iteration_start_head = $sha' "$state_path" > "$tmp_path"; then
+        local tmp_path="${state_path}.tmp.$$"
+        if ! jq --arg sha "$integration_sha" --arg branch "$integration_branch" \
+            'if type != "object" then error("expected JSON object") else del(."$schema") | .active_git_head = $sha | .iteration_start_head = $sha | .integration_branch = $branch end' \
+            "$state_path" > "$tmp_path"; then
             rm -f "$tmp_path"
-            echo "ERROR: Existing '.workflow_state.json' is invalid JSON. Pass --fresh to re-initialize it." >&2
+            echo "ERROR: Existing '.workflow_state.json' is invalid JSON or not a JSON object. Pass --fresh to re-initialize it." >&2
             exit 1
         fi
-        mv "$tmp_path" "$state_path"
+        mv -f "$tmp_path" "$state_path"
         return 0
     fi
 
     if command -v node >/dev/null 2>&1; then
         if ! node -e '
 const fs = require("fs");
-const [statePath, sha] = process.argv.slice(1);
+const path = require("path");
+const [statePath, sha, branch] = process.argv.slice(1);
 let data;
 try {
   data = JSON.parse(fs.readFileSync(statePath, "utf8").replace(/^\uFEFF/, ""));
@@ -198,10 +259,18 @@ if (!data || typeof data !== "object" || Array.isArray(data)) {
 delete data["$schema"];
 data.active_git_head = sha;
 data.iteration_start_head = sha;
-const tmp = statePath + ".tmp";
-fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-fs.renameSync(tmp, statePath);
-' "$state_path" "$integration_sha"; then
+data.integration_branch = branch;
+const absPath = path.resolve(statePath);
+const tmp = path.join(path.dirname(absPath), `.workflow_state_tmp_${process.pid}_${Date.now()}.json`);
+try {
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, absPath);
+} finally {
+  if (fs.existsSync(tmp)) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+  }
+}
+' "$state_path" "$integration_sha" "$integration_branch"; then
             exit 1
         fi
         return 0
@@ -313,11 +382,11 @@ fi
 # 7. Initialize or update .workflow_state.json at repository root
 STATE_PATH="$REPO_ROOT/.workflow_state.json"
 if [[ "$FRESH" == "true" || ! -f "$STATE_PATH" ]]; then
-    write_fresh_workflow_state "$STATE_PATH" "$INTEGRATION_SHA"
-    echo "Initialized target .workflow_state.json state machine (iteration_start_head=$INTEGRATION_SHA)."
+    write_fresh_workflow_state "$STATE_PATH" "$INTEGRATION_SHA" "$INTEGRATION_BRANCH"
+    echo "Initialized target .workflow_state.json state machine v2.0.0 (iteration_start_head=$INTEGRATION_SHA)."
 else
-    update_workflow_state_heads "$STATE_PATH" "$INTEGRATION_SHA"
-    echo "Updated target .workflow_state.json heads (active_git_head=$INTEGRATION_SHA, iteration_start_head=$INTEGRATION_SHA)."
+    update_workflow_state_heads "$STATE_PATH" "$INTEGRATION_SHA" "$INTEGRATION_BRANCH"
+    echo "Updated target .workflow_state.json heads (active_git_head=$INTEGRATION_SHA, iteration_start_head=$INTEGRATION_SHA, integration_branch=$INTEGRATION_BRANCH)."
 fi
 
 # 8. Safely prune registered stale worktrees strictly under <repo_root>/.worktrees/

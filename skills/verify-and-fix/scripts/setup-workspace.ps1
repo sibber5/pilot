@@ -67,35 +67,79 @@ function Write-Utf8NoBom {
         [Parameter(Mandatory = $true)][string]$Content
     )
     $encoding = [System.Text.UTF8Encoding]::new($false)
-    [System.IO.File]::WriteAllText($Path, $Content, $encoding)
+    $absPath = [System.IO.Path]::GetFullPath($Path)
+    $parentDir = [System.IO.Path]::GetDirectoryName($absPath)
+    if (-not [string]::IsNullOrEmpty($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
+    $tmp = Join-Path $parentDir (".workflow_state_tmp_" + [System.Guid]::NewGuid().ToString("N") + ".json")
+    try {
+        [System.IO.File]::WriteAllText($tmp, $Content, $encoding)
+        [System.IO.File]::Move($tmp, $absPath, $true)
+    } catch {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    } finally {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Write-FreshWorkflowState {
     param(
         [Parameter(Mandatory = $true)][string]$StatePath,
-        [Parameter(Mandatory = $true)][string]$IntegrationSha
+        [Parameter(Mandatory = $true)][string]$IntegrationSha,
+        [Parameter(Mandatory = $false)][string]$IntegrationBranchName = "workflow/candidate-fixes"
     )
     $stateSkeleton = [ordered]@{
-        iteration_completed               = 0
-        active_git_head                   = $IntegrationSha
-        iteration_start_head              = $IntegrationSha
-        cumulative_resolved_findings      = @()
-        unverified_tombstones             = @()
-        exhausted_implementation_findings = @()
-        active_regression_test_matrix     = @()
-        cumulative_cost                   = [ordered]@{
-            tokens_consumed     = 0
-            financial_spend_usd = 0.0
+        state_version        = "2.0.0"
+        iteration_index      = 0
+        active_git_head      = $IntegrationSha
+        iteration_start_head = $IntegrationSha
+        integration_branch   = $IntegrationBranchName
+        semantic_memory      = [ordered]@{
+            ast_cache_manifest  = ".agent_harness/ast_cache/manifest.json"
+            global_symbol_count = 0
+            indexed_languages   = @()
         }
-        patch_history                     = @()
-    } | ConvertTo-Json -Depth 10
+        episodic_memory      = [ordered]@{
+            resolved_findings                 = @()
+            unverified_tombstones             = @()
+            exhausted_implementation_findings = @()
+            cumulative_patch_hashes           = @()
+            active_regression_test_matrix     = @()
+            regression_test_matrix_checksum   = ""
+            historical_execution_digests      = @()
+        }
+        working_state        = [ordered]@{
+            active_phase        = "INITIALIZED"
+            active_domain       = "global"
+            token_spend         = [ordered]@{
+                prompt_tokens       = 0
+                completion_tokens   = 0
+                tokens_consumed     = 0
+                financial_spend_usd = 0.0
+            }
+            convergence_metrics = [ordered]@{
+                iterations_completed        = 0
+                total_resolved              = 0
+                total_unverified_tombstones = 0
+                total_exhausted             = 0
+                oscillation_detected        = $false
+            }
+        }
+    } | ConvertTo-Json -Depth 100
     Write-Utf8NoBom -Path $StatePath -Content ($stateSkeleton + "`n")
 }
 
 function Update-WorkflowStateHeads {
     param(
         [Parameter(Mandatory = $true)][string]$StatePath,
-        [Parameter(Mandatory = $true)][string]$IntegrationSha
+        [Parameter(Mandatory = $true)][string]$IntegrationSha,
+        [Parameter(Mandatory = $false)][string]$IntegrationBranchName = "workflow/candidate-fixes"
     )
     try {
         $raw = Get-Content -LiteralPath $StatePath -Raw -Encoding utf8
@@ -126,7 +170,13 @@ function Update-WorkflowStateHeads {
         $state | Add-Member -NotePropertyName 'iteration_start_head' -NotePropertyValue $IntegrationSha
     }
 
-    $updatedJson = $state | ConvertTo-Json -Depth 10
+    if ($null -ne $state.PSObject.Properties['integration_branch']) {
+        $state.integration_branch = $IntegrationBranchName
+    } else {
+        $state | Add-Member -NotePropertyName 'integration_branch' -NotePropertyValue $IntegrationBranchName
+    }
+
+    $updatedJson = $state | ConvertTo-Json -Depth 100
     Write-Utf8NoBom -Path $StatePath -Content ($updatedJson + "`n")
 }
 
@@ -269,11 +319,11 @@ if (-not $SkipHarnessDir) {
 # 7. Initialize or update .workflow_state.json at repository root
 $statePath = Join-Path $repoRoot ".workflow_state.json"
 if ($Fresh -or -not (Test-Path -LiteralPath $statePath)) {
-    Write-FreshWorkflowState -StatePath $statePath -IntegrationSha $integrationSha
-    Write-Host "Initialized target .workflow_state.json state machine (iteration_start_head=$integrationSha)."
+    Write-FreshWorkflowState -StatePath $statePath -IntegrationSha $integrationSha -IntegrationBranchName $IntegrationBranch
+    Write-Host "Initialized target .workflow_state.json state machine v2.0.0 (iteration_start_head=$integrationSha)."
 } else {
-    Update-WorkflowStateHeads -StatePath $statePath -IntegrationSha $integrationSha
-    Write-Host "Updated target .workflow_state.json heads (active_git_head=$integrationSha, iteration_start_head=$integrationSha)."
+    Update-WorkflowStateHeads -StatePath $statePath -IntegrationSha $integrationSha -IntegrationBranchName $IntegrationBranch
+    Write-Host "Updated target .workflow_state.json heads (active_git_head=$integrationSha, iteration_start_head=$integrationSha, integration_branch=$IntegrationBranch)."
 }
 
 # 8. Safely prune registered stale worktrees strictly under <repo_root>/.worktrees/

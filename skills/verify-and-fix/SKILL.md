@@ -81,6 +81,7 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 2. Detect directory-scoped toolchains (`pyproject.toml`, `package.json`, `Cargo.toml`, `*.sln`, `go.mod`).
 3. Check for existing test suites. If absent, set `TEST_MODE = SYNTHESIZED_HARNESS`.
 4. Initialize target workspace using [`setup-workspace.ps1`](./scripts/setup-workspace.ps1) (or [`setup-workspace.sh`](./scripts/setup-workspace.sh) on POSIX) via `<PLUGIN_ROOT>/scripts/setup-workspace.ps1` / `<PLUGIN_ROOT>/scripts/setup-workspace.sh` to validate git hygiene, verify worktree support, establish integration branch `workflow/candidate-fixes`, ensure `.agent_harness/` and `.agent_harness/ast_cache/` are prepared, and initialize or update `.workflow_state.json`. Capture `$iteration_start_head` from `.workflow_state.json` (`iteration_start_head`) or `git rev-parse workflow/candidate-fixes`.
+   - **Legacy v1 Resume Upgrade:** When resuming an existing `.workflow_state.json` whose `state_version != "2.0.0"` (including legacy v1 states under 256 KB), run `python <PLUGIN_ROOT>/scripts/decision_engine.py compact-state --state-file .workflow_state.json --force` once immediately after workspace bootstrap to upgrade the file to v2.0.0 before appending to `episodic_memory.*` or `working_state.*`.
 5. **Deterministic Multi-Language AST Pre-Indexing (Zero LLM Tokens):**
    Execute the decision engine to parse and index the target scope across all supported major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin):
    - Full Codebase Mode:
@@ -96,10 +97,11 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
      python <PLUGIN_ROOT>/scripts/decision_engine.py ast-index --commit-range <base..head> --max-tokens 1024
      ```
    This constructs the symbol graph, computes PageRank centrality, and caches the ephemeral symbol map in `.agent_harness/ast_cache/` at $<50\text{ms}$ latency.
-6. **Capture Baseline Test Checksums:**
-   Capture pre-execution test suite SHA256 checksums to enforce Gate 2 test-tampering detection:
+6. **Capture Baseline Test Checksums & Baseline Failure Snapshot:**
+   Capture pre-execution test suite SHA256 checksums to enforce Gate 2 test-tampering detection, and (when an existing test suite is present) record pre-existing test failures under a 120-second timeout guard for Gate 2 delta regression gating:
    ```bash
    python <PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir . > .agent_harness/test_baseline_checksums.json
+   python <PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate --record-baseline .agent_harness/baseline_failures.json --cmd "<test_suite_cmd>" --repo-dir . --timeout 120 --test-framework auto
    ```
 
 ### Step 2: Stage 1 — Passive Audit & Fan-In Synthesis
@@ -176,10 +178,13 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
      python <PLUGIN_ROOT>/scripts/decision_engine.py check-boundary --diff-file <candidate_diff> --allowed-files <unit_target_files>
      ```
      *(Pass `--allow-build-files` ONLY when explicitly authorized for a Tier 2 build/config task.)*
-   - **Gate 2:** Isolated test runner execution (100% F2P pass, zero P2P delta regressions). Verify test file SHA256 checksums inside the target worktree match the pre-test baseline snapshot:
+   - **Gate 2:** Isolated test runner execution inside `.worktrees/feature-<id>` with an enforced **120-second process-tree timeout guard** (100% F2P pass via `run-test-cmd`, zero P2P delta regressions via `delta-test-gate` failing closed on `TEST_TIMEOUT_EXCEEDED` / `TEST_HARNESS_ERROR`), followed by test file SHA256 integrity verification against the baseline snapshot:
      ```bash
+     python <PLUGIN_ROOT>/scripts/decision_engine.py run-test-cmd --cmd "<f2p_repro_cmd>" --repo-dir .worktrees/feature-<id> --timeout 120
+     python <PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate --baseline-failures .agent_harness/baseline_failures.json --cmd "<test_suite_cmd>" --repo-dir .worktrees/feature-<id> --timeout 120 --test-framework auto --save-log .agent_harness/post_patch_test_run.log
      python <PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir .worktrees/feature-<id> --baseline .agent_harness/test_baseline_checksums.json
      ```
+     *(When evaluating a pre-captured log file instead of `--cmd`, invoke `delta-test-gate --baseline-failures .agent_harness/baseline_failures.json --current-test-log .agent_harness/post_patch_test_run.log --test-framework <fw>`.)*
    - **Gate 3:** Static analysis clean; zero inline suppressions (`# noqa`, `@ts-ignore`, `@ts-expect-error`, `#pragma warning disable`, `[SuppressMessage]`, etc.):
      ```bash
      python <PLUGIN_ROOT>/scripts/decision_engine.py check-suppressions --diff-file <candidate_diff>
@@ -222,7 +227,7 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
 
 ### Step 7: Stage 6 — Two-Stage Integration, Receipt Validation & Action Reversibility
 1. **Sub-Orchestrator Receipt Verification:** Before admitting any Sub-Orchestrator `DomainRollupReport` branch (`workflow/feature/<id>`) into the rebase queue, verify `execution_receipt`:
-   - Confirm `gate1_passed == true`, `gate2_passed == true`, `gate3_passed == true`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0`.
+   - Confirm `gate1_passed == true`, `gate2_passed == true`, `gate3_passed == true`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0` (the Gate 2 CLI exit code when `delta-test-gate` returns `STATUS_DELTA_REGRESSION_PASS` and F2P `run-test-cmd` exits `0`, rather than the raw test runner exit code when pre-existing baseline failures exist).
    - Compute `SHA256(git diff workflow/candidate-fixes..<branch_name>)` (lowercase hex) and confirm it matches `execution_receipt.diff_sha256` verbatim.
    - On any mismatch or failed check, reject admission with `TAMPERED_RECEIPT_ERROR`.
 2. Candidate branch enters single-lane rebase queue (`git rebase workflow/candidate-fixes`). On conflict, execute `git rebase --abort`. Reschedule unit at most once ($R_{\text{rebase\_max}} = 1$) for implementer realignment; if it fails again, mark unit as `CONFLICT_ABORT`.
@@ -236,23 +241,27 @@ The spawned **Primary Orchestrator Subagent** executes the following 8-step life
    git diff $iteration_start_head..workflow/candidate-fixes > .agent_harness/iteration_delta.diff
    ```
    - True convergence: $\Delta I = 0$.
-   - Patch oscillation: execute the decision engine:
+   - Patch oscillation: execute the decision engine (reads `episodic_memory.cumulative_patch_hashes` in v2.0.0 state or legacy `patch_history` in v1; pass `--compact` to auto-compact if > 256 KB):
      ```bash
-     python <PLUGIN_ROOT>/scripts/decision_engine.py diff-hash --diff-file .agent_harness/iteration_delta.diff --history-file .workflow_state.json
+     python <PLUGIN_ROOT>/scripts/decision_engine.py diff-hash --diff-file .agent_harness/iteration_delta.diff --history-file .workflow_state.json --compact
      ```
      If `is_oscillating == true`, halt immediately with `STATUS_OSCILLATION_DETECTED`.
    - Iteration cap: $X = 3$.
-2. State update & tracking:
-   - Capture `current_hash` from `diff-hash` and append it to `"patch_history"` in `.workflow_state.json`.
-   - Update `iteration_start_head` in `.workflow_state.json` to `git rev-parse workflow/candidate-fixes` before starting the next iteration.
+2. State update & tracking (Tripartite Memory Tiering v2, `state_version: "2.0.0"`):
+   - If resuming a legacy v1 `.workflow_state.json` (`state_version != "2.0.0"`), ensure `python <PLUGIN_ROOT>/scripts/decision_engine.py compact-state --state-file .workflow_state.json --force` was invoked once to upgrade to v2.0.0 before appending to `episodic_memory.*` or `working_state.*`.
+   - Capture `current_hash` from `diff-hash` and append it to `episodic_memory.cumulative_patch_hashes` in `.workflow_state.json` (and update `iteration_index`, `working_state.token_spend`, and `working_state.convergence_metrics`).
+   - Update `iteration_start_head` in `.workflow_state.json` to `git rev-parse workflow/candidate-fixes` (alongside `active_git_head`) before starting the next iteration.
 3. If continuing to Iteration $N+1$:
-   - Compact state delta into `.workflow_state.json`.
-   - Compute deterministic tombstone signatures for suppression in Iteration $N+1$:
+   - Compute deterministic tombstone signatures for suppression in Iteration $N+1$ (pass `--ast-kind <kind>` such as `ClassDef`, `FunctionDef`, `MethodDef`, or `PropertyDef` whenever the AST node kind is known to prevent identifier collisions):
      ```bash
-     python <PLUGIN_ROOT>/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>
+     python <PLUGIN_ROOT>/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c> [--ast-kind <kind>]
      ```
-     - **Unverified findings (`UNVERIFIED` only — NEVER `BLOCKED`):** Append `{"canonical_key": "<key>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json`. (`BLOCKED` findings pause for human prerequisites and are NOT tombstoned.)
-     - **Exhausted implementation findings (`FAILED_CEILING_REACHED`, `FAILED_REVIEW`, `CONFLICT_ABORT`):** Append `{"finding_id": "<finding_id>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>", "reason": "<reason>"}` to `exhausted_implementation_findings` in `.workflow_state.json`.
+     - **Unverified findings (`UNVERIFIED` only — NEVER `BLOCKED`):** Append `{"canonical_key": "<key>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "ast_kind": "<kind>", "signature_hash": "<hash>", "suppressed_in_iteration": <N>}` to `episodic_memory.unverified_tombstones` in `.workflow_state.json`. (`BLOCKED` findings pause for human prerequisites and are NOT tombstoned.)
+     - **Exhausted implementation findings (`FAILED_CEILING_REACHED`, `FAILED_REVIEW`, `CONFLICT_ABORT`):** Append `{"finding_id": "<finding_id>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "ast_kind": "<kind>", "signature_hash": "<hash>", "reason": "<reason>"}` to `episodic_memory.exhausted_implementation_findings` in `.workflow_state.json`.
+   - Enforce automated 256 KB state compaction ($\le 100\text{ KB}$ output budget, retaining the last 3 patch hashes, hashing verbose historical outputs into SHA-256 digests, migrating legacy v1 state to v2.0.0, and strictly preserving all active tombstones and convergence metrics):
+     ```bash
+     python <PLUGIN_ROOT>/scripts/decision_engine.py compact-state --state-file .workflow_state.json
+     ```
    - Loop back to Step 2.
 
 ---

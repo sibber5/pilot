@@ -205,7 +205,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
 - **Execution:**
   - **4-Gate Automated Defense Pipeline:**
     - *Gate 1 (Boundary Check):* Rejects edits to existing tests or build configs; whitelists additions inside `.agent_harness/`.
-    - *Gate 2 (Harness Execution):* F2P test passes 100%; P2P tests pass with zero delta regressions. Executed in `:ro` container or verified via pre/post cryptographic SHA256 checksum snapshot on bare metal.
+    - *Gate 2 (Harness Execution):* F2P test passes 100% under a 120-second process-tree timeout guard (`decision_engine.py run-test-cmd --timeout 120`); P2P tests pass automated delta regression gating (`decision_engine.py delta-test-gate`, $\Delta \mathcal{F}_{\text{regressions}} = \mathcal{F}_{\text{post-patch}} \setminus \mathcal{F}_{\text{baseline}} = \emptyset$, failing closed on build/collection crashes or timeouts). Executed in `:ro` container or verified via pre/post cryptographic SHA256 checksum snapshot on bare metal.
     - *Gate 3 (Static Analysis):* Zero compiler/linter errors; zero inline suppressions (`# noqa`, `@ts-ignore`).
     - *Gate 4 (Adversarial Review):* Independent Reviewer in fresh context audits diff for logic regressions, hardcoded constants, and unhandled edge cases. Emits `ReviewerReport`.
   - **Implementer Review Resolution Cycle:**
@@ -263,8 +263,8 @@ Codebase improvement is an iterative process where resolving primary defects may
 
 ### 5.1 Multi-Iteration Configuration & State Management
 - **Iteration Parameter ($X$):** Configurable at launch (default $X=3$, recommended bounds $1 \le X \le 5$). Executes completely autonomously.
-- **Durable State Store:** Checkpointed in SQLite/JSON across iterations, tracking active Git commit hashes, resolved findings registry, Unverified Tombstones registry, regression test matrix, token consumption, and normalized patch hashes.
-- **State Delta Compaction:** Purges conversational memory and raw tool outputs between rounds. Passes forward strictly: re-indexed AST map, resolved finding IDs/commits, active regression test assertions, and the Unverified Tombstone Registry (`<suppressed_candidates>`).
+- **Durable State Store (Tripartite Memory Tiering v2):** Checkpointed in `.workflow_state.json` (`state_version: "2.0.0"`) across three deterministic tiers: `semantic_memory` (AST cache manifest, symbol counts, languages), `episodic_memory` (resolved finding IDs/commits, `--ast-kind`-disambiguated Unverified Tombstones registry, exhausted findings, `cumulative_patch_hashes`, regression test matrix checksum, and SHA-256 execution digests), and `working_state` (active phase/domain, token spend, convergence metrics).
+- **Automated 256 KB State Compaction:** Purges conversational memory and raw tool outputs between rounds via `<PLUGIN_ROOT>/scripts/decision_engine.py compact-state`. Whenever `.workflow_state.json` exceeds 256 KB, compaction deterministically migrates legacy v1 payloads, hashes verbose historical logs into SHA-256 digests, retains only the last 3 patch oscillation hashes, prunes resolved diffs to commit SHAs, and keeps the serialized state strictly $\le 100\text{ KB}$ while preserving 100% of active tombstones and convergence metrics.
 
 ### 5.2 Convergence Criteria & Stopping Rules
 1. **True Convergence ($\Delta I = 0$):** Zero candidate findings discovered in Iteration 1 ($\implies \text{STATUS\_NO\_FINDINGS\_DISCOVERED}$) or zero confirmed findings in Iteration $N > 1$ ($\implies \text{STATUS\_CONVERGED}$).
@@ -310,8 +310,9 @@ Review and commit safeguards are 100% automated up to local integration (detaile
 
 ### 7.2 Gate 2: External Test Runner Isolation (Dual-Environment Execution)
 - **Containerized Environments:** Mounts test directories as read-only volumes (`:ro`).
-- **Bare-Metal Environments:** Computes SHA256 checksums of test files before execution; applies read-only filesystem attributes; re-verifies checksums post-execution.
-- **Verification Rule:** 100% pass on Fail-to-Pass; 100% pass on Pass-to-Pass using delta regression gating to eliminate false alarms from pre-existing flaky tests.
+- **Bare-Metal Environments:** Computes SHA256 checksums of test files before execution; re-verifies checksums post-execution via `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path> --baseline .agent_harness/test_baseline_checksums.json`.
+- **120-Second Process-Tree Timeout Guard:** Executes F2P and P2P commands under `<PLUGIN_ROOT>/scripts/decision_engine.py run-test-cmd --timeout 120` / `delta-test-gate --cmd ... --timeout 120`, forcefully terminating hung child process trees on Windows (`taskkill /F /T /PID`) and POSIX (`os.killpg`) and failing closed with `TEST_TIMEOUT_EXCEEDED` (`exit 2`).
+- **Verification Rule (Automated Delta Regression Gating):** 100% pass on Fail-to-Pass; Pass-to-Pass evaluated via `<PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate` ($\Delta \mathcal{F}_{\text{regressions}} = \mathcal{F}_{\text{post-patch}} \setminus \mathcal{F}_{\text{baseline}} = \emptyset \implies$ `STATUS_DELTA_REGRESSION_PASS`, `exit 0`; new regressions $\implies$ `NEW_REGRESSIONS_DETECTED`, `exit 1`; build/collection crashes or non-zero exit with `0` parsed failures $\implies$ fail-closed `TEST_HARNESS_ERROR`, `exit 2`).
 
 ### 7.3 Gate 3: Automated Static Analysis & Suppression Detection
 - Linters or native compiler checks execute automatically over modified files.

@@ -16,11 +16,25 @@ To guarantee harness-agnostic execution across both containerized and bare-metal
 2. **Bare-Metal / Native Host Environments (Local CLI / Antigravity CLI):**
    - **Pre-Test Checksum Snapshot (Worktree-Targeted):** The runtime invokes `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path>` (targeting the isolated worktree, e.g., `.worktrees/feature-<unit_id>`, via `git -C <repo_dir>`). It queries test files with UTF-8-safe, case-insensitive matching (`git -C <repo_dir> -c core.quotepath=false ls-files -z --cached --others --exclude-standard -- ":(icase)*test*" ":(icase)*spec*"`) and calculates SHA256 checksums while filtering cache/build directories by exact path segment (`__pycache__`, `.pytest_cache`, `node_modules`, `bin`, `obj`, `TestResults`).
    - **Post-Test Integrity Verification (Fail-Closed):** Following execution, the runtime invokes `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path> --baseline <baseline.json>` to confirm tracked and untracked test file checksums match the baseline snapshot with 100% byte fidelity. Any modified test file outside `.agent_harness/**`, invalid baseline payload, or `git` error fails closed (`exit 2`) and immediately rejects the patch (`TEST_INTEGRITY_TAMPERED` / `ERROR`).
-3. **Dual-Suite Verification Criteria:**
-   - **Fail-to-Pass (F2P):** 100% pass (`exit 0`) on the target reproduction test or synthesized `.agent_harness/` script.
-   - **Delta Pass-to-Pass (P2P):** Evaluates existing regression suites using delta regression gating to eliminate false positives from pre-existing flaky tests:
-     $$\text{Regression Detected} \iff \text{Status}(T, \text{Patch}) == \text{FAIL} \land \text{Status}(T, \text{Baseline}) == \text{PASS}$$
-   - **Zero-Test Codebases:** The synthesized reproduction script and baseline smoke/compilation check must both succeed with exit code `0`.
+3. **120-Second Process-Tree Timeout Guard (Windows & POSIX):**
+   - Every Gate 2 Fail-to-Pass (F2P) reproduction command and Pass-to-Pass (P2P) regression suite executes under an explicit **120-second timeout guard** (`<PLUGIN_ROOT>/scripts/decision_engine.py run-test-cmd --cmd "<cmd>" --repo-dir <worktree_path> --timeout 120` or `delta-test-gate --cmd "<cmd>" --repo-dir <worktree_path> --timeout 120`).
+   - On timeout, the engine forcefully terminates the entire child process tree (`taskkill /F /T /PID <pid>` + `kill()` fallback on Windows; `os.killpg(pgid, SIGKILL)` on POSIX) to prevent hung grandchildren from holding pipes or `.worktrees/` file locks, and fails closed with `status: "TEST_TIMEOUT_EXCEEDED"` (`exit 2`).
+4. **Dual-Suite Verification Criteria & Automated Delta Regression Gating:**
+   - **Fail-to-Pass (F2P):** 100% pass (`exit 0`) on the target reproduction test or synthesized `.agent_harness/` script executed under the 120s timeout guard (`run-test-cmd --timeout 120`).
+   - **Delta Pass-to-Pass (P2P):** Evaluates existing regression suites via `<PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate` (supporting `auto`, `pytest`, `unittest`, `jest`, `vitest`, `dotnet`, `cargo`, and `go`) to eliminate false positives from pre-existing failing or flaky tests in legacy codebases:
+     - **Baseline Recording (Pre-Patch):** Record pre-existing failures atomically before patching:
+       ```bash
+       python <PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate \
+           --record-baseline .agent_harness/baseline_failures.json \
+           --cmd "<test_suite_cmd>" --repo-dir . --timeout 120 --test-framework auto
+       ```
+     - **Post-Patch Delta Evaluation:** Compute $\Delta \mathcal{F}_{\text{regressions}} = \mathcal{F}_{\text{post-patch}} \setminus \mathcal{F}_{\text{baseline}}$ either from a saved log (`--baseline-failures .agent_harness/baseline_failures.json --current-test-log .agent_harness/post_patch_test_run.log --test-framework <fw>`) or in one atomic live call (`--baseline-failures .agent_harness/baseline_failures.json --cmd "<test_suite_cmd>" --repo-dir <worktree_path> --timeout 120`):
+       $$\text{Regression Detected} \iff \Delta \mathcal{F}_{\text{regressions}} = \mathcal{F}_{\text{post-patch}} \setminus \mathcal{F}_{\text{baseline}} \neq \emptyset$$
+     - **Fail-Closed Verdicts & Exit Codes:**
+       - `STATUS_DELTA_REGRESSION_PASS` (`exit 0`): $\Delta \mathcal{F}_{\text{regressions}} = \emptyset$ and tests executed cleanly without harness crashes or timeout.
+       - `NEW_REGRESSIONS_DETECTED` (`exit 1`): $\Delta \mathcal{F}_{\text{regressions}} \neq \emptyset$ (lists exact regressed test IDs).
+       - `TEST_HARNESS_ERROR` / `TEST_TIMEOUT_EXCEEDED` / `ERROR` (`exit 2`): Fail-closed rejection on timeout, build/compilation/collection crash, corrupt/missing baseline, or non-zero test exit code with `0` parsed failures (never vacuously passes a broken build).
+   - **Zero-Test Codebases:** The synthesized reproduction script and baseline smoke/compilation check must both succeed with exit code `0` within the 120-second timeout guard.
 
 ### Gate 3: Automated Static Analysis & Suppression Detection
 - Linters (Ruff, ESLint, Semgrep, language-specific typecheckers) execute automatically over modified files; if no linters are configured, native compiler/syntax validation (`ast.parse`, `tsc --noEmit`, `dotnet build`) is enforced.

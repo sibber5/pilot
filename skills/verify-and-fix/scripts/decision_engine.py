@@ -5,7 +5,7 @@ Single, zero-dependency Python script implementing all deterministic mathematica
 sizing, complexity, graph partitioning, and cryptographic hashing formulas.
 
 Standard Library only: sys, os, json, math, hashlib, re, posixpath, stat,
-argparse, platform, shutil, subprocess, tempfile
+argparse, platform, shutil, signal, subprocess, tempfile, time
 Compatible with Python 3.8+ across Windows, Linux, and macOS.
 """
 
@@ -20,8 +20,10 @@ import stat
 import argparse
 import platform
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 from typing import Dict, List, Any, Optional, Set, Tuple
 
 
@@ -815,25 +817,1330 @@ def partition_work_units(
 def compute_tombstone_hash(
     file_path: str,
     symbol_name: str,
-    category: str
-) -> Dict[str, str]:
+    category: str,
+    ast_kind: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Computes deterministic SHA256 tombstone signature:
-      signature_hash = SHA256(canonical(file_path) || canonical(symbol_name) || canonical(category))
+      - Without ast_kind (backward-compatible 3-tuple):
+          SHA256(canonical(file_path) || "::" || canonical(symbol_name) || "::" || canonical(category))
+      - With ast_kind (domain-separated 4-tuple, e.g. ClassDef, FunctionDef, MethodDef, PropertyDef):
+          preimage = "v2\\x00" + canonical(file_path) + "\\x00" + canonical(symbol_name) + "\\x00" + canonical(category) + "\\x00" + lower(ast_kind)
+          canonical_key = canonical(file_path) || "::" || canonical(symbol_name) || "::" || canonical(category) || "#ast_kind=" || lower(ast_kind)
     """
+    if ast_kind is not None and not isinstance(ast_kind, str):
+        raise TypeError(f"ast_kind must be a string or None, got {type(ast_kind).__name__}")
+
     norm_path = _normalize_rel_path(str(file_path)).lower()
     norm_symbol = str(symbol_name).strip()
     norm_cat = str(category).strip().lower()
+    raw_kind = "" if ast_kind is None else ast_kind.strip()
+    norm_ast_kind: Optional[str] = raw_kind if raw_kind else None
 
-    canonical_key = f"{norm_path}::{norm_symbol}::{norm_cat}"
-    digest = hashlib.sha256(canonical_key.encode("utf-8")).hexdigest()
+    if norm_ast_kind is not None:
+        lower_kind = norm_ast_kind.lower()
+        canonical_key = f"{norm_path}::{norm_symbol}::{norm_cat}#ast_kind={lower_kind}"
+        hash_preimage = f"v2\x00{norm_path}\x00{norm_symbol}\x00{norm_cat}\x00{lower_kind}"
+    else:
+        canonical_key = f"{norm_path}::{norm_symbol}::{norm_cat}"
+        hash_preimage = canonical_key
+
+    digest = hashlib.sha256(hash_preimage.encode("utf-8")).hexdigest()
 
     return {
         "signature_hash": digest,
         "canonical_key": canonical_key,
         "file_path": norm_path,
         "symbol_name": norm_symbol,
-        "category": norm_cat
+        "category": norm_cat,
+        "ast_kind": norm_ast_kind
+    }
+
+
+# ==============================================================================
+# 5b. Tripartite Memory Tiering v2 & Automated State Compaction
+# ==============================================================================
+
+STATE_SCHEMA_VERSION = "2.0.0"
+STATE_COMPACTION_THRESHOLD_BYTES = 256 * 1024  # 262,144 bytes (256 KB)
+STATE_COMPACTION_TARGET_BYTES = 100 * 1024     # 102,400 bytes (100 KB)
+MAX_RETAINED_PATCH_HASHES = 3                  # Sufficient for 1-, 2-, and 3-cycle oscillation detection
+MAX_RETAINED_EXECUTION_DIGESTS = 10
+_HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,128}$")
+
+WORKFLOW_STATE_MARKER_KEYS = frozenset({
+    "state_version",
+    "iteration_index",
+    "iteration_completed",
+    "active_git_head",
+    "iteration_start_head",
+    "episodic_memory",
+    "semantic_memory",
+    "working_state",
+})
+
+_EPISODIC_LIST_FIELDS = (
+    "unverified_tombstones",
+    "resolved_findings",
+    "exhausted_implementation_findings",
+    "cumulative_patch_hashes",
+    "active_regression_test_matrix",
+)
+
+_CORE_CONVERGENCE_METRIC_KEYS = frozenset({
+    "iterations_completed",
+    "total_resolved",
+    "total_unverified_tombstones",
+    "total_exhausted",
+    "total_patch_hashes_seen",
+    "delta_i",
+    "oscillation_detected",
+})
+
+
+def _reject_non_finite_constant(const: str) -> Any:
+    raise ValueError(f"Invalid RFC 8259 JSON constant '{const}': non-finite floats are not allowed")
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int, suffix: str = "...") -> str:
+    """Truncates text strictly by UTF-8 encoded byte length without splitting multi-byte code points."""
+    if max_bytes <= 0:
+        return ""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix_bytes = suffix.encode("utf-8")
+    if len(suffix_bytes) >= max_bytes:
+        return suffix_bytes[:max_bytes].decode("utf-8", errors="ignore")
+    budget = max_bytes - len(suffix_bytes)
+    prefix = raw[:budget].decode("utf-8", errors="ignore")
+    return prefix + suffix
+
+
+def _sha256_canonical_json(value: Any) -> str:
+    encoded = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _serialize_json_bytes(data: Dict[str, Any], indent: Optional[int] = 2) -> bytes:
+    if indent is None:
+        text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
+    else:
+        text = json.dumps(data, indent=indent, ensure_ascii=False, allow_nan=False) + "\n"
+    return text.encode("utf-8")
+
+
+def _atomic_write_bytes(path: str, payload_bytes: bytes) -> int:
+    abs_path = os.path.abspath(path)
+    parent_dir = os.path.dirname(abs_path) or "."
+    os.makedirs(parent_dir, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=parent_dir,
+            prefix=".state_tmp_",
+            suffix=".json",
+            delete=False
+        ) as tmp_f:
+            tmp_path = tmp_f.name
+            tmp_f.write(payload_bytes)
+            tmp_f.flush()
+            os.fsync(tmp_f.fileno())
+        os.replace(tmp_path, abs_path)
+        tmp_path = None
+        return len(payload_bytes)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f):
+        return default
+    return f
+
+
+def _normalize_patch_hash_entry(entry: Any) -> Optional[str]:
+    if entry is None:
+        return None
+    if isinstance(entry, dict):
+        for k in ("hash", "diff_sha256", "patch_hash", "signature_hash", "current_hash"):
+            if entry.get(k):
+                entry = entry[k]
+                break
+        else:
+            return _sha256_canonical_json(entry)
+    s = str(entry).strip()
+    if not s:
+        return None
+    if _HEX_HASH_RE.match(s):
+        return s.lower()
+    return hashlib.sha256(canonicalize_diff(s).encode("utf-8")).hexdigest()
+
+
+def _compact_resolved_finding(item: Any) -> Tuple[Any, bool]:
+    """
+    Compacts a resolved finding record to compact ID + commit hash + resolved_files,
+    stripping verbose diffs, logs, and transcripts while preserving deterministic references.
+    Returns (compacted_item, was_pruned).
+    """
+    if isinstance(item, str):
+        cleaned = item.strip()
+        return (cleaned if cleaned else None), False
+    if not isinstance(item, dict):
+        return str(item).strip() or None, True
+
+    finding_id = str(item.get("finding_id") or item.get("id") or "").strip()
+    commit_hash = str(
+        item.get("commit_hash") or item.get("commit_sha") or item.get("commit") or ""
+    ).strip()
+    raw_files = item.get("resolved_files") or item.get("files") or []
+    resolved_files: List[str] = []
+    if isinstance(raw_files, list):
+        resolved_files = sorted(set(
+            nf for f in raw_files
+            if f is not None and (nf := _normalize_rel_path(str(f)))
+        ))
+
+    known_compact_keys = {"finding_id", "id", "commit_hash", "commit_sha", "commit", "resolved_files", "files", "diff_sha256"}
+    extra_keys = set(item.keys()) - known_compact_keys
+    was_pruned = bool(extra_keys)
+
+    if not finding_id and not commit_hash:
+        return _sha256_canonical_json(item)[:16], True
+
+    compact: Dict[str, Any] = {}
+    if finding_id:
+        compact["finding_id"] = finding_id
+    if commit_hash:
+        compact["commit_hash"] = commit_hash
+    if resolved_files:
+        compact["resolved_files"] = resolved_files
+
+    existing_diff_sha = item.get("diff_sha256")
+    if isinstance(existing_diff_sha, str) and existing_diff_sha.strip():
+        compact["diff_sha256"] = existing_diff_sha.strip().lower()
+    elif extra_keys:
+        verbose_blob = {k: item[k] for k in sorted(extra_keys)}
+        compact["diff_sha256"] = _sha256_canonical_json(verbose_blob)
+
+    return compact, was_pruned
+
+
+def _compact_tombstone_entry(item: Any) -> Tuple[Any, bool]:
+    """
+    Preserves all canonical tombstone identity and disambiguation fields while
+    stripping only bloated diagnostic attachments (logs/traces/stdout/stderr).
+    """
+    if isinstance(item, str):
+        s = item.strip()
+        return (s if s else None), False
+    if not isinstance(item, dict):
+        return None, True
+
+    allowed_fields = (
+        "canonical_key",
+        "file_path",
+        "symbol_name",
+        "category",
+        "signature_hash",
+        "ast_kind",
+        "suppressed_in_iteration",
+        "evidence_sha256",
+    )
+    compact: Dict[str, Any] = {}
+    cleaned_blank = False
+    for k in allowed_fields:
+        if k not in item or item[k] is None:
+            continue
+        val = item[k]
+        if k == "signature_hash":
+            s_val = str(val).strip()
+            if not s_val:
+                cleaned_blank = True
+                continue
+            compact[k] = s_val
+        elif k == "ast_kind":
+            if not isinstance(val, str):
+                raise TypeError(f"Tombstone 'ast_kind' must be a string or null, got {type(val).__name__}")
+            k_val = val.strip()
+            if not k_val:
+                cleaned_blank = True
+                continue
+            compact[k] = k_val
+        elif k == "canonical_key":
+            c_val = str(val).strip()
+            if not c_val:
+                cleaned_blank = True
+                continue
+            compact[k] = c_val
+        else:
+            compact[k] = val
+
+    # Ensure signature_hash and canonical_key remain consistent if file/symbol/category provided
+    if "signature_hash" not in compact and all(k in compact for k in ("file_path", "symbol_name", "category")):
+        computed = compute_tombstone_hash(
+            file_path=str(compact["file_path"]),
+            symbol_name=str(compact["symbol_name"]),
+            category=str(compact["category"]),
+            ast_kind=compact.get("ast_kind"),
+        )
+        compact["signature_hash"] = computed["signature_hash"]
+        compact.setdefault("canonical_key", computed["canonical_key"])
+
+    extra_keys = set(item.keys()) - set(allowed_fields)
+    was_pruned = bool(extra_keys or cleaned_blank)
+    if extra_keys and "evidence_sha256" not in compact:
+        compact["evidence_sha256"] = _sha256_canonical_json({k: item[k] for k in sorted(extra_keys)})
+
+    return compact, was_pruned
+
+
+def _compact_exhausted_entry(item: Any) -> Tuple[Any, bool]:
+    """
+    Preserves all exhausted implementation finding identifiers and suppression hashes
+    while bounding verbose failure logs/reasons.
+    """
+    if isinstance(item, str):
+        s = item.strip()
+        return (s if s else None), False
+    if not isinstance(item, dict):
+        return None, True
+
+    allowed_fields = (
+        "finding_id",
+        "file_path",
+        "symbol_name",
+        "category",
+        "signature_hash",
+        "ast_kind",
+        "outcome",
+        "attempts",
+        "reason",
+        "evidence_sha256",
+    )
+    compact: Dict[str, Any] = {}
+    was_pruned = False
+    for k in allowed_fields:
+        if k in item and item[k] is not None:
+            val = item[k]
+            if k == "reason" and isinstance(val, str) and len(val.encode("utf-8")) > 256:
+                compact["evidence_sha256"] = hashlib.sha256(val.encode("utf-8")).hexdigest()
+                val = _truncate_utf8_bytes(val, 256)
+                was_pruned = True
+            elif k == "evidence_sha256":
+                if not str(val).strip() or "evidence_sha256" in compact:
+                    continue
+                val = str(val).strip()
+            compact[k] = val
+
+    extra_keys = set(item.keys()) - set(allowed_fields)
+    if extra_keys:
+        was_pruned = True
+        compact.setdefault("evidence_sha256", _sha256_canonical_json({k: item[k] for k in sorted(extra_keys)}))
+
+    return compact, was_pruned
+
+
+def _compact_regression_matrix_entry(item: Any) -> Tuple[Any, bool]:
+    if isinstance(item, str):
+        s = item.strip()
+        return (s if s else None), False
+    if not isinstance(item, dict):
+        return None, True
+
+    allowed_fields = ("test_identifier", "test_type", "command")
+    compact: Dict[str, Any] = {}
+    for k in allowed_fields:
+        if k in item and item[k] is not None:
+            compact[k] = str(item[k])
+    extra_keys = set(item.keys()) - set(allowed_fields)
+    return compact, bool(extra_keys)
+
+
+def _validate_workflow_state_types(state: Dict[str, Any]) -> Optional[str]:
+    """
+    Validates structural container types for v2 tripartite tiers and known episodic
+    list fields (both under episodic_memory and at v1 top level). Fails closed on
+    corrupt non-dict tiers or non-list episodic arrays.
+    """
+    for tier_key in ("semantic_memory", "episodic_memory", "working_state"):
+        if tier_key in state and state[tier_key] is not None and not isinstance(state[tier_key], dict):
+            return (
+                f"Invalid '{tier_key}': expected JSON object (dict) or null, "
+                f"got {type(state[tier_key]).__name__}"
+            )
+
+    episodic = state.get("episodic_memory")
+    if isinstance(episodic, dict):
+        for field in _EPISODIC_LIST_FIELDS + ("historical_execution_digests",):
+            if field in episodic and episodic[field] is not None and not isinstance(episodic[field], list):
+                return (
+                    f"Invalid 'episodic_memory.{field}': expected list or null, "
+                    f"got {type(episodic[field]).__name__}"
+                )
+
+    v1_list_fields = _EPISODIC_LIST_FIELDS + (
+        "cumulative_resolved_findings",
+        "patch_history",
+        "canonical_patch_hashes",
+    )
+    for field in v1_list_fields:
+        if field in state and state[field] is not None and not isinstance(state[field], list):
+            return (
+                f"Invalid '{field}': expected list or null, "
+                f"got {type(state[field]).__name__}"
+            )
+
+    return None
+
+
+def _extract_patch_history_from_state(data: Dict[str, Any]) -> Tuple[List[str], Optional[str]]:
+    """
+    Extracts patch oscillation history from either v2.0.0 tripartite state
+    (episodic_memory.cumulative_patch_hashes) or legacy v1 flat state
+    (patch_history / canonical_patch_hashes / cumulative_patch_hashes).
+    Returns (history_list, error_message_or_None).
+    """
+    type_err = _validate_workflow_state_types(data)
+    if type_err:
+        return [], type_err
+
+    episodic = data.get("episodic_memory")
+    if isinstance(episodic, dict) and "cumulative_patch_hashes" in episodic:
+        raw_hist = episodic["cumulative_patch_hashes"]
+        if raw_hist is None:
+            return [], None
+        if isinstance(raw_hist, list):
+            return raw_hist, None
+        return [], f"Invalid 'episodic_memory.cumulative_patch_hashes' in history file: expected list or null, got {type(raw_hist).__name__}"
+
+    for key in ("cumulative_patch_hashes", "patch_history", "canonical_patch_hashes"):
+        if key in data:
+            raw_hist = data[key]
+            if raw_hist is None:
+                return [], None
+            if isinstance(raw_hist, list):
+                return raw_hist, None
+            return [], f"Invalid '{key}' in history file: expected list or null, got {type(raw_hist).__name__}"
+
+    return [], None
+
+
+def migrate_workflow_state_v1_to_v2(
+    state: Dict[str, Any]
+) -> Tuple[Dict[str, Any], bool, Dict[str, Any]]:
+    """
+    Deterministically migrates a legacy v1 flat .workflow_state.json payload (or normalizes
+    a partial v2 payload) into the canonical v2.0.0 tripartite memory schema:
+      - semantic_memory
+      - episodic_memory
+      - working_state
+    Preserves all active tombstones, resolved findings, exhausted findings, patch hashes,
+    git HEAD/branch anchors, token spend, and convergence metrics.
+
+    Returns (v2_state, migrated_from_v1, extra_prunable_blobs).
+    """
+    type_err = _validate_workflow_state_types(state)
+    if type_err:
+        raise ValueError(type_err)
+
+    is_already_v2 = (
+        isinstance(state.get("state_version"), str)
+        and state.get("state_version", "").startswith("2.")
+        and isinstance(state.get("semantic_memory"), dict)
+        and isinstance(state.get("episodic_memory"), dict)
+        and isinstance(state.get("working_state"), dict)
+    )
+    migrated_from_v1 = not is_already_v2
+
+    raw_sem = state.get("semantic_memory") if isinstance(state.get("semantic_memory"), dict) else {}
+    raw_epi = state.get("episodic_memory") if isinstance(state.get("episodic_memory"), dict) else {}
+    raw_wrk = state.get("working_state") if isinstance(state.get("working_state"), dict) else {}
+
+    extra_prunable: Dict[str, Any] = {}
+
+    # Top-level git & iteration metadata
+    active_git_head = str(
+        state.get("active_git_head")
+        or raw_wrk.get("active_git_head")
+        or ""
+    ).strip()
+    iteration_start_head = str(
+        state.get("iteration_start_head")
+        or raw_wrk.get("iteration_start_head")
+        or active_git_head
+    ).strip()
+    integration_branch = str(
+        state.get("integration_branch")
+        or raw_wrk.get("integration_branch")
+        or "workflow/candidate-fixes"
+    ).strip()
+    target_branch = str(
+        state.get("target_branch")
+        or raw_wrk.get("target_branch")
+        or ""
+    ).strip()
+
+    raw_conv_existing = (
+        raw_wrk.get("convergence_metrics")
+        if isinstance(raw_wrk.get("convergence_metrics"), dict)
+        else (state.get("convergence_metrics") if isinstance(state.get("convergence_metrics"), dict) else {})
+    )
+    iter_candidates = [
+        _safe_int(state.get("iteration_index"), 0),
+        _safe_int(state.get("iteration_completed"), 0),
+        _safe_int(raw_conv_existing.get("iterations_completed"), 0),
+    ]
+    iteration_index = max(0, max(iter_candidates))
+
+    # --- Tier 1: semantic_memory ---
+    ast_manifest = str(
+        raw_sem.get("ast_cache_manifest")
+        or state.get("ast_cache_manifest")
+        or ".agent_harness/ast_cache/manifest.json"
+    ).strip()
+    global_symbol_count = max(0, _safe_int(
+        raw_sem.get("global_symbol_count", state.get("global_symbol_count", 0)),
+        0
+    ))
+    raw_langs = raw_sem.get("indexed_languages", state.get("indexed_languages", []))
+    indexed_languages = sorted(set(
+        str(lang).strip().lower()
+        for lang in (raw_langs if isinstance(raw_langs, list) else [])
+        if lang is not None and str(lang).strip()
+    ))
+    semantic_memory: Dict[str, Any] = {
+        "ast_cache_manifest": ast_manifest,
+        "global_symbol_count": global_symbol_count,
+        "indexed_languages": indexed_languages,
+    }
+    if isinstance(raw_sem.get("ast_snapshot_sha256"), str) and raw_sem["ast_snapshot_sha256"].strip():
+        semantic_memory["ast_snapshot_sha256"] = raw_sem["ast_snapshot_sha256"].strip()
+    sem_known = {"ast_cache_manifest", "global_symbol_count", "indexed_languages", "ast_snapshot_sha256"}
+    for k, v in raw_sem.items():
+        if k not in sem_known:
+            extra_prunable[f"semantic_memory.{k}"] = v
+
+    # --- Tier 2: episodic_memory ---
+    raw_resolved: List[Any] = []
+    for candidate_list in (
+        raw_epi.get("resolved_findings"),
+        state.get("cumulative_resolved_findings"),
+        state.get("resolved_findings"),
+    ):
+        if isinstance(candidate_list, list):
+            raw_resolved.extend(candidate_list)
+
+    raw_tombstones: List[Any] = []
+    for candidate_list in (
+        raw_epi.get("unverified_tombstones"),
+        state.get("unverified_tombstones"),
+    ):
+        if isinstance(candidate_list, list):
+            raw_tombstones.extend(candidate_list)
+
+    raw_exhausted: List[Any] = []
+    for candidate_list in (
+        raw_epi.get("exhausted_implementation_findings"),
+        state.get("exhausted_implementation_findings"),
+    ):
+        if isinstance(candidate_list, list):
+            raw_exhausted.extend(candidate_list)
+
+    # Prefer v2 cumulative_patch_hashes when present; fall back to v1 patch_history / canonical_patch_hashes
+    raw_patches: List[Any] = []
+    if isinstance(raw_epi.get("cumulative_patch_hashes"), list) and raw_epi["cumulative_patch_hashes"]:
+        raw_patches = list(raw_epi["cumulative_patch_hashes"])
+    else:
+        for key in ("cumulative_patch_hashes", "patch_history", "canonical_patch_hashes"):
+            if isinstance(state.get(key), list) and state[key]:
+                raw_patches = list(state[key])
+                break
+
+    raw_matrix: List[Any] = []
+    if isinstance(raw_epi.get("active_regression_test_matrix"), list) and raw_epi["active_regression_test_matrix"]:
+        raw_matrix = list(raw_epi["active_regression_test_matrix"])
+    elif isinstance(state.get("active_regression_test_matrix"), list):
+        raw_matrix = list(state["active_regression_test_matrix"])
+
+    existing_matrix_checksum = str(
+        raw_epi.get("regression_test_matrix_checksum")
+        or state.get("regression_test_matrix_checksum")
+        or ""
+    ).strip()
+
+    existing_digests = raw_epi.get("historical_execution_digests")
+    historical_digests: List[Dict[str, Any]] = [
+        d for d in (existing_digests if isinstance(existing_digests, list) else [])
+        if isinstance(d, dict) and d.get("sha256")
+    ]
+
+    episodic_memory: Dict[str, Any] = {
+        "resolved_findings": raw_resolved,
+        "unverified_tombstones": raw_tombstones,
+        "exhausted_implementation_findings": raw_exhausted,
+        "cumulative_patch_hashes": raw_patches,
+        "active_regression_test_matrix": raw_matrix,
+        "regression_test_matrix_checksum": existing_matrix_checksum,
+        "historical_execution_digests": historical_digests,
+    }
+    if isinstance(raw_epi.get("archived_history_sha256"), str) and raw_epi["archived_history_sha256"].strip():
+        episodic_memory["archived_history_sha256"] = raw_epi["archived_history_sha256"].strip()
+    raw_archived_entries_cnt = raw_epi.get("archived_entries_count")
+    if isinstance(raw_archived_entries_cnt, int) and not isinstance(raw_archived_entries_cnt, bool) and raw_archived_entries_cnt >= 0:
+        episodic_memory["archived_entries_count"] = raw_archived_entries_cnt
+
+    if isinstance(raw_epi.get("archived_resolved_sha256"), str) and raw_epi["archived_resolved_sha256"].strip():
+        episodic_memory["archived_resolved_sha256"] = raw_epi["archived_resolved_sha256"].strip()
+    raw_archived_resolved_cnt = raw_epi.get("archived_resolved_count")
+    if isinstance(raw_archived_resolved_cnt, int) and not isinstance(raw_archived_resolved_cnt, bool) and raw_archived_resolved_cnt >= 0:
+        episodic_memory["archived_resolved_count"] = raw_archived_resolved_cnt
+
+    raw_archived_patch_pruned = raw_epi.get("archived_patch_hashes_pruned")
+    if isinstance(raw_archived_patch_pruned, int) and not isinstance(raw_archived_patch_pruned, bool) and raw_archived_patch_pruned >= 0:
+        episodic_memory["archived_patch_hashes_pruned"] = raw_archived_patch_pruned
+
+    if not raw_matrix:
+        raw_matrix_cnt = raw_epi.get("regression_test_matrix_count")
+        if isinstance(raw_matrix_cnt, int) and not isinstance(raw_matrix_cnt, bool) and raw_matrix_cnt >= 0:
+            episodic_memory["regression_test_matrix_count"] = raw_matrix_cnt
+
+    epi_known = {
+        "resolved_findings",
+        "unverified_tombstones",
+        "exhausted_implementation_findings",
+        "cumulative_patch_hashes",
+        "active_regression_test_matrix",
+        "regression_test_matrix_checksum",
+        "historical_execution_digests",
+        "archived_history_sha256",
+        "archived_entries_count",
+        "archived_resolved_sha256",
+        "archived_resolved_count",
+        "archived_patch_hashes_pruned",
+        "regression_test_matrix_count",
+    }
+    for k, v in raw_epi.items():
+        if k not in epi_known:
+            extra_prunable[f"episodic_memory.{k}"] = v
+
+    # --- Tier 3: working_state ---
+    raw_spend = raw_wrk.get("token_spend") if isinstance(raw_wrk.get("token_spend"), dict) else {}
+    raw_cost = state.get("cumulative_cost") if isinstance(state.get("cumulative_cost"), dict) else {}
+    prompt_tokens = max(0, _safe_int(raw_spend.get("prompt_tokens", 0), 0))
+    completion_tokens = max(0, _safe_int(raw_spend.get("completion_tokens", 0), 0))
+    tokens_consumed = max(
+        0,
+        _safe_int(
+            raw_spend.get("tokens_consumed", raw_cost.get("tokens_consumed", 0)),
+            0
+        )
+    )
+    if tokens_consumed == 0 and (prompt_tokens + completion_tokens) > 0:
+        tokens_consumed = prompt_tokens + completion_tokens
+    financial_spend_usd = max(
+        0.0,
+        round(
+            _safe_float(
+                raw_spend.get("financial_spend_usd", raw_cost.get("financial_spend_usd", 0.0)),
+                0.0
+            ),
+            6
+        )
+    )
+
+    convergence_metrics: Dict[str, Any] = {}
+    for k, v in raw_conv_existing.items():
+        if isinstance(v, float) and not math.isfinite(v):
+            raise ValueError(f"Non-finite float in 'working_state.convergence_metrics.{k}': {v!r}")
+        if isinstance(v, (bool, int, float)):
+            convergence_metrics[k] = v
+        elif isinstance(v, str):
+            if len(v.encode("utf-8")) <= 256:
+                convergence_metrics[k] = v
+            else:
+                convergence_metrics[k] = _truncate_utf8_bytes(v, 256)
+                extra_prunable[f"working_state.convergence_metrics.{k}"] = v
+        else:
+            extra_prunable[f"working_state.convergence_metrics.{k}"] = v
+
+    convergence_metrics.setdefault("oscillation_detected", False)
+    convergence_metrics["iterations_completed"] = iteration_index
+
+    working_state: Dict[str, Any] = {
+        "active_phase": str(raw_wrk.get("active_phase") or state.get("active_phase") or "INITIALIZED").strip(),
+        "active_domain": str(raw_wrk.get("active_domain") or state.get("active_domain") or "global").strip(),
+        "token_spend": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "tokens_consumed": tokens_consumed,
+            "financial_spend_usd": financial_spend_usd,
+        },
+        "convergence_metrics": convergence_metrics,
+    }
+    if target_branch:
+        working_state["target_branch"] = target_branch
+
+    wrk_known = {
+        "active_phase",
+        "active_domain",
+        "target_branch",
+        "token_spend",
+        "convergence_metrics",
+        "active_git_head",
+        "iteration_start_head",
+        "integration_branch",
+    }
+    for k, v in raw_wrk.items():
+        if k not in wrk_known:
+            extra_prunable[f"working_state.{k}"] = v
+
+    # Collect unknown/verbose top-level keys (e.g. iteration_history, turns, test_outputs, error_logs)
+    top_known = {
+        "$schema",
+        "state_version",
+        "iteration_index",
+        "iteration_completed",
+        "active_git_head",
+        "iteration_start_head",
+        "integration_branch",
+        "target_branch",
+        "semantic_memory",
+        "episodic_memory",
+        "working_state",
+        "ast_cache_manifest",
+        "global_symbol_count",
+        "indexed_languages",
+        "cumulative_resolved_findings",
+        "resolved_findings",
+        "unverified_tombstones",
+        "exhausted_implementation_findings",
+        "patch_history",
+        "canonical_patch_hashes",
+        "cumulative_patch_hashes",
+        "active_regression_test_matrix",
+        "regression_test_matrix_checksum",
+        "cumulative_cost",
+        "convergence_metrics",
+        "active_phase",
+        "active_domain",
+    }
+    for k, v in state.items():
+        if k not in top_known:
+            extra_prunable[k] = v
+
+    v2_state: Dict[str, Any] = {
+        "state_version": STATE_SCHEMA_VERSION,
+        "iteration_index": iteration_index,
+        "active_git_head": active_git_head,
+        "iteration_start_head": iteration_start_head,
+        "integration_branch": integration_branch,
+        "semantic_memory": semantic_memory,
+        "episodic_memory": episodic_memory,
+        "working_state": working_state,
+    }
+    if target_branch and "target_branch" in state:
+        v2_state["target_branch"] = target_branch
+
+    return v2_state, migrated_from_v1, extra_prunable
+
+
+def _roll_historical_digests(
+    episodic_memory: Dict[str, Any],
+    new_digests: List[Dict[str, Any]],
+    max_entries: int = MAX_RETAINED_EXECUTION_DIGESTS
+) -> None:
+    """
+    Appends new SHA-256 execution digests and rolls older entries beyond max_entries
+    into a deterministic chained 'archived_history_sha256' so history never grows unbounded.
+    """
+    existing = episodic_memory.get("historical_execution_digests")
+    combined: List[Dict[str, Any]] = list(existing) if isinstance(existing, list) else []
+    combined.extend(new_digests)
+
+    if max_entries <= 0:
+        if combined:
+            prev_chain = str(episodic_memory.get("archived_history_sha256") or "")
+            prev_count = _safe_int(episodic_memory.get("archived_entries_count", 0), 0)
+            chain_input = {"previous": prev_chain, "overflow": combined}
+            episodic_memory["archived_history_sha256"] = _sha256_canonical_json(chain_input)
+            episodic_memory["archived_entries_count"] = prev_count + len(combined)
+        episodic_memory["historical_execution_digests"] = []
+        return
+
+    if len(combined) > max_entries:
+        overflow = combined[:-max_entries]
+        kept = combined[-max_entries:]
+        prev_chain = str(episodic_memory.get("archived_history_sha256") or "")
+        prev_count = _safe_int(episodic_memory.get("archived_entries_count", 0), 0)
+        chain_input = {"previous": prev_chain, "overflow": overflow}
+        episodic_memory["archived_history_sha256"] = _sha256_canonical_json(chain_input)
+        episodic_memory["archived_entries_count"] = prev_count + len(overflow)
+        episodic_memory["historical_execution_digests"] = kept
+    else:
+        episodic_memory["historical_execution_digests"] = combined
+
+
+def _roll_older_resolved_findings(
+    v2_state: Dict[str, Any],
+    epi: Dict[str, Any],
+    conv: Dict[str, Any],
+    target_bytes: int,
+    indent: Optional[int],
+) -> Optional[bytes]:
+    """
+    Rolls older resolved_findings into deterministic chained archived_resolved_sha256
+    and archived_resolved_count while keeping the most recent resolved IDs and
+    keeping convergence_metrics.total_resolved accurate. Returns updated encoded bytes
+    if archival reduced size, or None if skipped.
+    """
+    resolved = epi.get("resolved_findings") or []
+    if len(resolved) <= 1:
+        return None
+
+    k_floor = min(len(resolved), 10) if len(resolved) > 10 else 1
+    prev_res_sha = str(epi.get("archived_resolved_sha256") or "")
+    prev_res_cnt = _safe_int(epi.get("archived_resolved_count", 0), 0)
+
+    def _try_keep(k: int, try_indent: Optional[int]) -> bytes:
+        archived_slice = resolved[:-k] if k > 0 else resolved
+        epi["resolved_findings"] = resolved[-k:] if k > 0 else []
+        epi["archived_resolved_sha256"] = _sha256_canonical_json({
+            "previous": prev_res_sha,
+            "archived_resolved": archived_slice,
+        })
+        epi["archived_resolved_count"] = prev_res_cnt + len(archived_slice)
+        conv["total_resolved"] = len(epi["resolved_findings"]) + epi["archived_resolved_count"]
+        return _serialize_json_bytes(v2_state, indent=try_indent)
+
+    def _restore() -> None:
+        epi["resolved_findings"] = resolved
+        if prev_res_sha:
+            epi["archived_resolved_sha256"] = prev_res_sha
+        else:
+            epi.pop("archived_resolved_sha256", None)
+        if prev_res_cnt > 0:
+            epi["archived_resolved_count"] = prev_res_cnt
+        else:
+            epi.pop("archived_resolved_count", None)
+        conv["total_resolved"] = len(resolved) + prev_res_cnt
+
+    if indent is not None:
+        compact_all = _serialize_json_bytes(v2_state, indent=None)
+        probe_floor = _try_keep(k_floor, indent)
+        _restore()
+        if len(probe_floor) > target_bytes and len(compact_all) <= target_bytes:
+            return None
+        eval_indent: Optional[int] = indent if len(probe_floor) <= target_bytes else None
+    else:
+        eval_indent = None
+
+    baseline_at_eval = _serialize_json_bytes(v2_state, indent=eval_indent)
+    if len(baseline_at_eval) <= target_bytes:
+        return None
+
+    probe_floor_eval = _try_keep(k_floor, eval_indent)
+    if len(probe_floor_eval) <= target_bytes:
+        lo, hi = k_floor, len(resolved) - 1
+        best_k = k_floor
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = _try_keep(mid, eval_indent)
+            if len(cand) <= target_bytes:
+                best_k = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        _try_keep(best_k, indent)
+        return _serialize_json_bytes(v2_state, indent=indent)
+
+    if k_floor > 1:
+        probe_1 = _try_keep(1, eval_indent)
+        if len(probe_1) <= target_bytes:
+            lo, hi = 1, k_floor - 1
+            best_k = 1
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                cand = _try_keep(mid, eval_indent)
+                if len(cand) <= target_bytes:
+                    best_k = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            _try_keep(best_k, indent)
+            return _serialize_json_bytes(v2_state, indent=indent)
+
+    compact_floor = _try_keep(k_floor, None)
+    if len(compact_floor) < len(baseline_at_eval):
+        _try_keep(k_floor, indent)
+        return _serialize_json_bytes(v2_state, indent=indent)
+
+    _restore()
+    return None
+
+
+def compact_workflow_state(
+    state_path: str,
+    threshold_bytes: int = STATE_COMPACTION_THRESHOLD_BYTES,
+    target_bytes: int = STATE_COMPACTION_TARGET_BYTES,
+    force: bool = False,
+    max_patch_hashes: int = MAX_RETAINED_PATCH_HASHES,
+    dry_run: bool = False
+) -> Dict[str, Any]:
+    """
+    Deterministically compacts .workflow_state.json when its serialized size exceeds
+    threshold_bytes (default 256 KB) or when force=True:
+      1. Migrates legacy v1 flat state into v2.0.0 tripartite memory tiers.
+      2. Prunes verbose historical test outputs, error logs, and iteration turns into
+         SHA-256 execution checksums.
+      3. Retains only the last max_patch_hashes (default 3) oscillation hashes in
+         episodic_memory.cumulative_patch_hashes.
+      4. Prunes resolved finding diffs/details to compact IDs + commit hashes.
+      5. Enforces bounded output <= target_bytes (default 100 KB) via progressive
+         pruning of non-essential payloads while strictly preserving ALL active
+         tombstones, exhausted findings, git HEAD anchors, token spend, and
+         convergence metrics.
+      6. Atomically replaces state_path on disk (tempfile + flush + fsync + os.replace).
+    """
+    if not isinstance(threshold_bytes, int) or isinstance(threshold_bytes, bool) or threshold_bytes < 0:
+        return {"status": "ERROR", "error": f"Invalid threshold_bytes: expected integer >= 0, got {threshold_bytes!r}"}
+    if not isinstance(target_bytes, int) or isinstance(target_bytes, bool) or target_bytes <= 0:
+        return {"status": "ERROR", "error": f"Invalid target_bytes: expected integer > 0, got {target_bytes!r}"}
+    if not isinstance(max_patch_hashes, int) or isinstance(max_patch_hashes, bool) or max_patch_hashes < 1:
+        return {"status": "ERROR", "error": f"Invalid max_patch_hashes: expected integer >= 1, got {max_patch_hashes!r}"}
+    if not isinstance(force, bool):
+        return {"status": "ERROR", "error": f"Invalid force: expected bool, got {type(force).__name__}"}
+    if not isinstance(dry_run, bool):
+        return {"status": "ERROR", "error": f"Invalid dry_run: expected bool, got {type(dry_run).__name__}"}
+
+    if not state_path or not os.path.isfile(state_path):
+        return {"status": "ERROR", "error": f"Workflow state file not found: {state_path}"}
+
+    try:
+        with open(state_path, "rb") as f:
+            raw_bytes = f.read()
+    except OSError as e:
+        return {"status": "ERROR", "error": f"Failed to read workflow state file '{state_path}': {e}"}
+
+    before_bytes = len(raw_bytes)
+    try:
+        raw_text = raw_bytes.decode("utf-8-sig")
+        raw_data = json.loads(raw_text, parse_constant=_reject_non_finite_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as e:
+        return {"status": "ERROR", "error": f"Corrupt JSON in workflow state file '{state_path}': {e}"}
+
+    if not isinstance(raw_data, dict):
+        return {
+            "status": "ERROR",
+            "error": f"Invalid workflow state root in '{state_path}': expected JSON object (dict), got {type(raw_data).__name__}"
+        }
+
+    type_err = _validate_workflow_state_types(raw_data)
+    if type_err:
+        return {"status": "ERROR", "error": type_err}
+
+    needs_compaction = bool(force or (before_bytes > threshold_bytes))
+    if not needs_compaction:
+        epi = raw_data.get("episodic_memory") if isinstance(raw_data.get("episodic_memory"), dict) else {}
+        tomb_list = epi.get("unverified_tombstones") if "unverified_tombstones" in epi else raw_data.get("unverified_tombstones")
+        res_list = epi.get("resolved_findings") if "resolved_findings" in epi else raw_data.get("cumulative_resolved_findings", raw_data.get("resolved_findings"))
+        exh_list = epi.get("exhausted_implementation_findings") if "exhausted_implementation_findings" in epi else raw_data.get("exhausted_implementation_findings")
+        hist_list, _ = _extract_patch_history_from_state(raw_data)
+        return {
+            "status": "SKIPPED",
+            "compacted": False,
+            "migrated_from_v1": False,
+            "state_path": state_path,
+            "state_version": str(raw_data.get("state_version") or "1.0.0"),
+            "before_bytes": before_bytes,
+            "after_bytes": before_bytes,
+            "threshold_bytes": threshold_bytes,
+            "target_bytes": target_bytes,
+            "bytes_saved": 0,
+            "within_target_budget": before_bytes <= target_bytes,
+            "preserved_tombstones": len(tomb_list) if isinstance(tomb_list, list) else 0,
+            "preserved_resolved_findings": len(res_list) if isinstance(res_list, list) else 0,
+            "preserved_exhausted_findings": len(exh_list) if isinstance(exh_list, list) else 0,
+            "retained_patch_hashes": len(hist_list),
+            "pruned_sections": [],
+            "dry_run": bool(dry_run),
+        }
+
+    # --- Pass 1: Migrate to v2 & Deterministic Pruning ---
+    try:
+        v2_state, migrated_from_v1, extra_prunable = migrate_workflow_state_v1_to_v2(raw_data)
+        epi = v2_state["episodic_memory"]
+        wrk = v2_state["working_state"]
+        pruned_sections: List[str] = []
+        new_digests: List[Dict[str, Any]] = []
+
+        # 1a. Hash and prune verbose extra sections / iteration turn logs
+        for key in sorted(extra_prunable.keys()):
+            blob = extra_prunable[key]
+            blob_bytes = len(json.dumps(
+                blob,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8"))
+            pruned_sections.append(key)
+            digest_entry: Dict[str, Any] = {
+                "source": key,
+                "sha256": _sha256_canonical_json(blob),
+                "pruned_bytes": blob_bytes,
+            }
+            if isinstance(blob, list):
+                digest_entry["item_count"] = len(blob)
+            new_digests.append(digest_entry)
+
+        # 1b. Deduplicate and compact resolved_findings (prune verbose diffs to commit hashes)
+        compacted_resolved: List[Any] = []
+        seen_resolved_ids: Dict[str, int] = {}
+        resolved_had_pruning = False
+        for item in epi["resolved_findings"]:
+            c_item, was_pruned = _compact_resolved_finding(item)
+            if was_pruned:
+                resolved_had_pruning = True
+            if c_item is None:
+                continue
+            if isinstance(c_item, str):
+                base_id = c_item.split("@", 1)[0].strip()
+                dedup_key = base_id or c_item
+            else:
+                dedup_key = c_item.get("finding_id") or c_item.get("commit_hash") or _sha256_canonical_json(c_item)
+            if dedup_key in seen_resolved_ids:
+                idx = seen_resolved_ids[dedup_key]
+                existing_entry = compacted_resolved[idx]
+                # Upgrade bare string ID to richer dict or id@commit string if available
+                if isinstance(existing_entry, str) and isinstance(c_item, dict):
+                    compacted_resolved[idx] = c_item
+                elif isinstance(existing_entry, str) and isinstance(c_item, str) and "@" in c_item and "@" not in existing_entry:
+                    compacted_resolved[idx] = c_item
+            else:
+                seen_resolved_ids[dedup_key] = len(compacted_resolved)
+                compacted_resolved.append(c_item)
+        epi["resolved_findings"] = compacted_resolved
+        if resolved_had_pruning:
+            pruned_sections.append("episodic_memory.resolved_findings.verbose_details")
+
+        # 1c. Preserve ALL active unverified tombstones (deduplicated by signature_hash / canonical_key)
+        compacted_tombstones: List[Any] = []
+        seen_tombstones: Set[str] = set()
+        tombstones_had_pruning = False
+        for item in epi["unverified_tombstones"]:
+            c_item, was_pruned = _compact_tombstone_entry(item)
+            if was_pruned:
+                tombstones_had_pruning = True
+            if c_item is None:
+                continue
+            if isinstance(c_item, dict):
+                t_key = str(c_item.get("signature_hash") or c_item.get("canonical_key") or _sha256_canonical_json(c_item))
+            else:
+                t_key = str(c_item)
+            if t_key not in seen_tombstones:
+                seen_tombstones.add(t_key)
+                compacted_tombstones.append(c_item)
+        epi["unverified_tombstones"] = compacted_tombstones
+        if tombstones_had_pruning:
+            pruned_sections.append("episodic_memory.unverified_tombstones.verbose_attachments")
+
+        # 1d. Preserve ALL exhausted implementation findings
+        compacted_exhausted: List[Any] = []
+        seen_exhausted: Set[str] = set()
+        exhausted_had_pruning = False
+        for item in epi["exhausted_implementation_findings"]:
+            c_item, was_pruned = _compact_exhausted_entry(item)
+            if was_pruned:
+                exhausted_had_pruning = True
+            if c_item is None:
+                continue
+            if isinstance(c_item, dict):
+                e_key = f"{c_item.get('finding_id', '')}::{c_item.get('signature_hash', '')}"
+                if e_key == "::":
+                    e_key = _sha256_canonical_json(c_item)
+            else:
+                e_key = str(c_item)
+            if e_key not in seen_exhausted:
+                seen_exhausted.add(e_key)
+                compacted_exhausted.append(c_item)
+        epi["exhausted_implementation_findings"] = compacted_exhausted
+        if exhausted_had_pruning:
+            pruned_sections.append("episodic_memory.exhausted_implementation_findings.verbose_attachments")
+
+        # 1e. Retain only the last max_patch_hashes (default 3) oscillation hashes
+        normalized_hashes: List[str] = []
+        for raw_h in epi["cumulative_patch_hashes"]:
+            nh = _normalize_patch_hash_entry(raw_h)
+            if nh:
+                normalized_hashes.append(nh)
+        prev_pruned_patches = _safe_int(epi.get("archived_patch_hashes_pruned", 0), 0)
+        total_hashes_before = len(normalized_hashes)
+        pruned_this_round = 0
+        if total_hashes_before > max_patch_hashes:
+            pruned_hashes = normalized_hashes[:-max_patch_hashes]
+            pruned_this_round = len(pruned_hashes)
+            new_digests.append({
+                "source": "episodic_memory.cumulative_patch_hashes.pruned",
+                "sha256": _sha256_canonical_json(pruned_hashes),
+                "item_count": pruned_this_round,
+                "pruned_bytes": len(json.dumps(pruned_hashes, allow_nan=False).encode("utf-8")),
+            })
+            pruned_sections.append("episodic_memory.cumulative_patch_hashes")
+        epi["cumulative_patch_hashes"] = normalized_hashes[-max_patch_hashes:]
+        cumulative_pruned_patches = prev_pruned_patches + pruned_this_round
+        if cumulative_pruned_patches > 0:
+            epi["archived_patch_hashes_pruned"] = cumulative_pruned_patches
+
+        # 1f. Compact regression test matrix and compute deterministic checksum
+        compacted_matrix: List[Any] = []
+        seen_matrix_ids: Set[str] = set()
+        matrix_had_pruning = False
+        for item in epi["active_regression_test_matrix"]:
+            c_item, was_pruned = _compact_regression_matrix_entry(item)
+            if was_pruned:
+                matrix_had_pruning = True
+            if c_item is None:
+                continue
+            m_key = c_item if isinstance(c_item, str) else (c_item.get("test_identifier") or _sha256_canonical_json(c_item))
+            if m_key not in seen_matrix_ids:
+                seen_matrix_ids.add(m_key)
+                compacted_matrix.append(c_item)
+        epi["active_regression_test_matrix"] = compacted_matrix
+        if compacted_matrix:
+            epi["regression_test_matrix_checksum"] = _sha256_canonical_json(compacted_matrix)
+        if matrix_had_pruning:
+            pruned_sections.append("episodic_memory.active_regression_test_matrix.verbose_outputs")
+
+        # 1g. Roll execution digests with bounded tail
+        _roll_historical_digests(epi, new_digests, max_entries=MAX_RETAINED_EXECUTION_DIGESTS)
+
+        # 1h. Refresh convergence_metrics summary counts while preserving all existing metrics
+        conv = wrk["convergence_metrics"]
+        conv["iterations_completed"] = v2_state["iteration_index"]
+        archived_resolved_count = _safe_int(epi.get("archived_resolved_count", 0), 0)
+        conv["total_resolved"] = len(epi["resolved_findings"]) + archived_resolved_count
+        conv["total_unverified_tombstones"] = len(epi["unverified_tombstones"])
+        conv["total_exhausted"] = len(epi["exhausted_implementation_findings"])
+        cumulative_seen_patches = cumulative_pruned_patches + len(epi["cumulative_patch_hashes"])
+        if cumulative_seen_patches > 0:
+            conv["total_patch_hashes_seen"] = max(
+                _safe_int(conv.get("total_patch_hashes_seen", 0), 0),
+                cumulative_seen_patches,
+            )
+
+        # --- Pass 2: Progressive Bounded Pruning to Guarantee <= target_bytes (100 KB) ---
+        indent: Optional[int] = 2
+        encoded = _serialize_json_bytes(v2_state, indent=indent)
+
+        # Step 2a: Collapse rolling digest list into single chained SHA-256
+        if len(encoded) > target_bytes and epi.get("historical_execution_digests"):
+            _roll_historical_digests(epi, [], max_entries=0)
+            pruned_sections.append("episodic_memory.historical_execution_digests.collapsed")
+            encoded = _serialize_json_bytes(v2_state, indent=indent)
+
+        # Step 2b: Drop resolved_files/diff_sha256 from resolved_findings (commit_hash suffices via git show)
+        if len(encoded) > target_bytes and epi["resolved_findings"]:
+            trimmed_resolved: List[Any] = []
+            for entry in epi["resolved_findings"]:
+                if isinstance(entry, dict):
+                    minimal: Dict[str, Any] = {}
+                    if entry.get("finding_id"):
+                        minimal["finding_id"] = entry["finding_id"]
+                    if entry.get("commit_hash"):
+                        minimal["commit_hash"] = entry["commit_hash"]
+                    trimmed_resolved.append(minimal if minimal else entry)
+                else:
+                    trimmed_resolved.append(entry)
+            epi["resolved_findings"] = trimmed_resolved
+            pruned_sections.append("episodic_memory.resolved_findings.files_pruned")
+            encoded = _serialize_json_bytes(v2_state, indent=indent)
+
+        # Step 2c: Collapse resolved_findings objects to compact finding_id strings
+        if len(encoded) > target_bytes and epi["resolved_findings"]:
+            id_only: List[str] = []
+            seen_step2c: Dict[str, int] = {}
+            for entry in epi["resolved_findings"]:
+                if isinstance(entry, dict):
+                    fid = str(entry.get("finding_id") or "").strip()
+                    csha = str(entry.get("commit_hash") or "").strip()
+                    if fid and csha:
+                        s_entry = f"{fid}@{csha[:12]}"
+                    elif fid:
+                        s_entry = fid
+                    elif csha:
+                        s_entry = csha[:12]
+                    else:
+                        continue
+                else:
+                    s_entry = str(entry)
+                base = s_entry.split("@", 1)[0].strip() or s_entry
+                if base in seen_step2c:
+                    prev_idx = seen_step2c[base]
+                    if "@" in s_entry and "@" not in id_only[prev_idx]:
+                        id_only[prev_idx] = s_entry
+                else:
+                    seen_step2c[base] = len(id_only)
+                    id_only.append(s_entry)
+            epi["resolved_findings"] = id_only
+            conv["total_resolved"] = len(id_only) + _safe_int(epi.get("archived_resolved_count", 0), 0)
+            pruned_sections.append("episodic_memory.resolved_findings.id_only")
+            encoded = _serialize_json_bytes(v2_state, indent=indent)
+
+        # Step 2d: Collapse regression test matrix list to checksum + count
+        if len(encoded) > target_bytes and epi["active_regression_test_matrix"]:
+            epi["regression_test_matrix_count"] = len(epi["active_regression_test_matrix"])
+            epi["active_regression_test_matrix"] = []
+            pruned_sections.append("episodic_memory.active_regression_test_matrix.checksum_only")
+            encoded = _serialize_json_bytes(v2_state, indent=indent)
+
+        # Step 2e: Strip redundant non-identity fields from tombstones/exhausted and roll extra convergence_metrics
+        if len(encoded) > target_bytes:
+            step2e_updated = False
+            if epi["unverified_tombstones"]:
+                tomb_keep = (
+                    "signature_hash",
+                    "file_path",
+                    "symbol_name",
+                    "category",
+                    "ast_kind",
+                    "suppressed_in_iteration",
+                )
+                stripped_tombs: List[Any] = []
+                tomb_changed = False
+                for t in epi["unverified_tombstones"]:
+                    if isinstance(t, dict):
+                        nt = {k: t[k] for k in tomb_keep if k in t}
+                        if len(nt) != len(t):
+                            tomb_changed = True
+                        stripped_tombs.append(nt)
+                    else:
+                        stripped_tombs.append(t)
+                if tomb_changed:
+                    epi["unverified_tombstones"] = stripped_tombs
+                    pruned_sections.append("episodic_memory.unverified_tombstones.redundant_fields")
+                    step2e_updated = True
+
+            if epi["exhausted_implementation_findings"]:
+                exh_keep = (
+                    "finding_id",
+                    "file_path",
+                    "symbol_name",
+                    "category",
+                    "signature_hash",
+                    "ast_kind",
+                    "outcome",
+                    "attempts",
+                )
+                stripped_exh: List[Any] = []
+                exh_changed = False
+                for e in epi["exhausted_implementation_findings"]:
+                    if isinstance(e, dict):
+                        ne = {k: e[k] for k in exh_keep if k in e}
+                        if len(ne) != len(e):
+                            exh_changed = True
+                        stripped_exh.append(ne)
+                    else:
+                        stripped_exh.append(e)
+                if exh_changed:
+                    epi["exhausted_implementation_findings"] = stripped_exh
+                    pruned_sections.append("episodic_memory.exhausted_implementation_findings.optional_fields")
+                    step2e_updated = True
+
+            extra_conv = {k: conv[k] for k in sorted(conv.keys()) if k not in _CORE_CONVERGENCE_METRIC_KEYS}
+            if extra_conv:
+                prev_chain = str(epi.get("archived_history_sha256") or "")
+                prev_ent_cnt = _safe_int(epi.get("archived_entries_count", 0), 0)
+                epi["archived_history_sha256"] = _sha256_canonical_json({
+                    "previous": prev_chain,
+                    "source": "working_state.convergence_metrics",
+                    "overflow": extra_conv,
+                })
+                epi["archived_entries_count"] = prev_ent_cnt + len(extra_conv)
+                for k in extra_conv:
+                    del conv[k]
+                pruned_sections.append("working_state.convergence_metrics.extra_keys")
+                step2e_updated = True
+
+            if step2e_updated:
+                encoded = _serialize_json_bytes(v2_state, indent=indent)
+
+        # Step 2f: Roll older resolved_findings into archived_resolved_sha256 + count
+        if len(encoded) > target_bytes and epi["resolved_findings"]:
+            rolled_encoded = _roll_older_resolved_findings(
+                v2_state=v2_state,
+                epi=epi,
+                conv=conv,
+                target_bytes=target_bytes,
+                indent=indent,
+            )
+            if rolled_encoded is not None:
+                encoded = rolled_encoded
+                pruned_sections.append("episodic_memory.resolved_findings.archived_older")
+
+        # Step 2g: Switch to compact JSON formatting (no indentation whitespace)
+        if len(encoded) > target_bytes:
+            indent = None
+            encoded = _serialize_json_bytes(v2_state, indent=indent)
+            pruned_sections.append("json.compact_serialization")
+    except (TypeError, ValueError) as e:
+        return {"status": "ERROR", "error": f"Invalid workflow state data during compaction: {e}"}
+
+    after_bytes = len(encoded)
+    if not dry_run:
+        try:
+            after_bytes = _atomic_write_bytes(state_path, encoded)
+        except OSError as e:
+            return {"status": "ERROR", "error": f"Failed to atomically write compacted state '{state_path}': {e}"}
+
+    within_target_budget = after_bytes <= target_bytes
+    status = "COMPACTED" if within_target_budget else "COMPACTED_OVER_BUDGET"
+
+    return {
+        "status": status,
+        "compacted": True,
+        "migrated_from_v1": migrated_from_v1,
+        "state_path": state_path,
+        "state_version": v2_state["state_version"],
+        "before_bytes": before_bytes,
+        "after_bytes": after_bytes,
+        "threshold_bytes": threshold_bytes,
+        "target_bytes": target_bytes,
+        "bytes_saved": before_bytes - after_bytes,
+        "within_target_budget": within_target_budget,
+        "preserved_tombstones": len(epi["unverified_tombstones"]),
+        "preserved_resolved_findings": len(epi["resolved_findings"]),
+        "archived_resolved_count": _safe_int(epi.get("archived_resolved_count", 0), 0),
+        "preserved_exhausted_findings": len(epi["exhausted_implementation_findings"]),
+        "retained_patch_hashes": len(epi["cumulative_patch_hashes"]),
+        "pruned_sections": pruned_sections,
+        "dry_run": bool(dry_run),
     }
 
 
@@ -1041,6 +2348,1611 @@ def get_test_file_checksums(
         result["status"] = "TAMPERED" if tampered_files else "PASSED"
 
     return result
+
+
+# ==============================================================================
+# 6b. Gate 2 120-Second Process-Tree Timeout Guard & Delta Regression Engine
+# ==============================================================================
+
+DEFAULT_TEST_TIMEOUT_SECONDS = 120
+SUPPORTED_TEST_FRAMEWORKS = (
+    "auto",
+    "pytest",
+    "unittest",
+    "jest",
+    "vitest",
+    "dotnet",
+    "cargo",
+    "go",
+)
+
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+
+
+def _strip_ansi(text: str) -> str:
+    """Strips ANSI escape sequences and normalizes CRLF / CR line endings to LF."""
+    if not text:
+        return ""
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    return cleaned.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _decode_maybe_bytes(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="replace")
+    return str(val)
+
+
+def _atomic_write_text(target_path: str, content: str) -> None:
+    """Atomically writes UTF-8 text to target_path via temp file + fsync + os.replace."""
+    abs_path = os.path.abspath(target_path)
+    parent_dir = os.path.dirname(abs_path) or "."
+    os.makedirs(parent_dir, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent_dir,
+            prefix=".de_tmp_",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_f:
+            tmp_path = tmp_f.name
+            tmp_f.write(content)
+            tmp_f.flush()
+            os.fsync(tmp_f.fileno())
+        os.replace(tmp_path, abs_path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _atomic_write_json(target_path: str, payload: Any) -> None:
+    _atomic_write_text(target_path, json.dumps(payload, indent=2) + "\n")
+
+
+def _maybe_save_command_log(
+    save_log: Optional[str],
+    exec_info: Optional[Dict[str, Any]],
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Persists combined stdout/stderr to save_log ONLY if the subprocess actually ran
+    (exited or timed out), preventing empty error runs from clobbering prior logs.
+    """
+    if not save_log or not exec_info:
+        return None, None
+    did_run = exec_info.get("status") != "ERROR" and (
+        exec_info.get("exit_code") is not None or bool(exec_info.get("timed_out"))
+    )
+    if not did_run or exec_info.get("combined_output") is None:
+        return None, None
+    try:
+        _atomic_write_text(str(save_log), str(exec_info.get("combined_output") or ""))
+        return str(save_log).replace("\\", "/"), None
+    except OSError as e:
+        return None, str(e)
+
+
+def _validate_timeout_seconds(timeout_seconds: Any) -> Tuple[Optional[float], Optional[str]]:
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+        return None, f"Invalid timeout '{timeout_seconds}': timeout must be a positive number"
+    val = float(timeout_seconds)
+    if not math.isfinite(val) or val <= 0.0:
+        return None, f"Invalid timeout '{timeout_seconds}': timeout must be strictly > 0"
+    return val, None
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    """
+    Forcefully terminates a subprocess and its entire child process tree across
+    Windows (taskkill /F /T /PID + kill fallback) and POSIX (os.killpg SIGKILL
+    + kill fallback), preventing hung grandchild processes from holding pipes
+    or worktree file locks.
+    """
+    pid = getattr(proc, "pid", None)
+    if pid is None:
+        return
+
+    if sys.platform.startswith("win"):
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    else:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
+def run_command_with_timeout(
+    command: Any,
+    cwd: str = ".",
+    timeout_seconds: float = DEFAULT_TEST_TIMEOUT_SECONDS,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """
+    Executes a test/reproduction command with an enforced timeout guard (default 120s),
+    safe UTF-8 capture, and cross-platform process-tree termination on timeout.
+    """
+    timeout_val, timeout_err = _validate_timeout_seconds(timeout_seconds)
+    if timeout_err is not None or timeout_val is None:
+        return {
+            "status": "ERROR",
+            "timed_out": False,
+            "exit_code": None,
+            "timeout_seconds": timeout_seconds,
+            "duration_ms": 0,
+            "command": command,
+            "cwd": cwd,
+            "stdout": "",
+            "stderr": "",
+            "combined_output": "",
+            "error": timeout_err,
+        }
+
+    use_shell = False
+    if isinstance(command, str):
+        if not command.strip():
+            return {
+                "status": "ERROR",
+                "timed_out": False,
+                "exit_code": None,
+                "timeout_seconds": timeout_val,
+                "duration_ms": 0,
+                "command": command,
+                "cwd": cwd,
+                "stdout": "",
+                "stderr": "",
+                "combined_output": "",
+                "error": "Command must be a non-empty string or argument list",
+            }
+        use_shell = True
+    elif isinstance(command, list) and command and all(isinstance(a, str) for a in command):
+        use_shell = False
+    else:
+        return {
+            "status": "ERROR",
+            "timed_out": False,
+            "exit_code": None,
+            "timeout_seconds": timeout_val,
+            "duration_ms": 0,
+            "command": command,
+            "cwd": cwd,
+            "stdout": "",
+            "stderr": "",
+            "combined_output": "",
+            "error": "Command must be a non-empty string or list of strings",
+        }
+
+    target_cwd = cwd or "."
+    if not os.path.isdir(target_cwd):
+        return {
+            "status": "TEST_HARNESS_ERROR",
+            "timed_out": False,
+            "exit_code": None,
+            "timeout_seconds": timeout_val,
+            "duration_ms": 0,
+            "command": command,
+            "cwd": target_cwd,
+            "stdout": "",
+            "stderr": "",
+            "combined_output": "",
+            "error": f"Working directory does not exist: {target_cwd}",
+        }
+
+    proc_env = os.environ.copy()
+    if env:
+        proc_env.update({str(k): str(v) for k, v in env.items()})
+
+    popen_kwargs: Dict[str, Any] = {
+        "cwd": target_cwd,
+        "shell": use_shell,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": proc_env,
+    }
+    if sys.platform.startswith("win"):
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    start_mono = time.monotonic()
+    try:
+        proc = subprocess.Popen(command, **popen_kwargs)
+    except Exception as e:
+        duration_ms = max(1, int((time.monotonic() - start_mono) * 1000))
+        return {
+            "status": "TEST_HARNESS_ERROR",
+            "timed_out": False,
+            "exit_code": None,
+            "timeout_seconds": timeout_val,
+            "duration_ms": duration_ms,
+            "command": command,
+            "cwd": os.path.abspath(target_cwd),
+            "stdout": "",
+            "stderr": "",
+            "combined_output": "",
+            "error": f"Failed to start command: {e}",
+        }
+
+    try:
+        stdout_text, stderr_text = proc.communicate(timeout=timeout_val)
+        duration_ms = max(1, int((time.monotonic() - start_mono) * 1000))
+        stdout_str = _decode_maybe_bytes(stdout_text)
+        stderr_str = _decode_maybe_bytes(stderr_text)
+        combined = stdout_str + ("\n" + stderr_str if stdout_str and stderr_str and not stdout_str.endswith("\n") else stderr_str)
+        return {
+            "status": "PASSED" if proc.returncode == 0 else "FAILED",
+            "timed_out": False,
+            "exit_code": proc.returncode,
+            "timeout_seconds": timeout_val,
+            "duration_ms": duration_ms,
+            "command": command,
+            "cwd": os.path.abspath(target_cwd),
+            "stdout": stdout_str,
+            "stderr": stderr_str,
+            "combined_output": combined,
+            "error": None,
+        }
+    except subprocess.TimeoutExpired as exc:
+        partial_out = _decode_maybe_bytes(exc.output)
+        partial_err = _decode_maybe_bytes(exc.stderr)
+        _terminate_process_tree(proc)
+
+        tail_out = ""
+        tail_err = ""
+        try:
+            t_out, t_err = proc.communicate(timeout=5)
+            tail_out = _decode_maybe_bytes(t_out)
+            tail_err = _decode_maybe_bytes(t_err)
+        except subprocess.TimeoutExpired:
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except OSError:
+                    pass
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        except Exception:
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except OSError:
+                    pass
+
+        duration_ms = max(1, int((time.monotonic() - start_mono) * 1000))
+        stdout_str = partial_out + tail_out
+        stderr_str = partial_err + tail_err
+        combined = stdout_str + ("\n" + stderr_str if stdout_str and stderr_str and not stdout_str.endswith("\n") else stderr_str)
+        return {
+            "status": "TEST_TIMEOUT_EXCEEDED",
+            "timed_out": True,
+            "exit_code": None,
+            "timeout_seconds": timeout_val,
+            "duration_ms": duration_ms,
+            "command": command,
+            "cwd": os.path.abspath(target_cwd),
+            "stdout": stdout_str,
+            "stderr": stderr_str,
+            "combined_output": combined,
+            "error": f"Test execution timed out after {timeout_val}s; terminated process tree (PID {proc.pid}).",
+        }
+
+
+def detect_test_framework(log_text: str) -> str:
+    """
+    Detects the test runner framework from raw or ANSI-colored test output.
+    Returns one of: pytest, unittest, vitest, jest, dotnet, cargo, go, or unknown.
+    """
+    clean = _strip_ansi(log_text or "")
+    if not clean.strip():
+        return "unknown"
+
+    scores: Dict[str, int] = {
+        "pytest": 0,
+        "unittest": 0,
+        "vitest": 0,
+        "jest": 0,
+        "dotnet": 0,
+        "cargo": 0,
+        "go": 0,
+    }
+
+    # pytest signatures
+    if re.search(r"={3,}\s*test session starts\s*={3,}", clean):
+        scores["pytest"] += 5
+    if re.search(r"={3,}\s*short test summary info\s*={3,}", clean):
+        scores["pytest"] += 5
+    if re.search(r"(?m)^(?:FAILED|ERROR)\s+\S+::\S+", clean):
+        scores["pytest"] += 4
+    if re.search(r"(?m)^\S+::\S+\s+(?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", clean):
+        scores["pytest"] += 4
+    if re.search(r"(?m)^_*\s*ERROR\s+collecting\s+\S+", clean):
+        scores["pytest"] += 5
+    if re.search(r"(?m)^!*\s*Interrupted:\s+\d+\s+errors?\s+during collection", clean):
+        scores["pytest"] += 5
+    if re.search(r"(?m)^ERROR\s+\S+\.py(?:\s+-.*)?$", clean):
+        scores["pytest"] += 3
+    if re.search(r"(?m)^collected\s+\d+\s+items?\b", clean):
+        scores["pytest"] += 3
+    if re.search(
+        r"(?m)^=*\s*(?:\d+\s+(?:failed|passed|errors?|skipped|xfailed|xpassed|deselected))(?:,\s+\d+\s+(?:passed|failed|skipped|errors?|warnings?|xfailed|xpassed|deselected))*\s+in\s+[0-9.]+s(?:\s*=*|\s+\([^)]+\)\s*=*)?$",
+        clean,
+    ):
+        scores["pytest"] += 2
+    if re.search(r"(?m)^INTERNALERROR>", clean):
+        scores["pytest"] += 4
+
+    # unittest signatures
+    if re.search(r"(?m)^Ran\s+\d+\s+tests?\s+in\s+[0-9.]+s\s*$", clean):
+        scores["unittest"] += 6
+    if re.search(r"(?m)^(?:FAIL|ERROR|UNEXPECTED SUCCESS):\s+[A-Za-z_][A-Za-z0-9_.]*\s+\([^)\n]+\)", clean):
+        scores["unittest"] += 5
+    if re.search(r"(?m)^FAILED\s+\([^)\n]*\b(?:failures|errors|unexpected successes)=[1-9]\d*", clean):
+        scores["unittest"] += 5
+    if re.search(r"(?m)^[A-Za-z_][A-Za-z0-9_]*\s+\([^)\n]+\)\s+\.\.\.\s+(?:ok|FAIL|ERROR|skipped|unexpected success)\b", clean):
+        scores["unittest"] += 4
+
+    # vitest signatures (check before/alongside jest because they share ✕/×)
+    if re.search(r"⎯{3,}\s*Failed (?:Tests|Suites)\b", clean):
+        scores["vitest"] += 6
+    if re.search(r"(?m)^\s*Test Files\s+\d+\b", clean):
+        scores["vitest"] += 5
+    if re.search(r"(?m)^\s*Errors\s+[1-9]\d*\s+errors?\b", clean):
+        scores["vitest"] += 4
+    if re.search(r"(?m)^\s*RUN\s+v\d+\.\d+", clean) and ("vitest" in clean.lower() or "Test Files" in clean or "❯" in clean):
+        scores["vitest"] += 4
+    if re.search(r"(?m)^\s*FAIL\s+\S+\s+>\s+.+", clean):
+        scores["vitest"] += 5
+    if re.search(r"(?m)^\s*❯\s+\S+\.(?:test|spec)\.[cm]?[jt]sx?\b", clean):
+        scores["vitest"] += 4
+
+    # jest signatures
+    if re.search(r"(?m)^Test Suites:\s+", clean):
+        scores["jest"] += 6
+    if re.search(r"(?m)^\s*●\s+Test suite failed to run\b", clean):
+        scores["jest"] += 6
+    if re.search(r"(?m)^\s*●\s+.+", clean):
+        scores["jest"] += 4
+    if re.search(r"(?m)^(?:FAIL|PASS)\s+\S+\.(?:test|spec)\.[cm]?[jt]sx?(?:\s+\([0-9.]+\s*m?s\))?\s*$", clean):
+        scores["jest"] += 4
+    if re.search(r"(?m)^\s*[✕×✗]\s+.+\(\d+\s*m?s\)\s*$", clean):
+        scores["jest"] += 2
+    elif re.search(r"(?m)^\s*[✕×✗]\s+\S", clean):
+        scores["jest"] += 1
+
+    # dotnet signatures
+    if re.search(r"(?m)^\s*Starting test execution,\s+please wait", clean):
+        scores["dotnet"] += 5
+    if re.search(r"(?m)^\s*Test Run (?:Failed|Successful|Aborted)\.", clean):
+        scores["dotnet"] += 5
+    if re.search(r"(?m)^\s*(?:Failed!|Passed!)\s+-\s+Failed:\s+\d+", clean):
+        scores["dotnet"] += 6
+    if re.search(r"(?m)^\s*\[xUnit\.net\s+", clean):
+        scores["dotnet"] += 5
+    if re.search(r"(?m)^\s*Failed\s+[A-Za-z_][A-Za-z0-9_.+<>`]+(?:\([^)\n]*\))?\s+\[(?:<\s*)?\d+(?:\.\d+)?\s*(?:ms|s|m|h)\]\s*$", clean):
+        scores["dotnet"] += 5
+    if re.search(r"(?m)^\s*Build FAILED\.", clean) or re.search(
+        r"(?m)^\s*(?:.+?\(\d+(?:,\d+)?\):\s+|(?:MSBUILD|CSC|VBC|FSC|[^\s:]+(?:\.[^\s:]+)?|[A-Za-z]:[^:]+)\s*:\s+)?error\s+(?:CS|MSB|NU|FS|VB)\d+\s*:",
+        clean,
+    ):
+        scores["dotnet"] += 4
+
+    # cargo signatures
+    if re.search(r"(?m)^running\s+\d+\s+tests?\s*$", clean):
+        scores["cargo"] += 5
+    if re.search(r"(?m)^test result:\s+(?:ok|FAILED)\.\s+\d+\s+passed;", clean):
+        scores["cargo"] += 6
+    if re.search(r"(?m)^test\s+\S+(?:\s+-\s+.*)?\s+\.\.\.\s+(?:ok|FAILED|ignored)\s*$", clean):
+        scores["cargo"] += 5
+    if (
+        re.search(r"(?m)^error\[E\d+\]:", clean)
+        or re.search(r"(?m)^error:\s+could not compile\b", clean)
+        or re.search(r"process didn't exit successfully:.*(?:\(signal:|exit code:\s*0xc000)", clean, re.IGNORECASE)
+    ):
+        scores["cargo"] += 4
+
+    # go signatures
+    if re.search(r"(?m)^=== (?:RUN|PAUSE|CONT)\s+(?:Test|Example|Fuzz)", clean):
+        scores["go"] += 5
+    if re.search(r"(?m)^\s*---\s+(?:PASS|FAIL|SKIP):\s+(?:Test|Example|Fuzz)", clean):
+        scores["go"] += 6
+    if re.search(r"(?m)^(?:ok|FAIL)\s+\S+\s+(?:[0-9.]+s|\(cached\)|\[build failed\]|\[setup failed\])", clean):
+        scores["go"] += 5
+    if re.search(r"(?m)^#\s+\S+\s+\[\S+\.test\]\s*$", clean):
+        scores["go"] += 4
+
+    best_fw = max(scores, key=lambda k: scores[k])
+    if scores[best_fw] <= 0:
+        return "unknown"
+    return best_fw
+
+
+def _extract_pytest_nodeid(rest: str) -> str:
+    """
+    Extracts a pytest nodeid from the remainder after 'FAILED ' or 'ERROR ',
+    preserving ' - ' substrings nested inside parameterized '[...]' brackets.
+    """
+    s = rest.strip()
+    if not s:
+        return ""
+    depth = 0
+    for i in range(len(s) - 2):
+        ch = s[i]
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth > 0:
+            depth -= 1
+        elif depth == 0 and s[i:i + 3] == " - ":
+            return s[:i].strip()
+    return s
+
+
+def _parse_pytest_failures(clean: str) -> Tuple[List[str], List[str], bool]:
+    failures: Set[str] = set()
+    harness_errors: List[str] = []
+    runner_reported_failure = False
+
+    for line in clean.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        # Fatal collection / internal / usage errors
+        if re.match(r"^_*\s*ERROR\s+collecting\s+", stripped):
+            harness_errors.append(stripped)
+            continue
+        if stripped.startswith("INTERNALERROR>"):
+            harness_errors.append(stripped)
+            continue
+        if re.match(r"^!*\s*Interrupted:\s+\d+\s+errors?\s+during collection", stripped):
+            harness_errors.append(stripped)
+            continue
+        if re.match(r"^ERROR:\s+(?:usage:|file or directory not found:)", stripped):
+            harness_errors.append(stripped)
+            continue
+        if re.match(r"^ERROR\s+\S+\.py(?:\s+-.*)?$", stripped) and "::" not in stripped.split(" - ", 1)[0]:
+            harness_errors.append(stripped)
+            continue
+
+        # Summary line format: "FAILED path/to/test.py::TestCls::test_x - AssertionError..."
+        # or "ERROR path/to/test.py::test_x - RuntimeError..."
+        m_sum = re.match(r"^(?:FAILED|ERROR)\s+(.+)$", stripped)
+        if m_sum:
+            rest = m_sum.group(1).strip()
+            nodeid = _extract_pytest_nodeid(rest)
+            file_part = nodeid.split("::", 1)[0] if "::" in nodeid else ""
+            if (
+                "::" in nodeid
+                and not nodeid.startswith(("collecting ", "at setup of ", "at teardown of "))
+                and (file_part.endswith(".py") or "/" in file_part or "\\" in file_part)
+            ):
+                failures.add(nodeid)
+                continue
+
+        # Verbose inline format: "tests/test_a.py::TestX::test_y FAILED [ 50%]"
+        m_verb = re.match(r"^(\S+::.+?)\s+(?:FAILED|ERROR)(?:\s+\[\s*\d+%\])?\s*$", stripped)
+        if m_verb:
+            nodeid = m_verb.group(1).strip()
+            file_part = nodeid.split("::", 1)[0]
+            if file_part.endswith(".py") or "/" in file_part or "\\" in file_part:
+                failures.add(nodeid)
+            continue
+
+        # Failure summary indicator (e.g., "=== 2 failed, 5 passed in 0.12s ===")
+        if re.search(r"\b[1-9]\d*\s+(?:failed|errors?)\b.*\bin\s+[0-9.]+s\b", stripped):
+            runner_reported_failure = True
+
+    return sorted(failures), harness_errors, runner_reported_failure
+
+
+def _parse_unittest_failures(clean: str) -> Tuple[List[str], List[str], bool]:
+    failures: Set[str] = set()
+    harness_errors: List[str] = []
+    runner_reported_failure = False
+
+    for line in clean.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        if re.match(
+            r"^(?:ERROR|FAIL):\s+\S+\s+\((?:unittest\.loader\._FailedTest|unittest\.loader\.ModuleImportFailure)",
+            stripped,
+        ) or re.match(
+            r"^\S+\s+\((?:unittest\.loader\._FailedTest|unittest\.loader\.ModuleImportFailure)[^)]*\)\s+\.\.\.\s+ERROR$",
+            stripped,
+        ):
+            harness_errors.append(stripped)
+            continue
+
+        m_hdr = re.match(
+            r"^(?:FAIL|ERROR|UNEXPECTED SUCCESS):\s+([A-Za-z_][A-Za-z0-9_.]*\s+\([^)\n]+\).*?)\s*$",
+            stripped,
+        )
+        if m_hdr:
+            failures.add(m_hdr.group(1).strip())
+            continue
+
+        m_verb = re.match(
+            r"^([A-Za-z_][A-Za-z0-9_.]*\s+\([^)\n]+\)(?:\s+(?:\[[^\n]+\]|\([^\n]+\)))?)\s+\.\.\.\s+(?:FAIL|ERROR|unexpected success)\s*$",
+            stripped,
+        )
+        if m_verb:
+            failures.add(m_verb.group(1).strip())
+            continue
+
+        if re.match(
+            r"^FAILED\s+\([^)\n]*\b(?:failures|errors|unexpected successes)=[1-9]\d*",
+            stripped,
+        ):
+            runner_reported_failure = True
+
+    return sorted(failures), harness_errors, runner_reported_failure
+
+
+def _strip_js_duration(name: str) -> str:
+    """Removes trailing Jest/Vitest duration tags like '(5 ms)' or ' 4ms'."""
+    s = name.strip()
+    s = re.sub(r"\s+\(\s*\d+(?:\.\d+)?\s*m?s\s*\)\s*$", "", s)
+    s = re.sub(r"\s+\d+(?:\.\d+)?\s*m?s\s*$", "", s)
+    return s.strip()
+
+
+_JS_TEST_FILE_RE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
+
+
+def _normalize_js_test_id(file_path: str, test_path: str, sep: str) -> str:
+    norm_file = _normalize_rel_path(file_path) if file_path else ""
+    split_re = r"\s*›\s*" if sep == "›" else r"\s*[›>]\s*"
+    parts = [p.strip() for p in re.split(split_re, test_path.strip()) if p.strip()]
+    if parts and _JS_TEST_FILE_RE.search(parts[0]):
+        parts[0] = _normalize_rel_path(parts[0])
+        return f" {sep} ".join(parts)
+    joined = f" {sep} ".join(parts)
+    if norm_file:
+        if joined == norm_file or joined.startswith(norm_file + f" {sep} "):
+            return joined
+        return f"{norm_file} {sep} {joined}" if joined else norm_file
+    return joined
+
+
+def _parse_jest_vitest_failures(clean: str, framework: str = "jest") -> Tuple[List[str], List[str], bool]:
+    failures: Set[str] = set()
+    harness_errors: List[str] = []
+    runner_reported_failure = False
+
+    is_vitest = framework == "vitest"
+    sep = ">" if is_vitest else "›"
+
+    current_file = ""
+    current_file_status: Optional[str] = None
+    in_detail_section = False
+    in_summary_section = False
+    suite_stack: List[Tuple[int, str]] = []
+
+    for raw_line in clean.split("\n"):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+
+        # Fatal suite/compile/transform/Vitest unhandled errors
+        if re.match(r"^●\s+Test suite failed to run\b", stripped):
+            harness_errors.append(
+                f"{current_file}: {stripped}" if current_file else stripped
+            )
+            in_detail_section = True
+            continue
+        if re.search(r"Transform failed with \d+ error", stripped) or re.search(r"Error:\s+Failed to load url\b", stripped):
+            harness_errors.append(stripped)
+            continue
+        if re.match(r"^Errors\s+[1-9]\d*\s+errors?\b", stripped):
+            harness_errors.append(stripped)
+            continue
+        if re.match(r"^⎯+\s*Failed Suites\s+\d+\s*⎯+$", stripped):
+            harness_errors.append(stripped)
+            in_detail_section = True
+            continue
+
+        # Vitest broken module header: "FAIL  src/broken.test.ts [ src/broken.test.ts ]"
+        m_vitest_broken = re.match(r"^FAIL\s+(\S+)\s+\[\s*\1\s*\]\s*$", stripped)
+        if m_vitest_broken:
+            harness_errors.append(stripped)
+            current_file = _normalize_rel_path(m_vitest_broken.group(1))
+            current_file_status = "FAIL"
+            suite_stack = []
+            in_detail_section = True
+            continue
+
+        # Vitest Failed Tests summary line: "FAIL  src/math.test.ts > Math > divides by zero"
+        m_vitest_fail = re.match(r"^FAIL\s+(\S+)\s+>\s+(.+?)\s*$", stripped)
+        if m_vitest_fail:
+            fpath = _normalize_rel_path(m_vitest_fail.group(1))
+            tpath = _strip_js_duration(m_vitest_fail.group(2))
+            failures.add(_normalize_js_test_id(fpath, tpath, ">"))
+            current_file = fpath
+            current_file_status = "FAIL"
+            suite_stack = []
+            in_detail_section = True
+            continue
+
+        # Jest / Vitest file header: "FAIL src/auth.test.ts" or "PASS src/auth.test.ts"
+        m_file_hdr = re.match(r"^(FAIL|PASS)\s+(\S+)(?:\s+\([^)]+\))?\s*$", stripped)
+        if m_file_hdr:
+            status_word, fpath = m_file_hdr.group(1), m_file_hdr.group(2)
+            current_file = _normalize_rel_path(fpath)
+            current_file_status = status_word
+            suite_stack = []
+            in_detail_section = in_summary_section
+            if status_word == "FAIL":
+                runner_reported_failure = True
+            continue
+
+        # Vitest file/suite header: "❯ src/math.test.ts (2 tests | 1 failed) 12ms"
+        m_v_hdr = re.match(
+            r"^(\s*)[❯>]\s+(.+?)(?:\s+(\(\d+[^)]*\)))?(?:\s+\d+(?:\.\d+)?\s*m?s)?\s*$",
+            raw_line,
+        )
+        if m_v_hdr and (is_vitest or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\b", m_v_hdr.group(2))):
+            indent = len(m_v_hdr.group(1))
+            label = m_v_hdr.group(2).strip()
+            paren_meta = m_v_hdr.group(3) or ""
+            if re.search(r":\d+(?::\d+)?\)?$", label) or re.match(r"^\d+\s*\|", label):
+                continue
+            has_tests_meta = bool(re.match(r"^\(\d+\s+tests?\b", paren_meta))
+            is_file_label = bool(_JS_TEST_FILE_RE.search(label) or ("/" in label and indent <= 2))
+            if is_file_label:
+                if not in_detail_section or has_tests_meta:
+                    current_file = _normalize_rel_path(label)
+                    current_file_status = None
+                    suite_stack = []
+                    in_detail_section = False
+            elif not in_detail_section:
+                while suite_stack and suite_stack[-1][0] >= indent:
+                    suite_stack.pop()
+                suite_stack.append((indent, label))
+            continue
+
+        # Jest detail failure header: "  ● Suite › test name"
+        m_bullet = re.match(r"^●\s+(.+?)\s*$", stripped)
+        if m_bullet:
+            if stripped == "● Console" or m_bullet.group(1).strip() == "Console":
+                continue
+            if current_file_status == "PASS" and not in_summary_section:
+                continue
+            in_detail_section = True
+            tpath = _strip_js_duration(m_bullet.group(1))
+            if tpath:
+                failures.add(_normalize_js_test_id(current_file, tpath, sep))
+            continue
+
+        # Failed test marker line: "✕ test name (4 ms)" / "× test name 3ms" / "✗ test name"
+        m_mark = re.match(r"^(\s*)[✕×✗]\s+(.+?)\s*$", raw_line)
+        if m_mark:
+            indent = len(m_mark.group(1))
+            raw_test = _strip_js_duration(m_mark.group(2))
+            if raw_test:
+                while suite_stack and suite_stack[-1][0] >= indent:
+                    suite_stack.pop()
+                if is_vitest:
+                    has_nested_sep = bool(_JS_TEST_FILE_RE.search(raw_test.split(">")[0].strip()))
+                else:
+                    has_nested_sep = "›" in raw_test
+                if suite_stack and not has_nested_sep:
+                    full_tpath = f" {sep} ".join([s[1] for s in suite_stack] + [raw_test])
+                else:
+                    full_tpath = raw_test
+                failures.add(_normalize_js_test_id(current_file, full_tpath, sep))
+            continue
+
+        # Passing / skipped test marker lines (ignore for stack)
+        if re.match(r"^\s*[✓✔○↓✎]\s+", raw_line):
+            continue
+
+        # Summary lines
+        if re.match(r"^(?:Test Suites|Tests|Test Files):?\s+.*\b[1-9]\d*\s+failed\b", stripped):
+            runner_reported_failure = True
+            in_detail_section = True
+            continue
+        if stripped.startswith("Summary of all failing tests"):
+            in_detail_section = True
+            in_summary_section = True
+            continue
+        if stripped.startswith("⎯"):
+            in_detail_section = True
+            continue
+
+        # Indented describe block header inside Jest verbose tree (before detail section)
+        if current_file and current_file_status != "PASS" and not in_detail_section:
+            m_indent = re.match(r"^(\s+)(\S.*)$", raw_line)
+            if m_indent:
+                indent = len(m_indent.group(1))
+                label = m_indent.group(2).strip()
+                # Ignore code/error/summary noise
+                if not re.match(r"^(?:expect\(|Expected:|Received:|at\s+|Error:|TypeError:|ReferenceError:|SyntaxError:|\d+\s*\|)", label):
+                    while suite_stack and suite_stack[-1][0] >= indent:
+                        suite_stack.pop()
+                    suite_stack.append((indent, label))
+
+    return sorted(failures), harness_errors, runner_reported_failure
+
+
+_DOTNET_ERROR_CODE_RE = re.compile(
+    r"^(?:.+?\(\d+(?:,\d+)?\):\s+|(?:MSBUILD|CSC|VBC|FSC|[^\s:]+(?:\.[^\s:]+)?|[A-Za-z]:[^:]+)\s*:\s+)?error\s+(?:CS|MSB|NU|FS|VB)\d+\s*:"
+)
+_DOTNET_DUR_BRACKET_RE = r"\[(?:<\s*)?\d+(?:\.\d+)?\s*(?:ms|s|m|h)\]"
+_DOTNET_QUALIFIED_IDENT_RE = r"[A-Za-z_][A-Za-z0-9_.+<>`]+(?:\.[A-Za-z_][A-Za-z0-9_.+<>`]+)+(?:\([^)\n]*\))?"
+
+
+def _parse_dotnet_failures(clean: str) -> Tuple[List[str], List[str], bool]:
+    failures: Set[str] = set()
+    harness_errors: List[str] = []
+    runner_reported_failure = False
+
+    in_error_block = False
+    in_test_execution = False
+    saw_build_failed_or_aborted = False
+    buffered_exec_errors: List[str] = []
+
+    for line in clean.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        if stripped.startswith("Starting test execution"):
+            in_test_execution = True
+            in_error_block = False
+            continue
+
+        if stripped == "Build FAILED." or stripped == "Test Run Aborted.":
+            in_error_block = False
+            saw_build_failed_or_aborted = True
+            harness_errors.extend(buffered_exec_errors)
+            buffered_exec_errors.clear()
+            harness_errors.append(stripped)
+            continue
+
+        if stripped in (
+            "Error Message:",
+            "Stack Trace:",
+            "Standard Output Messages:",
+            "Standard Error Messages:",
+        ):
+            in_error_block = True
+            continue
+
+        # Summary lines: "Failed!  - Failed: 2, Passed: 10, ..." or "Test Run Failed."
+        if re.match(r"^(?:Failed!|Passed!)\s+-\s+Failed:\s*[1-9]\d*", stripped) or stripped == "Test Run Failed.":
+            in_error_block = False
+            runner_reported_failure = True
+            continue
+        if re.match(r"^(?:Failed!|Passed!)\s+-\s+Failed:\s*0\b", stripped) or stripped == "Test Run Successful.":
+            in_error_block = False
+            continue
+        if re.match(r"^Failed:\s*[1-9]\d*\b", stripped):
+            in_error_block = False
+            runner_reported_failure = True
+            continue
+        if re.match(r"^(?:Total tests|Passed|Failed|Skipped):\s*\d+\b", stripped):
+            in_error_block = False
+            continue
+
+        # xUnit.net line: "[xUnit.net 00:00:00.12]     MyApp.Tests.Foo.Bar [FAIL]"
+        m_xunit = re.match(r"^\[xUnit\.net\s+[^\]]+\]\s+(.+?)\s+\[FAIL\]\s*$", stripped)
+        if m_xunit:
+            in_error_block = False
+            failures.add(m_xunit.group(1).strip())
+            continue
+        if re.match(r"^\[xUnit\.net\s+", stripped):
+            in_error_block = False
+            continue
+
+        # Top-level Passed/Skipped lines reset in_error_block
+        if re.match(rf"^\s{{0,4}}(?:Passed|Skipped)\s+.+\s+{_DOTNET_DUR_BRACKET_RE}\s*$", line) or re.match(
+            rf"^\s{{0,4}}(?:Passed|Skipped)\s+{_DOTNET_QUALIFIED_IDENT_RE}\s*$", line
+        ):
+            in_error_block = False
+            continue
+
+        # Anchored compiler / MSBuild / NuGet errors
+        if not in_error_block and _DOTNET_ERROR_CODE_RE.match(stripped):
+            if not in_test_execution or saw_build_failed_or_aborted:
+                harness_errors.append(stripped)
+            else:
+                buffered_exec_errors.append(stripped)
+            continue
+
+        # Standard dotnet test failure line with VSTest duration bracket
+        m_fail_dur = re.match(
+            rf"^\s{{0,4}}Failed\s+(?![!-])(?!to\s)(?!building\b)(?!test\s+run\b)(.+?)\s+{_DOTNET_DUR_BRACKET_RE}\s*$",
+            line,
+        )
+        if m_fail_dur:
+            in_error_block = False
+            cand = m_fail_dur.group(1).strip()
+            if cand and not cand.startswith(":"):
+                failures.add(cand)
+            continue
+
+        # Bracket-less dotted qualified identifier ONLY outside error/stdout blocks
+        if not in_error_block:
+            m_fail_qual = re.match(
+                rf"^\s{{0,4}}Failed\s+({_DOTNET_QUALIFIED_IDENT_RE})\s*$",
+                line,
+            )
+            if m_fail_qual:
+                cand = m_fail_qual.group(1).strip()
+                if cand and not cand.startswith(":"):
+                    failures.add(cand)
+
+    return sorted(failures), harness_errors, runner_reported_failure
+
+
+def _parse_cargo_failures(clean: str) -> Tuple[List[str], List[str], bool]:
+    failures: Set[str] = set()
+    harness_errors: List[str] = []
+    runner_reported_failure = False
+
+    in_failures_header = False
+    in_stdout_block = False
+    in_failures_summary = False
+    pending_running_line: Optional[str] = None
+
+    for line in clean.split("\n"):
+        stripped = line.strip()
+
+        if stripped == "failures:":
+            in_stdout_block = False
+            in_failures_summary = False
+            in_failures_header = True
+            continue
+
+        if re.match(r"^test result:\s+(?:ok|FAILED)\.", stripped):
+            in_failures_header = False
+            in_stdout_block = False
+            in_failures_summary = False
+            pending_running_line = None
+            if stripped.startswith("test result: FAILED."):
+                runner_reported_failure = True
+            continue
+
+        if in_failures_header:
+            if not stripped:
+                continue
+            if stripped.startswith("---- ") and stripped.endswith(" ----"):
+                in_failures_header = False
+                in_stdout_block = True
+                continue
+            if line.startswith("    ") and not stripped.startswith("thread '"):
+                in_failures_header = False
+                in_failures_summary = True
+                failures.add(stripped)
+                continue
+            in_failures_header = False
+
+        if in_stdout_block:
+            continue
+
+        if in_failures_summary:
+            if not stripped:
+                in_failures_summary = False
+                continue
+            if line.startswith("    ") and not stripped.startswith("thread '"):
+                failures.add(stripped)
+                continue
+            in_failures_summary = False
+
+        if not stripped:
+            continue
+
+        m_running = re.match(r"^running\s+([1-9]\d*)\s+tests?\s*$", stripped)
+        if m_running:
+            if pending_running_line is not None:
+                harness_errors.append(
+                    f"Cargo test block '{pending_running_line}' ended without a 'test result:' summary (possible crash/abort)"
+                )
+            pending_running_line = stripped
+            continue
+
+        is_compile_err = bool(
+            re.match(r"^error\[E\d+\]:", stripped)
+            or re.match(r"^error:\s+(?:could not compile|aborting due to)\b", stripped)
+        )
+        is_crash_err = bool(
+            re.search(
+                r"process didn't exit successfully:.*(?:\(signal:|exit code:\s*0xc000)",
+                stripped,
+                re.IGNORECASE,
+            )
+        )
+        if is_compile_err or is_crash_err:
+            if pending_running_line is not None:
+                harness_errors.append(
+                    f"Cargo test block '{pending_running_line}' ended without a 'test result:' summary (possible crash/abort)"
+                )
+                pending_running_line = None
+            harness_errors.append(stripped)
+            continue
+
+        m_test = re.match(r"^test\s+(.+?)(?:\s+-\s+should panic)?\s+\.\.\.\s+FAILED\s*$", stripped)
+        if m_test:
+            failures.add(m_test.group(1).strip())
+            continue
+
+    if pending_running_line is not None:
+        harness_errors.append(
+            f"Cargo test block '{pending_running_line}' ended without a 'test result:' summary (possible crash/abort)"
+        )
+
+    return sorted(failures), harness_errors, runner_reported_failure
+
+
+def _parse_go_failures(clean: str) -> Tuple[List[str], List[str], bool]:
+    failures: Set[str] = set()
+    harness_errors: List[str] = []
+    runner_reported_failure = False
+    buffered_failures: List[str] = []
+
+    for line in clean.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        # Unindented Go runtime crashes / panics / data races
+        if (
+            re.match(r"^panic:\s+", line)
+            or re.match(r"^fatal error:\s+", line)
+            or re.match(r"^WARNING:\s+DATA RACE\b", line)
+            or re.match(r"^Found\s+\d+\s+data race\(s\)", line)
+        ):
+            harness_errors.append(stripped)
+            continue
+
+        if re.match(r"^FAIL(?:\t|\s+)(\S+)\s+\[(?:build|setup) failed\]\s*$", line):
+            harness_errors.append(stripped)
+            buffered_failures.clear()
+            continue
+        if "build constraints exclude all Go files" in stripped:
+            harness_errors.append(stripped)
+            continue
+        if re.match(r"^#\s+\S+\s+\[\S+\.test\]\s*$", stripped):
+            harness_errors.append(stripped)
+            continue
+
+        m_fail = re.match(r"^---\s+FAIL:\s+(.+?)\s+\([0-9.]+s\)\s*$", stripped)
+        if m_fail:
+            buffered_failures.append(m_fail.group(1).strip())
+            continue
+
+        m_fail_nodur = re.match(r"^---\s+FAIL:\s+(\S+)\s*$", stripped)
+        if m_fail_nodur:
+            buffered_failures.append(m_fail_nodur.group(1).strip())
+            continue
+
+        m_pkg_fail = re.match(
+            r"^FAIL(?:\t(\S+)(?:\s+.*)?|\s+(\S+)\s+(?:[0-9.]+s|\(cached\))(?:\s+.*)?)\s*$",
+            line,
+        )
+        if m_pkg_fail:
+            pkg = (m_pkg_fail.group(1) or m_pkg_fail.group(2) or "").strip()
+            runner_reported_failure = True
+            if buffered_failures:
+                for name in buffered_failures:
+                    failures.add(f"{pkg}::{name}")
+                buffered_failures.clear()
+            else:
+                harness_errors.append(
+                    f"Package {pkg} failed without individual test failure records (possible panic/crash/TestMain exit)"
+                )
+            continue
+
+        m_pkg_ok = re.match(
+            r"^ok(?:\s*\t(\S+)(?:\s+.*)?|\s+(\S+)\s+(?:[0-9.]+s|\(cached\))(?:\s+.*)?)\s*$",
+            line,
+        )
+        if m_pkg_ok:
+            buffered_failures.clear()
+            continue
+
+        if stripped == "FAIL":
+            runner_reported_failure = True
+
+    for name in buffered_failures:
+        failures.add(name)
+
+    return sorted(failures), harness_errors, runner_reported_failure
+
+
+def parse_test_failures(
+    log_text: str,
+    framework: str = "auto",
+) -> Dict[str, Any]:
+    """
+    Parses failed test identifiers and fatal harness/build/collection errors
+    from a test runner log across pytest, unittest, jest, vitest, dotnet, cargo, and go.
+    """
+    req_fw = str(framework or "auto").strip().lower()
+    if req_fw not in SUPPORTED_TEST_FRAMEWORKS:
+        return {
+            "status": "ERROR",
+            "requested_framework": req_fw,
+            "detected_framework": "unknown",
+            "failed_tests": [],
+            "harness_errors": [f"Unsupported test framework '{framework}'; expected one of {list(SUPPORTED_TEST_FRAMEWORKS)}"],
+            "runner_reported_failure": False,
+        }
+
+    clean = _strip_ansi(log_text or "")
+    detected_fw = detect_test_framework(clean) if req_fw == "auto" else req_fw
+
+    parser_map = {
+        "pytest": _parse_pytest_failures,
+        "unittest": _parse_unittest_failures,
+        "jest": lambda t: _parse_jest_vitest_failures(t, "jest"),
+        "vitest": lambda t: _parse_jest_vitest_failures(t, "vitest"),
+        "dotnet": _parse_dotnet_failures,
+        "cargo": _parse_cargo_failures,
+        "go": _parse_go_failures,
+    }
+
+    if detected_fw in parser_map:
+        failed_tests, harness_errors, runner_reported_failure = parser_map[detected_fw](clean)
+    else:
+        # Unknown framework in auto mode: sweep all parsers conservatively for fatal errors/failures
+        all_failures: Set[str] = set()
+        harness_errors = []
+        runner_reported_failure = False
+        for fw_name in ("pytest", "unittest", "jest", "vitest", "dotnet", "cargo", "go"):
+            f_list, h_errs, r_fail = parser_map[fw_name](clean)
+            all_failures.update(f_list)
+            harness_errors.extend(h_errs)
+            runner_reported_failure = runner_reported_failure or r_fail
+        failed_tests = sorted(all_failures)
+
+    # Deduplicate harness errors preserving order
+    dedup_harness: List[str] = []
+    seen_h: Set[str] = set()
+    for err in harness_errors:
+        if err not in seen_h:
+            seen_h.add(err)
+            dedup_harness.append(err)
+
+    return {
+        "status": "OK",
+        "requested_framework": req_fw,
+        "detected_framework": detected_fw,
+        "failed_tests": failed_tests,
+        "harness_errors": dedup_harness,
+        "runner_reported_failure": runner_reported_failure,
+    }
+
+
+def _load_baseline_failures_with_meta(
+    baseline_path: str,
+) -> Tuple[Optional[List[str]], Optional[str], Optional[str]]:
+    """
+    Loads baseline failed test IDs and optional framework hint from a JSON snapshot file.
+    Accepts either:
+      - JSON object containing 'failed_tests' (or 'baseline_failures' / 'failures') list of strings
+      - JSON array of strings directly
+    Fails closed on missing files, malformed JSON, or invalid schema.
+    """
+    if not baseline_path or not os.path.isfile(baseline_path):
+        return None, f"Baseline failures file not found: {baseline_path}", None
+
+    try:
+        with open(baseline_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        return None, f"Failed to parse baseline failures file '{baseline_path}': {e}", None
+
+    raw_list: Any = None
+    framework_hint: Optional[str] = None
+    if isinstance(data, list):
+        raw_list = data
+    elif isinstance(data, dict):
+        raw_fw = data.get("framework")
+        if isinstance(raw_fw, str):
+            cand_fw = raw_fw.strip().lower()
+            if cand_fw in SUPPORTED_TEST_FRAMEWORKS and cand_fw != "auto":
+                framework_hint = cand_fw
+        for key in ("failed_tests", "baseline_failures", "failures"):
+            if key in data:
+                raw_list = data[key]
+                break
+        if raw_list is None:
+            return (
+                None,
+                f"Invalid baseline failures JSON '{baseline_path}': expected key 'failed_tests' (list of strings)",
+                None,
+            )
+    else:
+        return (
+            None,
+            f"Invalid baseline failures JSON '{baseline_path}': expected JSON object or array, got {type(data).__name__}",
+            None,
+        )
+
+    if not isinstance(raw_list, list):
+        return (
+            None,
+            f"Invalid 'failed_tests' in '{baseline_path}': expected list of strings, got {type(raw_list).__name__}",
+            None,
+        )
+
+    cleaned: Set[str] = set()
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, str) or not item.strip():
+            return (
+                None,
+                f"Invalid entry at index {idx} in '{baseline_path}': expected non-empty string",
+                None,
+            )
+        cleaned.add(item.strip())
+
+    return sorted(cleaned), None, framework_hint
+
+
+def load_baseline_failures(baseline_path: str) -> Tuple[Optional[List[str]], Optional[str]]:
+    """
+    Loads baseline failed test IDs from a JSON snapshot file.
+    Accepts either:
+      - JSON object containing 'failed_tests' (or 'baseline_failures' / 'failures') list of strings
+      - JSON array of strings directly
+    Fails closed on missing files, malformed JSON, or invalid schema.
+    """
+    cleaned, err, _ = _load_baseline_failures_with_meta(baseline_path)
+    return cleaned, err
+
+
+def _check_fail_closed_run(
+    parsed: Dict[str, Any],
+    raw_log: str,
+    exit_code: Optional[int],
+) -> List[str]:
+    """
+    Enforces the fail-closed safety invariant:
+      - Any detected build/collection/harness crash fails closed
+      - pytest fatal status codes (2=interrupted/collection, 3=internal error, 4=CLI usage) fail closed even with >0 failed tests
+      - Non-zero exit code with 0 parsed test failures fails closed
+      - Runner failure summary with 0 parsed test failures fails closed
+      - Completely empty log with unknown exit code fails closed
+    """
+    errors = list(parsed.get("harness_errors", []))
+    failed_tests = parsed.get("failed_tests", [])
+    runner_reported_failure = bool(parsed.get("runner_reported_failure", False))
+    detected_fw = parsed.get("detected_framework")
+
+    if detected_fw == "pytest" and exit_code in (2, 3, 4):
+        errors.append(
+            f"pytest exited with fatal status code {exit_code} "
+            "(2=interrupted/collection error, 3=internal error, 4=CLI usage error)."
+        )
+
+    if exit_code is not None and exit_code != 0 and len(failed_tests) == 0:
+        errors.append(
+            f"Test runner exited with non-zero code {exit_code} and 0 parsed test failures "
+            "(possible build, collection, import, or runtime crash)."
+        )
+    elif runner_reported_failure and len(failed_tests) == 0:
+        errors.append(
+            "Test runner summary reported failures, but 0 individual failed test IDs could be parsed."
+        )
+    elif exit_code is None and not _strip_ansi(raw_log or "").strip():
+        errors.append(
+            "Test log is empty and no exit code was provided; refusing vacuous pass."
+        )
+
+    dedup: List[str] = []
+    seen: Set[str] = set()
+    for e in errors:
+        if e not in seen:
+            seen.add(e)
+            dedup.append(e)
+    return dedup
+
+
+def record_baseline_failures(
+    output_path: str,
+    framework: str = "auto",
+    log_text: Optional[str] = None,
+    log_file: Optional[str] = None,
+    exit_code: Optional[int] = None,
+    cmd: Optional[str] = None,
+    cwd: str = ".",
+    timeout_seconds: float = DEFAULT_TEST_TIMEOUT_SECONDS,
+    save_log: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Captures pre-patch failing test IDs from an existing test log or live command
+    (under the 120s timeout guard) and atomically writes the baseline JSON snapshot.
+    Fails closed on timeout or build/collection/harness crash without overwriting output_path.
+    """
+    exec_info: Optional[Dict[str, Any]] = None
+    source = "log"
+    actual_log = log_text
+    actual_exit = exit_code
+    saved_log_path: Optional[str] = None
+    save_log_error: Optional[str] = None
+
+    def _attach_save_log_meta(payload: Dict[str, Any]) -> Dict[str, Any]:
+        if saved_log_path is not None:
+            payload["saved_log"] = saved_log_path
+        if save_log_error is not None:
+            payload["save_log_error"] = save_log_error
+        return payload
+
+    if cmd is not None:
+        source = "cmd"
+        exec_info = run_command_with_timeout(cmd, cwd=cwd, timeout_seconds=timeout_seconds)
+        saved_log_path, save_log_error = _maybe_save_command_log(save_log, exec_info)
+        if exec_info.get("timed_out") or exec_info.get("status") == "TEST_TIMEOUT_EXCEEDED":
+            return _attach_save_log_meta({
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "TEST_TIMEOUT_EXCEEDED",
+                "passed": False,
+                "timed_out": True,
+                "timeout_seconds": exec_info.get("timeout_seconds"),
+                "duration_ms": exec_info.get("duration_ms", 0),
+                "error": exec_info.get("error"),
+                "baseline_written": False,
+            })
+        if exec_info.get("status") in ("ERROR", "TEST_HARNESS_ERROR"):
+            return _attach_save_log_meta({
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": exec_info.get("status", "TEST_HARNESS_ERROR"),
+                "passed": False,
+                "timed_out": False,
+                "duration_ms": exec_info.get("duration_ms", 0),
+                "error": exec_info.get("error"),
+                "baseline_written": False,
+            })
+        actual_log = exec_info.get("combined_output", "")
+        actual_exit = exec_info.get("exit_code")
+    elif log_file is not None:
+        source = "log_file"
+        if not os.path.isfile(log_file):
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "ERROR",
+                "passed": False,
+                "error": f"Test log file not found: {log_file}",
+                "baseline_written": False,
+            }
+        try:
+            with open(log_file, "r", encoding="utf-8", errors="replace") as f:
+                actual_log = f.read()
+        except OSError as e:
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "ERROR",
+                "passed": False,
+                "error": f"Failed to read test log file '{log_file}': {e}",
+                "baseline_written": False,
+            }
+    elif actual_log is None:
+        return {
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "ERROR",
+            "passed": False,
+            "error": "--record-baseline requires --current-test-log or --cmd",
+            "baseline_written": False,
+        }
+
+    parsed = parse_test_failures(actual_log or "", framework=framework)
+    if parsed.get("status") == "ERROR":
+        return _attach_save_log_meta({
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "ERROR",
+            "passed": False,
+            "error": "; ".join(parsed.get("harness_errors", [])),
+            "baseline_written": False,
+        })
+
+    harness_errors = _check_fail_closed_run(parsed, actual_log or "", actual_exit)
+    if harness_errors:
+        return _attach_save_log_meta({
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "TEST_HARNESS_ERROR",
+            "passed": False,
+            "timed_out": False,
+            "framework": parsed["detected_framework"],
+            "harness_errors": harness_errors,
+            "error": harness_errors[0],
+            "exit_code": actual_exit,
+            "duration_ms": exec_info.get("duration_ms") if exec_info else None,
+            "baseline_written": False,
+        })
+
+    snapshot = {
+        "schema_version": "1.0.0",
+        "framework": parsed["detected_framework"],
+        "requested_framework": parsed["requested_framework"],
+        "failed_tests": parsed["failed_tests"],
+        "failure_count": len(parsed["failed_tests"]),
+        "exit_code": actual_exit,
+        "duration_ms": exec_info.get("duration_ms") if exec_info else None,
+        "source": source,
+    }
+    try:
+        _atomic_write_json(output_path, snapshot)
+    except OSError as e:
+        return _attach_save_log_meta({
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "ERROR",
+            "passed": False,
+            "error": f"Failed to write baseline snapshot '{output_path}': {e}",
+            "baseline_written": False,
+        })
+
+    return _attach_save_log_meta({
+        "gate": "GATE_2_DELTA_REGRESSION",
+        "status": "BASELINE_RECORDED",
+        "passed": True,
+        "timed_out": False,
+        "baseline_file": output_path.replace("\\", "/"),
+        "baseline_written": True,
+        "framework": parsed["detected_framework"],
+        "failed_tests": parsed["failed_tests"],
+        "failure_count": len(parsed["failed_tests"]),
+        "exit_code": actual_exit,
+        "duration_ms": exec_info.get("duration_ms") if exec_info else None,
+    })
+
+
+def evaluate_delta_test_gate(
+    baseline_failures: Optional[List[str]] = None,
+    baseline_file: Optional[str] = None,
+    baseline_log_file: Optional[str] = None,
+    baseline_log_text: Optional[str] = None,
+    current_log_file: Optional[str] = None,
+    current_log_text: Optional[str] = None,
+    current_exit_code: Optional[int] = None,
+    cmd: Optional[str] = None,
+    cwd: str = ".",
+    timeout_seconds: float = DEFAULT_TEST_TIMEOUT_SECONDS,
+    save_log: Optional[str] = None,
+    framework: str = "auto",
+) -> Dict[str, Any]:
+    """
+    Gate 2 Automated Delta Regression Gating:
+      Delta = F_post_patch \\ F_baseline
+    Returns:
+      - STATUS_DELTA_REGRESSION_PASS (exit 0) when Delta is empty and no harness/timeout error occurred
+      - NEW_REGRESSIONS_DETECTED (exit 1) when Delta is non-empty
+      - TEST_TIMEOUT_EXCEEDED (exit 2) when live test command exceeds timeout guard
+      - TEST_HARNESS_ERROR / ERROR (exit 2) on build/collection crash, corrupt baseline, or vacuous non-zero run
+    """
+    # 1. Resolve baseline failure set F_baseline
+    base_list: Optional[List[str]] = None
+    baseline_fw_hint: Optional[str] = None
+    if baseline_failures is not None:
+        if not isinstance(baseline_failures, list) or not all(isinstance(x, str) and x.strip() for x in baseline_failures):
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "ERROR",
+                "passed": False,
+                "error": "baseline_failures must be a list of non-empty strings",
+            }
+        base_list = sorted(set(x.strip() for x in baseline_failures))
+    elif baseline_file is not None:
+        loaded, load_err, baseline_fw_hint = _load_baseline_failures_with_meta(baseline_file)
+        if load_err is not None or loaded is None:
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "ERROR",
+                "passed": False,
+                "error": load_err or "Failed to load baseline failures",
+            }
+        base_list = loaded
+    elif baseline_log_file is not None or baseline_log_text is not None:
+        b_text = baseline_log_text
+        if baseline_log_file is not None:
+            if not os.path.isfile(baseline_log_file):
+                return {
+                    "gate": "GATE_2_DELTA_REGRESSION",
+                    "status": "ERROR",
+                    "passed": False,
+                    "error": f"Baseline log file not found: {baseline_log_file}",
+                }
+            try:
+                with open(baseline_log_file, "r", encoding="utf-8", errors="replace") as f:
+                    b_text = f.read()
+            except OSError as e:
+                return {
+                    "gate": "GATE_2_DELTA_REGRESSION",
+                    "status": "ERROR",
+                    "passed": False,
+                    "error": f"Failed to read baseline log file '{baseline_log_file}': {e}",
+                }
+        b_parsed = parse_test_failures(b_text or "", framework=framework)
+        if b_parsed.get("status") == "ERROR":
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "ERROR",
+                "passed": False,
+                "error": "; ".join(b_parsed.get("harness_errors", [])),
+            }
+        b_harness_errors = _check_fail_closed_run(b_parsed, b_text or "", None)
+        if b_harness_errors:
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "TEST_HARNESS_ERROR",
+                "passed": False,
+                "harness_errors": b_harness_errors,
+                "error": f"Baseline log contains fatal harness/build error: {b_harness_errors[0]}",
+            }
+        b_fw = str(b_parsed.get("detected_framework") or "").strip().lower()
+        if b_fw in SUPPORTED_TEST_FRAMEWORKS and b_fw != "auto":
+            baseline_fw_hint = b_fw
+        base_list = b_parsed["failed_tests"]
+    else:
+        return {
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "ERROR",
+            "passed": False,
+            "error": "delta-test-gate requires --baseline-failures or --baseline-log (or --record-baseline)",
+        }
+
+    # 2. Obtain post-patch test log (via live --cmd with timeout guard OR --current-test-log)
+    exec_info: Optional[Dict[str, Any]] = None
+    actual_log = current_log_text
+    actual_exit = current_exit_code
+    saved_log_path: Optional[str] = None
+    save_log_error: Optional[str] = None
+
+    def _attach_save_log_meta(payload: Dict[str, Any]) -> Dict[str, Any]:
+        if saved_log_path is not None:
+            payload["saved_log"] = saved_log_path
+        if save_log_error is not None:
+            payload["save_log_error"] = save_log_error
+        return payload
+
+    if cmd is not None:
+        exec_info = run_command_with_timeout(cmd, cwd=cwd, timeout_seconds=timeout_seconds)
+        saved_log_path, save_log_error = _maybe_save_command_log(save_log, exec_info)
+        if exec_info.get("timed_out") or exec_info.get("status") == "TEST_TIMEOUT_EXCEEDED":
+            return _attach_save_log_meta({
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "TEST_TIMEOUT_EXCEEDED",
+                "passed": False,
+                "timed_out": True,
+                "timeout_seconds": exec_info.get("timeout_seconds"),
+                "duration_ms": exec_info.get("duration_ms", 0),
+                "baseline_failure_count": len(base_list),
+                "error": exec_info.get("error"),
+            })
+        if exec_info.get("status") in ("ERROR", "TEST_HARNESS_ERROR"):
+            return _attach_save_log_meta({
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": exec_info.get("status", "TEST_HARNESS_ERROR"),
+                "passed": False,
+                "timed_out": False,
+                "duration_ms": exec_info.get("duration_ms", 0),
+                "baseline_failure_count": len(base_list),
+                "error": exec_info.get("error"),
+            })
+        actual_log = exec_info.get("combined_output", "")
+        actual_exit = exec_info.get("exit_code")
+    elif current_log_file is not None:
+        if not os.path.isfile(current_log_file):
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "ERROR",
+                "passed": False,
+                "error": f"Current test log file not found: {current_log_file}",
+            }
+        try:
+            with open(current_log_file, "r", encoding="utf-8", errors="replace") as f:
+                actual_log = f.read()
+        except OSError as e:
+            return {
+                "gate": "GATE_2_DELTA_REGRESSION",
+                "status": "ERROR",
+                "passed": False,
+                "error": f"Failed to read current test log file '{current_log_file}': {e}",
+            }
+    elif actual_log is None:
+        return {
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "ERROR",
+            "passed": False,
+            "error": "delta-test-gate requires --current-test-log or --cmd",
+        }
+
+    # 3. Parse post-patch failures and enforce fail-closed invariants
+    req_fw = str(framework or "auto").strip().lower()
+    parsed = parse_test_failures(actual_log or "", framework=framework)
+    if parsed.get("status") == "ERROR":
+        return _attach_save_log_meta({
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "ERROR",
+            "passed": False,
+            "error": "; ".join(parsed.get("harness_errors", [])),
+        })
+    if req_fw == "auto" and parsed.get("detected_framework") == "unknown" and baseline_fw_hint:
+        parsed = parse_test_failures(actual_log or "", framework=baseline_fw_hint)
+        parsed["requested_framework"] = req_fw
+
+    harness_errors = _check_fail_closed_run(parsed, actual_log or "", actual_exit)
+    if harness_errors:
+        return _attach_save_log_meta({
+            "gate": "GATE_2_DELTA_REGRESSION",
+            "status": "TEST_HARNESS_ERROR",
+            "passed": False,
+            "timed_out": False,
+            "framework": parsed["detected_framework"],
+            "requested_framework": parsed["requested_framework"],
+            "exit_code": actual_exit,
+            "duration_ms": exec_info.get("duration_ms") if exec_info else None,
+            "baseline_failure_count": len(base_list),
+            "current_failure_count": len(parsed["failed_tests"]),
+            "harness_errors": harness_errors,
+            "error": harness_errors[0],
+        })
+
+    # 4. Compute exact Delta Regression Set: F_post_patch \ F_baseline
+    baseline_set = set(base_list)
+    current_set = set(parsed["failed_tests"])
+
+    new_regressions = sorted(current_set - baseline_set)
+    preexisting_remaining = sorted(current_set & baseline_set)
+    fixed_preexisting = sorted(baseline_set - current_set)
+
+    has_regressions = len(new_regressions) > 0
+    return _attach_save_log_meta({
+        "gate": "GATE_2_DELTA_REGRESSION",
+        "status": "NEW_REGRESSIONS_DETECTED" if has_regressions else "STATUS_DELTA_REGRESSION_PASS",
+        "passed": not has_regressions,
+        "timed_out": False,
+        "framework": parsed["detected_framework"],
+        "requested_framework": parsed["requested_framework"],
+        "exit_code": actual_exit,
+        "duration_ms": exec_info.get("duration_ms") if exec_info else None,
+        "baseline_failure_count": len(baseline_set),
+        "current_failure_count": len(current_set),
+        "new_regression_count": len(new_regressions),
+        "new_regressions": new_regressions,
+        "preexisting_failures_remaining": preexisting_remaining,
+        "fixed_preexisting_failures": fixed_preexisting,
+        "harness_errors": [],
+    })
 
 
 def detect_patch_oscillation(
@@ -2565,13 +5477,24 @@ def main():
     p_tomb.add_argument("--file", "-f", type=str, required=True, help="File path of unverified finding")
     p_tomb.add_argument("--symbol", "-s", type=str, required=True, help="Symbol name")
     p_tomb.add_argument("--category", "-c", type=str, required=True, help="Finding category (e.g. bug, performance_bottleneck)")
+    p_tomb.add_argument("--ast-kind", "-k", type=str, default=None, help="Optional AST node kind for disambiguation (e.g. ClassDef, FunctionDef, MethodDef, PropertyDef)")
+
+    # Subcommand: compact-state
+    p_compact = subparsers.add_parser("compact-state", help="Deterministically migrate and compact .workflow_state.json when > 256 KB")
+    p_compact.add_argument("--state-file", "-s", type=str, default=".workflow_state.json", help="Path to .workflow_state.json (default: .workflow_state.json)")
+    p_compact.add_argument("--threshold-bytes", type=int, default=STATE_COMPACTION_THRESHOLD_BYTES, help=f"Auto-compaction byte threshold (default: {STATE_COMPACTION_THRESHOLD_BYTES})")
+    p_compact.add_argument("--target-bytes", type=int, default=STATE_COMPACTION_TARGET_BYTES, help=f"Maximum target byte budget after compaction (default: {STATE_COMPACTION_TARGET_BYTES})")
+    p_compact.add_argument("--max-patch-hashes", type=int, default=MAX_RETAINED_PATCH_HASHES, help=f"Maximum retained patch oscillation hashes (default: {MAX_RETAINED_PATCH_HASHES})")
+    p_compact.add_argument("--force", action="store_true", help="Force migration and compaction even if file size is below threshold")
+    p_compact.add_argument("--dry-run", action="store_true", help="Compute compaction metrics without modifying the state file on disk")
 
     # Subcommand: diff-hash
     p_diff = subparsers.add_parser("diff-hash", help="Canonicalize diff and check for patch oscillation")
     p_diff.add_argument("--diff-file", type=str, help="Path to git diff file")
     p_diff.add_argument("--diff-text", type=str, help="Raw git diff text")
-    p_diff.add_argument("--history-file", type=str, help="Path to .workflow_state.json or JSON file containing patch_history list")
+    p_diff.add_argument("--history-file", type=str, help="Path to .workflow_state.json (v1 or v2) or JSON file containing patch history list")
     p_diff.add_argument("--history-hashes", type=str, nargs="*", default=[], help="List of prior patch hashes in chronological order")
+    p_diff.add_argument("--compact", action="store_true", help="Automatically compact --history-file if its size exceeds 256 KB")
 
     # Subcommand: partition-units
     p_part = subparsers.add_parser("partition-units", help="Validate work unit sizing and partition into disjoint concurrency stages")
@@ -2589,6 +5512,26 @@ def main():
     p_integ.add_argument("--patterns", type=str, nargs="*", default=None, help="Git pathspec patterns for test files (default: ':(icase)*test*' ':(icase)*spec*')")
     p_integ.add_argument("--baseline", type=str, help="Path to baseline test checksums JSON snapshot to verify test integrity")
     p_integ.add_argument("--repo-dir", "--cwd", dest="repo_dir", type=str, default=".", help="Target repository or worktree directory (default: '.')")
+
+    # Subcommand: delta-test-gate (Gate 2 Delta Regression Gating + 120s Timeout Guard)
+    p_delta = subparsers.add_parser("delta-test-gate", help="Automated Gate 2: Delta regression gating and 120s process-tree timeout guard")
+    p_delta.add_argument("--baseline-failures", type=str, default=None, help="Path to baseline failures JSON snapshot ({'failed_tests': [...]} or [...])")
+    p_delta.add_argument("--baseline-log", type=str, default=None, help="Path to raw baseline test runner log file (alternative to --baseline-failures)")
+    p_delta.add_argument("--current-test-log", type=str, default=None, help="Path to post-patch test runner log file")
+    p_delta.add_argument("--current-exit-code", type=int, default=None, help="Optional exit code from the post-patch test run when using --current-test-log")
+    p_delta.add_argument("--cmd", type=str, default=None, help="Live test command to execute under the timeout guard")
+    p_delta.add_argument("--repo-dir", "--cwd", dest="repo_dir", type=str, default=".", help="Working directory for --cmd execution (default: '.')")
+    p_delta.add_argument("--timeout", type=float, default=DEFAULT_TEST_TIMEOUT_SECONDS, help=f"Execution timeout in seconds for --cmd (default: {DEFAULT_TEST_TIMEOUT_SECONDS})")
+    p_delta.add_argument("--save-log", type=str, default=None, help="Optional file path to persist captured stdout/stderr log from --cmd")
+    p_delta.add_argument("--test-framework", type=str, choices=list(SUPPORTED_TEST_FRAMEWORKS), default="auto", help="Test runner log format (default: auto)")
+    p_delta.add_argument("--record-baseline", type=str, default=None, help="Record baseline failures JSON snapshot from --current-test-log or --cmd to this path")
+
+    # Subcommand: run-test-cmd (Standalone 120s Process-Tree Timeout Guard for F2P / P2P)
+    p_runcmd = subparsers.add_parser("run-test-cmd", help="Execute a test or reproduction command with a 120s cross-platform process-tree timeout guard")
+    p_runcmd.add_argument("--cmd", type=str, required=True, help="Shell command to execute")
+    p_runcmd.add_argument("--repo-dir", "--cwd", dest="repo_dir", type=str, default=".", help="Working directory for command execution (default: '.')")
+    p_runcmd.add_argument("--timeout", type=float, default=DEFAULT_TEST_TIMEOUT_SECONDS, help=f"Execution timeout in seconds (default: {DEFAULT_TEST_TIMEOUT_SECONDS})")
+    p_runcmd.add_argument("--save-log", type=str, default=None, help="Optional file path to persist captured stdout/stderr log")
 
     # Subcommand: check-boundary (Gate 1)
     p_bound = subparsers.add_parser("check-boundary", help="Automated Gate 1: Validate diff file paths against test tampering and bounds")
@@ -2665,8 +5608,26 @@ def main():
         result = compute_tombstone_hash(
             file_path=args.file,
             symbol_name=args.symbol,
-            category=args.category
+            category=args.category,
+            ast_kind=args.ast_kind
         )
+
+    elif args.command == "compact-state":
+        result = compact_workflow_state(
+            state_path=args.state_file,
+            threshold_bytes=args.threshold_bytes,
+            target_bytes=args.target_bytes,
+            force=args.force,
+            max_patch_hashes=args.max_patch_hashes,
+            dry_run=args.dry_run
+        )
+        if result.get("status") == "ERROR":
+            _emit_cli_error(result.get("error", "State compaction failed"), exit_code=1)
+        if result.get("status") == "COMPACTED_OVER_BUDGET":
+            sys.stderr.write(
+                f"Warning: Compacted workflow state '{args.state_file}' is {result.get('after_bytes')} bytes, "
+                f"exceeding target budget of {result.get('target_bytes')} bytes.\n"
+            )
 
     elif args.command == "diff-hash":
         diff_text = ""
@@ -2684,40 +5645,38 @@ def main():
             diff_text = sys.stdin.read()
 
         history = list(args.history_hashes or [])
+        compaction_summary: Optional[Dict[str, Any]] = None
+        compaction_skipped_reason: Optional[str] = None
         if args.history_file is not None:
             if not os.path.isfile(args.history_file):
                 _emit_cli_error(f"history file not found: {args.history_file}", exit_code=1)
             try:
-                with open(args.history_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+                with open(args.history_file, "r", encoding="utf-8-sig") as f:
+                    data = json.load(f, parse_constant=_reject_non_finite_constant)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as e:
                 _emit_cli_error(f"Failed to parse history file '{args.history_file}': {e}", exit_code=1)
 
             if isinstance(data, dict):
-                if "patch_history" in data:
-                    raw_hist = data["patch_history"]
-                    if raw_hist is None:
-                        history = []
-                    elif isinstance(raw_hist, list):
-                        history = raw_hist
+                extracted, err_msg = _extract_patch_history_from_state(data)
+                if err_msg:
+                    _emit_cli_error(err_msg, exit_code=1)
+                history = extracted
+                if args.compact:
+                    if any(k in data for k in WORKFLOW_STATE_MARKER_KEYS):
+                        compaction_summary = compact_workflow_state(state_path=args.history_file)
+                        if compaction_summary.get("status") == "ERROR":
+                            _emit_cli_error(compaction_summary.get("error", "State compaction failed"), exit_code=1)
+                        if compaction_summary.get("status") == "COMPACTED_OVER_BUDGET":
+                            sys.stderr.write(
+                                f"Warning: Compacted workflow state '{args.history_file}' is {compaction_summary.get('after_bytes')} bytes, "
+                                f"exceeding target budget of {compaction_summary.get('target_bytes')} bytes.\n"
+                            )
                     else:
-                        _emit_cli_error(
-                            f"Invalid 'patch_history' in history file: expected list or null, got {type(raw_hist).__name__}",
-                            exit_code=1
-                        )
-                elif "canonical_patch_hashes" in data:
-                    raw_hist = data["canonical_patch_hashes"]
-                    if raw_hist is None:
-                        history = []
-                    elif isinstance(raw_hist, list):
-                        history = raw_hist
-                    else:
-                        _emit_cli_error(
-                            f"Invalid 'canonical_patch_hashes' in history file: expected list or null, got {type(raw_hist).__name__}",
-                            exit_code=1
-                        )
+                        compaction_skipped_reason = "non_workflow_state_file"
             elif isinstance(data, list):
                 history = data
+                if args.compact:
+                    compaction_skipped_reason = "non_workflow_state_file"
             else:
                 _emit_cli_error(
                     f"Invalid history file structure: expected JSON object or array, got {type(data).__name__}",
@@ -2725,6 +5684,10 @@ def main():
                 )
 
         result = detect_patch_oscillation(diff_text, history)
+        if compaction_summary is not None:
+            result["compaction"] = compaction_summary
+        if compaction_skipped_reason is not None:
+            result["compaction_skipped_reason"] = compaction_skipped_reason
 
     elif args.command == "partition-units":
         units: Any = []
@@ -2807,6 +5770,67 @@ def main():
                 sys.stderr.write(f"Error: {result['error']}\n")
             sys.exit(2)
         sys.exit(0)
+
+    elif args.command == "delta-test-gate":
+        if args.record_baseline is not None:
+            result = record_baseline_failures(
+                output_path=args.record_baseline,
+                framework=args.test_framework,
+                log_file=args.current_test_log,
+                exit_code=args.current_exit_code,
+                cmd=args.cmd,
+                cwd=args.repo_dir,
+                timeout_seconds=args.timeout,
+                save_log=args.save_log,
+            )
+            print(json.dumps(result, indent=2))
+            if result.get("status") == "BASELINE_RECORDED":
+                sys.exit(0)
+            if result.get("error"):
+                sys.stderr.write(f"Error: {result['error']}\n")
+            sys.exit(2)
+
+        result = evaluate_delta_test_gate(
+            baseline_file=args.baseline_failures,
+            baseline_log_file=args.baseline_log,
+            current_log_file=args.current_test_log,
+            current_exit_code=args.current_exit_code,
+            cmd=args.cmd,
+            cwd=args.repo_dir,
+            timeout_seconds=args.timeout,
+            save_log=args.save_log,
+            framework=args.test_framework,
+        )
+        print(json.dumps(result, indent=2))
+        st = result.get("status")
+        if st == "STATUS_DELTA_REGRESSION_PASS":
+            sys.exit(0)
+        if st == "NEW_REGRESSIONS_DETECTED":
+            sys.exit(1)
+        if result.get("error"):
+            sys.stderr.write(f"Error: {result['error']}\n")
+        sys.exit(2)
+
+    elif args.command == "run-test-cmd":
+        result = run_command_with_timeout(
+            command=args.cmd,
+            cwd=args.repo_dir,
+            timeout_seconds=args.timeout,
+        )
+        saved_log_path, save_log_error = _maybe_save_command_log(args.save_log, result)
+        if saved_log_path is not None:
+            result["saved_log"] = saved_log_path
+        if save_log_error is not None:
+            result["save_log_error"] = save_log_error
+        print(json.dumps(result, indent=2))
+        st = result.get("status")
+        if st == "PASSED":
+            sys.exit(0)
+        if st == "FAILED":
+            sys.exit(1)
+        if result.get("error"):
+            sys.stderr.write(f"Error: {result['error']}\n")
+        sys.exit(2)
 
     elif args.command == "check-boundary":
         diff_text = ""
@@ -2926,8 +5950,8 @@ def main():
             _emit_cli_error("eval requires a non-empty JSON payload via --payload or stdin", exit_code=1)
 
         try:
-            payload = json.loads(payload_raw)
-        except json.JSONDecodeError as e:
+            payload = json.loads(payload_raw, parse_constant=_reject_non_finite_constant)
+        except (json.JSONDecodeError, ValueError) as e:
             _emit_cli_error(f"Invalid JSON payload for eval: {e}", exit_code=1)
 
         if not isinstance(payload, dict):
@@ -2962,8 +5986,38 @@ def main():
                 result = compute_tombstone_hash(
                     file_path=payload.get("file") or "",
                     symbol_name=payload.get("symbol") or "",
-                    category=payload.get("category") or ""
+                    category=payload.get("category") or "",
+                    ast_kind=payload.get("ast_kind")
                 )
+            elif action in ("compact-state", "compact"):
+                raw_force = payload.get("force", False)
+                raw_dry_run = payload.get("dry_run", False)
+                if not isinstance(raw_force, bool):
+                    _emit_cli_error(
+                        f"eval 'force' must be a boolean (true/false), got {type(raw_force).__name__}",
+                        exit_code=1
+                    )
+                if not isinstance(raw_dry_run, bool):
+                    _emit_cli_error(
+                        f"eval 'dry_run' must be a boolean (true/false), got {type(raw_dry_run).__name__}",
+                        exit_code=1
+                    )
+                state_file_arg = payload.get("state_file") or ".workflow_state.json"
+                result = compact_workflow_state(
+                    state_path=state_file_arg,
+                    threshold_bytes=payload.get("threshold_bytes", STATE_COMPACTION_THRESHOLD_BYTES),
+                    target_bytes=payload.get("target_bytes", STATE_COMPACTION_TARGET_BYTES),
+                    force=raw_force,
+                    max_patch_hashes=payload.get("max_patch_hashes", MAX_RETAINED_PATCH_HASHES),
+                    dry_run=raw_dry_run
+                )
+                if result.get("status") == "ERROR":
+                    _emit_cli_error(result.get("error", "State compaction failed"), exit_code=1)
+                if result.get("status") == "COMPACTED_OVER_BUDGET":
+                    sys.stderr.write(
+                        f"Warning: Compacted workflow state '{state_file_arg}' is {result.get('after_bytes')} bytes, "
+                        f"exceeding target budget of {result.get('target_bytes')} bytes.\n"
+                    )
             elif action in ("diff-hash", "oscillation"):
                 raw_history = payload.get("history")
                 if raw_history is None:
@@ -3023,6 +6077,72 @@ def main():
                         sys.stderr.write(f"Error: {result['error']}\n")
                     sys.exit(2)
                 sys.exit(0)
+            elif action in ("delta-test-gate", "delta-gate"):
+                if payload.get("record_baseline"):
+                    result = record_baseline_failures(
+                        output_path=str(payload["record_baseline"]),
+                        framework=payload.get("test_framework", payload.get("framework", "auto")),
+                        log_text=payload.get("current_test_log_text"),
+                        log_file=payload.get("current_test_log"),
+                        exit_code=payload.get("current_exit_code"),
+                        cmd=payload.get("cmd"),
+                        cwd=payload.get("repo_dir", payload.get("cwd", ".")) or ".",
+                        timeout_seconds=payload.get("timeout", DEFAULT_TEST_TIMEOUT_SECONDS),
+                        save_log=payload.get("save_log"),
+                    )
+                    print(json.dumps(result, indent=2))
+                    if result.get("status") == "BASELINE_RECORDED":
+                        sys.exit(0)
+                    if result.get("error"):
+                        sys.stderr.write(f"Error: {result['error']}\n")
+                    sys.exit(2)
+
+                raw_base = payload.get("baseline_failures")
+                base_list_arg = raw_base if isinstance(raw_base, list) else None
+                base_file_arg = raw_base if isinstance(raw_base, str) else payload.get("baseline_file")
+                result = evaluate_delta_test_gate(
+                    baseline_failures=base_list_arg,
+                    baseline_file=base_file_arg,
+                    baseline_log_file=payload.get("baseline_log"),
+                    baseline_log_text=payload.get("baseline_log_text"),
+                    current_log_file=payload.get("current_test_log"),
+                    current_log_text=payload.get("current_test_log_text"),
+                    current_exit_code=payload.get("current_exit_code"),
+                    cmd=payload.get("cmd"),
+                    cwd=payload.get("repo_dir", payload.get("cwd", ".")) or ".",
+                    timeout_seconds=payload.get("timeout", DEFAULT_TEST_TIMEOUT_SECONDS),
+                    save_log=payload.get("save_log"),
+                    framework=payload.get("test_framework", payload.get("framework", "auto")),
+                )
+                print(json.dumps(result, indent=2))
+                st = result.get("status")
+                if st == "STATUS_DELTA_REGRESSION_PASS":
+                    sys.exit(0)
+                if st == "NEW_REGRESSIONS_DETECTED":
+                    sys.exit(1)
+                if result.get("error"):
+                    sys.stderr.write(f"Error: {result['error']}\n")
+                sys.exit(2)
+            elif action in ("run-test-cmd", "run-test"):
+                result = run_command_with_timeout(
+                    command=payload.get("cmd", ""),
+                    cwd=payload.get("repo_dir", payload.get("cwd", ".")) or ".",
+                    timeout_seconds=payload.get("timeout", DEFAULT_TEST_TIMEOUT_SECONDS),
+                )
+                saved_log_path, save_log_error = _maybe_save_command_log(payload.get("save_log"), result)
+                if saved_log_path is not None:
+                    result["saved_log"] = saved_log_path
+                if save_log_error is not None:
+                    result["save_log_error"] = save_log_error
+                print(json.dumps(result, indent=2))
+                st = result.get("status")
+                if st == "PASSED":
+                    sys.exit(0)
+                if st == "FAILED":
+                    sys.exit(1)
+                if result.get("error"):
+                    sys.stderr.write(f"Error: {result['error']}\n")
+                sys.exit(2)
             elif action in ("check-boundary", "boundary"):
                 raw_diff = payload.get("diff")
                 raw_allowed = payload.get("allowed_files")

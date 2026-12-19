@@ -27,7 +27,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
 3. **Planning Threshold ($T_C$):**
    - If Task Complexity $T_C < 1.5$: Bypass planning. Emit `DirectImplementationManifest` directly to Stage 4.
    - If $T_C \ge 1.5$: Dispatch Planner Subagent to construct an `ImplementationPlanDAG`.
-4. **Symbol Reservation & Concurrency Safety:** Enforce exclusive AST write locks for modified symbols and shared read locks for immediate callers before dispatching Implementers. Branch all Verifier (`workflow/verify/<finding_id>`) and Implementer (`workflow/feature/<id>`) worktrees strictly from `workflow/candidate-fixes` (never `HEAD`). Validate `execution_receipt` (`diff_sha256` against `SHA256(git diff workflow/candidate-fixes..<branch_name>)`, plus `gate1_passed`, `gate2_passed`, `gate3_passed`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0`) on every Sub-Orchestrator `DomainRollupReport` before rebase admission, rejecting mismatches with `TAMPERED_RECEIPT_ERROR`.
+4. **Symbol Reservation & Concurrency Safety:** Enforce exclusive AST write locks for modified symbols and shared read locks for immediate callers before dispatching Implementers. Branch all Verifier (`workflow/verify/<finding_id>`) and Implementer (`workflow/feature/<id>`) worktrees strictly from `workflow/candidate-fixes` (never `HEAD`). Validate `execution_receipt` (`diff_sha256` against `SHA256(git diff workflow/candidate-fixes..<branch_name>)`, plus `gate1_passed`, `gate2_passed`, `gate3_passed`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0`, where `test_exit_code` is the Gate 2 CLI exit code for `STATUS_DELTA_REGRESSION_PASS` alongside F2P `run-test-cmd` exit code `0`, not the raw underlying test runner exit code when pre-existing baseline failures exist) on every Sub-Orchestrator `DomainRollupReport` before rebase admission, rejecting mismatches with `TAMPERED_RECEIPT_ERROR`.
 5. **Convergence & Termination:** Terminate when $\Delta I = 0$ (true convergence), patch oscillation is detected, or iteration ceiling (user-configured ceiling X, default 3, max 5) is reached. Reserve convergence claims strictly for runs where $\Delta I = 0$ with all candidate findings confirmed and resolved; emit corresponding non-converged termination states if findings are `UNVERIFIED` or `BLOCKED`.
 </invariants>
 
@@ -53,9 +53,10 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    - **Feature / Section Mode:** Scoped strictly to designated path (e.g., `src/auth/`).
    - **Commit / Diff Mode (`COMMIT_RANGE`):** Scoped to git diff range (`git diff <base>..<head>`).
 2. **Idempotent Workspace Bootstrap:**
-   Run the workspace setup script via `bash` so direct orchestrator invocations work end-to-end (validates git hygiene, verifies worktree support, ensures `workflow/candidate-fixes` exists, initializes `.agent_harness/` and `.agent_harness/ast_cache/`, and initializes/updates `.workflow_state.json`):
+   Run the workspace setup script via `bash` so direct orchestrator invocations work end-to-end (validates git hygiene, verifies worktree support, ensures `workflow/candidate-fixes` exists, initializes `.agent_harness/` and `.agent_harness/ast_cache/`, and initializes/updates `.workflow_state.json` using Tripartite Memory Tiering v2 `state_version: "2.0.0"`):
    - Windows PowerShell: `pwsh -NoProfile -NonInteractive -File <PLUGIN_ROOT>/scripts/setup-workspace.ps1`
    - POSIX Bash: `bash <PLUGIN_ROOT>/scripts/setup-workspace.sh`
+   - **Legacy v1 Resume Upgrade:** When resuming an existing `.workflow_state.json` whose `state_version != "2.0.0"` (including legacy v1 files under 256 KB), run `python <PLUGIN_ROOT>/scripts/decision_engine.py compact-state --state-file .workflow_state.json --force` once immediately after bootstrap to upgrade it to v2.0.0 before appending to `episodic_memory.*` or `working_state.*`.
    Read `iteration_start_head` from `.workflow_state.json` into `$iteration_start_head` at the start of every iteration.
 3. Detect languages, build tools, package managers, and test suites. If zero tests exist, set `TEST_MODE = SYNTHESIZED_HARNESS`.
 4. **Deterministic AST Pre-Indexing (Zero LLM Tokens):**
@@ -69,10 +70,11 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
      python <PLUGIN_ROOT>/scripts/decision_engine.py ast-index --commit-range <base..head> --max-tokens 1024
      ```
      *(Optionally pass `--files <f1> [f2 ...]` when explicit file targets are supplied.)*
-5. **Baseline Test Integrity Snapshot:**
-   Capture pre-execution test suite SHA256 checksums to enforce Gate 2 test-tampering detection:
+5. **Baseline Test Integrity & Delta Failure Snapshot:**
+   Capture pre-execution test suite SHA256 checksums to enforce Gate 2 test-tampering detection, and (when an existing test suite is present) record pre-existing failures under a 120-second timeout guard for Gate 2 delta regression gating:
    ```bash
    python <PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir . > .agent_harness/test_baseline_checksums.json
+   python <PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate --record-baseline .agent_harness/baseline_failures.json --cmd "<test_suite_cmd>" --repo-dir . --timeout 120 --test-framework auto
    ```
 6. **Subagent Dispatch Lifecycle:**
    Dispatch custom worker subagents (`auditor`, `auditor-synthesizer`, `verifier`, `planner`, `implementer`, `reviewer`, `sub-orchestrator`) via Codex CLI's `task` tool; subagents return `<output>...</output>` directly as their final response.
@@ -116,7 +118,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
 5. Aggregate results:
    - For confirmed findings, copy ONLY synthesized `.agent_harness/reproduce_*` scripts from `.worktrees/verify-<finding_id>/.agent_harness/` to the root workspace `.agent_harness/` before pruning ephemeral verification worktrees.
    - `verified_findings` $\rightarrow$ proceed to Stage 3.
-   - `unverified_findings` $\rightarrow$ append to `unverified_tombstones` in `.workflow_state.json`.
+   - `unverified_findings` $\rightarrow$ append to `episodic_memory.unverified_tombstones` in `.workflow_state.json`.
    - `blocked_findings` $\rightarrow$ consolidate into a single Human Escalation prompt via `ask_user` (never add `BLOCKED` findings to `unverified_tombstones`).
    - If all candidates are `UNVERIFIED`: Terminate with `STATUS_ALL_CANDIDATES_UNVERIFIED`.
 
@@ -211,10 +213,13 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
      ```bash
      python <PLUGIN_ROOT>/scripts/decision_engine.py check-boundary --diff-file <candidate_diff> --allowed-files <f1> [f2 ...]
      ```
-   - Gate 2 (Isolated test runner execution inside `.worktrees/feature-<id>` — 100% F2P pass, zero P2P regressions — followed by test-file SHA256 integrity verification against baseline snapshot):
+   - Gate 2 (Isolated test runner execution inside `.worktrees/feature-<id>` with an enforced **120-second process-tree timeout guard** — 100% F2P pass via `run-test-cmd`, zero P2P delta regressions via `delta-test-gate` failing closed on `TEST_TIMEOUT_EXCEEDED` / `TEST_HARNESS_ERROR` — followed by test-file SHA256 integrity verification against baseline snapshot):
      ```bash
+     python <PLUGIN_ROOT>/scripts/decision_engine.py run-test-cmd --cmd "<f2p_repro_cmd>" --repo-dir .worktrees/feature-<id> --timeout 120
+     python <PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate --baseline-failures .agent_harness/baseline_failures.json --cmd "<test_suite_cmd>" --repo-dir .worktrees/feature-<id> --timeout 120 --test-framework auto --save-log .agent_harness/post_patch_test_run.log
      python <PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir .worktrees/feature-<id> --baseline .agent_harness/test_baseline_checksums.json
      ```
+     *(When evaluating a pre-captured log file instead of `--cmd`, invoke `delta-test-gate --baseline-failures .agent_harness/baseline_failures.json --current-test-log .agent_harness/post_patch_test_run.log --test-framework <fw>`.)*
    - Gate 3 (Automated static analysis; zero inline suppressions):
      ```bash
      python <PLUGIN_ROOT>/scripts/decision_engine.py check-suppressions --diff-file <candidate_diff>
@@ -257,7 +262,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
 
 ### Step 7: Stage 6 — Two-Stage Integration, Receipt Validation & Safe Pruning
 1. **Sub-Orchestrator Receipt Verification:** Before admitting any Sub-Orchestrator `DomainRollupReport` branch (`workflow/feature/<id>`) into the rebase queue, verify `execution_receipt`:
-   - Confirm `gate1_passed == true`, `gate2_passed == true`, `gate3_passed == true`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0`.
+   - Confirm `gate1_passed == true`, `gate2_passed == true`, `gate3_passed == true`, `reviewer_verdict == "APPROVED"`, and `test_exit_code == 0` (the Gate 2 CLI exit code when `delta-test-gate` returns `STATUS_DELTA_REGRESSION_PASS` and F2P `run-test-cmd` exits `0`, rather than the raw test runner exit code when pre-existing baseline failures exist).
    - Compute `SHA256(git diff workflow/candidate-fixes..<branch_name>)` (lowercase hex) and confirm it matches `execution_receipt.diff_sha256` verbatim.
    - On any mismatch or failed check, reject admission with `TAMPERED_RECEIPT_ERROR`.
 2. Candidate branch enters single-lane rebase queue (`git -C .worktrees/feature-<id> rebase workflow/candidate-fixes`).
@@ -275,15 +280,16 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
    git diff $iteration_start_head..workflow/candidate-fixes > .agent_harness/iteration_delta.diff
    ```
    - True convergence: $\Delta I = 0$.
-   - Patch oscillation: run `python <PLUGIN_ROOT>/scripts/decision_engine.py diff-hash --diff-file .agent_harness/iteration_delta.diff --history-file .workflow_state.json`. If `is_oscillating == true`, halt immediately with `STATUS_OSCILLATION_DETECTED`.
+   - Patch oscillation: run `python <PLUGIN_ROOT>/scripts/decision_engine.py diff-hash --diff-file .agent_harness/iteration_delta.diff --history-file .workflow_state.json --compact` (reads `episodic_memory.cumulative_patch_hashes` in v2.0.0 state and legacy `patch_history` in v1, auto-compacting if > 256 KB). If `is_oscillating == true`, halt immediately with `STATUS_OSCILLATION_DETECTED`.
    - Iteration cap: $X = 3$.
-2. State update & tracking:
-   - Capture `current_hash` from `diff-hash` and append it to `"patch_history"` in `.workflow_state.json`.
+2. State update & tracking (Tripartite Memory Tiering v2, `state_version: "2.0.0"`):
+   - If resuming a legacy v1 `.workflow_state.json` (`state_version != "2.0.0"`), ensure `python <PLUGIN_ROOT>/scripts/decision_engine.py compact-state --state-file .workflow_state.json --force` was invoked once to upgrade to v2.0.0 before appending to `episodic_memory.*` or `working_state.*`.
+   - Capture `current_hash` from `diff-hash` and append it to `episodic_memory.cumulative_patch_hashes` in `.workflow_state.json` (updating `iteration_index`, `working_state.token_spend`, and `working_state.convergence_metrics`).
    - Update `iteration_start_head` and `active_git_head` in `.workflow_state.json` (and `$iteration_start_head`) from `git rev-parse workflow/candidate-fixes` before starting the next iteration.
 3. If iterating to Round $N+1$:
-   - Compact state delta into `.workflow_state.json`.
-   - For `UNVERIFIED` findings ONLY (strictly exclude `BLOCKED`, which remains queued for human escalation), run `python <PLUGIN_ROOT>/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c>` and append the resulting object `{"canonical_key": "<key>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "signature_hash": "<hash>"}` to `unverified_tombstones` in `.workflow_state.json`.
-   - Route exhausted implementation outcomes (`FAILED_CEILING_REACHED`, `FAILED_REVIEW`, and `CONFLICT_ABORT`) to `exhausted_implementation_findings` in `.workflow_state.json` (never `unverified_tombstones`).
+   - For `UNVERIFIED` findings ONLY (strictly exclude `BLOCKED`, which remains queued for human escalation), run `python <PLUGIN_ROOT>/scripts/decision_engine.py tombstone-hash --file <f> --symbol <s> --category <c> [--ast-kind <kind>]` (passing `--ast-kind` such as `ClassDef`, `FunctionDef`, `MethodDef`, or `PropertyDef` whenever known to prevent identifier collisions) and append the resulting object `{"canonical_key": "<key>", "file_path": "<f>", "symbol_name": "<s>", "category": "<c>", "ast_kind": "<kind>", "signature_hash": "<hash>", "suppressed_in_iteration": <N>}` to `episodic_memory.unverified_tombstones` in `.workflow_state.json`.
+   - Route exhausted implementation outcomes (`FAILED_CEILING_REACHED`, `FAILED_REVIEW`, and `CONFLICT_ABORT`) to `episodic_memory.exhausted_implementation_findings` in `.workflow_state.json` (never `unverified_tombstones`).
+   - Run `python <PLUGIN_ROOT>/scripts/decision_engine.py compact-state --state-file .workflow_state.json` to deterministically enforce the 256 KB automated compaction trigger ($\le 100\text{ KB}$ output budget, retaining the last 3 patch hashes, hashing verbose historical outputs into SHA-256 digests, and preserving all active tombstones and convergence metrics).
    - Proceed to Step 2.
 </instructions>
 
