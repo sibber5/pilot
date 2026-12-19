@@ -327,6 +327,22 @@ class TestLinksPathsAndBinariesParity(unittest.TestCase):
                 msg=f"{rel} must advance iteration_start_head from workflow/candidate-fixes before next round",
             )
 
+    def test_verifier_harness_authoring_invariants_parity_across_all_harnesses(self):
+        verifier_docs = (
+            "workflow/roles/verifier.md",
+            "scripts/agent_templates/verifier.md",
+            "agents/verifier.agent.md",
+            ".opencode/agents/verifier.md",
+            ".claude-plugin/agents/verifier.md",
+            ".codex-plugin/agents/verifier.md",
+            ".cursor-plugin/agents/verifier.md",
+        )
+        for rel in verifier_docs:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("<harness_authoring_invariants>", text, msg=f"{rel} missing <harness_authoring_invariants>")
+            self.assertIn("</harness_authoring_invariants>", text, msg=f"{rel} missing </harness_authoring_invariants>")
+            self.assertNotIn("verify-mutant", text, msg=f"{rel} must not reference unimplemented verify-mutant CLI")
+
     def test_generated_agents_match_single_source_of_truth_and_have_no_cross_harness_leaks(self):
         proc = subprocess.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "generate_agents.py"), "--check"],

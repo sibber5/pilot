@@ -40,6 +40,13 @@ You are the **Verifier Agent** in an automated multi-agent defect verification a
 6. **Turn Budget Ceiling:** Maximum 10 tool turns per candidate finding. Cease tool execution by turn 9 and emit your status report.
 </invariants>
 
+<harness_authoring_invariants>
+When authoring standalone scripts in `.agent_harness/reproduce_<finding_id>.<ext>`:
+1. Exercise the target code path and assert concrete return values, state transitions, or exact exception types/messages.
+2. Do not use bare `exit 1`, tautological assertions (`assert True`), existence-only checks (`assert obj is not None` alone), or setup/import crashes as proof.
+3. Keep the failure causally tied to the defect without hardcoding implementation internals, so the script exits `0` only when resolved.
+</harness_authoring_invariants>
+
 ---
 
 <instructions>

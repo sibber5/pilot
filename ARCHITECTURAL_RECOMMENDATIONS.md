@@ -88,14 +88,14 @@ In Zero-Test Codebases, the workflow directs the Verifier to author self-contain
      $$\text{ExitCode}(\text{ReproductionScript}, \text{Mutant}) \neq 0$$
      If the script exits `0` on the mutated code, the script is declared **vacuous** (`INVALID_REPRODUCTION_HARNESS`).
 
-3. **Verifier Prompt Invariant Update:**
-   Add to [`workflow/roles/verifier.md`](./workflow/roles/verifier.md) and [`agents/verifier.agent.md`](./agents/verifier.agent.md):
+3. **Verifier Prompt Invariant Update *(Split Adopted)*:**
+   Prompt-level `<harness_authoring_invariants>` are adopted across [`scripts/agent_templates/verifier.md`](./scripts/agent_templates/verifier.md), [`workflow/roles/verifier.md`](./workflow/roles/verifier.md), and all regenerated verifier agents, while the `verify-mutant` CLI subcommand remains deferred (existing indexers are read-only symbol extractors; any future mutation check should run post-patch at Gate 2 using AST-capable language rewriters starting with Python `ast` + `ast.unparse`).
    ```markdown
    <harness_authoring_invariants>
-   When authoring reproduction scripts in .agent_harness/reproduce_<finding_id>.<ext>:
-   1. The script must contain explicit assertions checking exact functional return values or specific caught exceptions.
-   2. Bare exit codes without state inspection or tautological assertions (e.g., `assert True`, `assert obj is not None`) are strictly prohibited.
-   3. The script must be validated via `decision_engine.py verify-mutant` to confirm that mutating the target symbol causes the test to fail deterministically.
+   When authoring standalone scripts in `.agent_harness/reproduce_<finding_id>.<ext>`:
+   1. Exercise the target code path and assert concrete return values, state transitions, or exact exception types/messages.
+   2. Do not use bare `exit 1`, tautological assertions (`assert True`), existence-only checks (`assert obj is not None` alone), or setup/import crashes as proof.
+   3. Keep the failure causally tied to the defect without hardcoding implementation internals, so the script exits `0` only when resolved.
    </harness_authoring_invariants>
    ```
 

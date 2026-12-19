@@ -11,7 +11,7 @@
 
 The initial audit (`89dedca`) identified **60 concrete defects**—comprising **7 Critical**, **16 High**, **23 Medium**, and **14 Low** findings—alongside **6 unimplemented roadmap proposals** documented in [`ARCHITECTURAL_RECOMMENDATIONS.md`](ARCHITECTURAL_RECOMMENDATIONS.md).
 
-Following remediation (`0db33a7` CI binary PR merge, post-audit parity fixes, and `[ROAD-04]`/`[ROAD-05]` implementation), **58 of 60 defects** and **4 of 6 roadmap proposals** are verified **Fixed** (62/66 total). The remaining **2 Partially Fixed defects** reflect intentional architectural tradeoffs: **`[HIGH-01]`** (shared `.jar`/`.cjs`/`.py` deduplicated to `bin/common/`, `package.json` `"files"` configured and `__pycache__`/`*.pyc` excluded; native binaries intentionally remain bundled in-repo rather than fetched from GitHub Releases so all 5 AI harnesses download them directly with the plugin) and **`[MED-02]`** (per-harness read-only enforcement posture accurately documented across `AGENTS.md`, `rules/AGENTS.md`, and `workflow/roles/auditor.md`, with direct write tools disabled on OpenCode/Claude/Codex while Antigravity/Cursor retain combined write+shell access strictly for `ast-query` under prompt-level enforcement). The **2 remaining roadmap items** (`[ROAD-01]`, `[ROAD-06]`) remain intentionally **Deferred / Won't Fix** as recommended.
+Following remediation (`0db33a7` CI binary PR merge, post-audit parity fixes, and roadmap implementations), **58 of 60 defects** and **5 of 6 roadmap proposals** are verified **Fixed** (63/66 total). The remaining **2 Partially Fixed defects** reflect intentional architectural tradeoffs: **`[HIGH-01]`** (shared `.jar`/`.cjs`/`.py` deduplicated to `bin/common/`, `package.json` `"files"` configured and `__pycache__`/`*.pyc` excluded; native binaries intentionally remain bundled in-repo rather than fetched from GitHub Releases so all 5 AI harnesses download them directly with the plugin) and **`[MED-02]`** (per-harness read-only enforcement posture accurately documented across `AGENTS.md`, `rules/AGENTS.md`, and `workflow/roles/auditor.md`, with direct write tools disabled on OpenCode/Claude/Codex while Antigravity/Cursor retain combined write+shell access strictly for `ast-query` under prompt-level enforcement). The **1 remaining roadmap item** (`[ROAD-06]`) remains intentionally **Won't Fix** as recommended.
 
 | Category | Total | Fixed | Partially Fixed (Intentional Design) | Deferred / Won't Fix |
 |---|---:|---:|---:|---:|
@@ -20,8 +20,8 @@ Following remediation (`0db33a7` CI binary PR merge, post-audit parity fixes, an
 | **Medium (`[MED-01]`–`[MED-23]`)** | 23 | 22 | 1 (`[MED-02]`) | 0 |
 | **Low (`[LOW-01]`–`[LOW-14]`)** | 14 | 14 | 0 | 0 |
 | **Subtotal — Audit Defects** | **60** | **58** | **2** | **0** |
-| **Roadmap Proposals (`[ROAD-01]`–`[ROAD-06]`)** | **6** | **4** (`[ROAD-02]`, `[ROAD-03]`, `[ROAD-04]`, `[ROAD-05]`) | **0** | **2** (`[ROAD-01]`, `[ROAD-06]`) |
-| **Grand Total** | **66** | **62** | **2** | **2** |
+| **Roadmap Proposals (`[ROAD-01]`–`[ROAD-06]`)** | **6** | **5** (`[ROAD-01]`–`[ROAD-05]`) | **0** | **1** (`[ROAD-06]`) |
+| **Grand Total** | **66** | **63** | **2** | **1** |
 
 ### Key Remediation Highlights
 
@@ -34,7 +34,7 @@ Following remediation (`0db33a7` CI binary PR merge, post-audit parity fixes, an
 
 ### Verified Baselines & Automated Checks
 
-- `python -m unittest discover -s tests -v`: **113/113 passed** (including all 8 golden indexer tests, binary header/mode parity, orchestrator receipt/iteration-head parity, `[ROAD-04]` memory tiering/compaction/`--ast-kind` tests, `[ROAD-05]` `delta-test-gate`/120s timeout tests, and post-review regression checks).
+- `python -m unittest discover -s tests -v`: **114/114 passed** (including all 8 golden indexer tests, binary header/mode parity, orchestrator receipt/iteration-head parity, `[ROAD-04]` memory tiering/compaction/`--ast-kind` tests, `[ROAD-05]` `delta-test-gate`/120s timeout tests, and post-review regression checks).
 - `node --test tests/opencode_plugin.test.mjs`: **7/7 passed**.
 - `npm pack --dry-run`: Confirmed explicit `"files"` packs all 28 `skills/verify-and-fix/bin/` artifacts cleanly while omitting `tests/`, `indexers/`, `docs/`, and `skills/**/__pycache__/**`.
 - [`.github/workflows/build-indexers.yml`](.github/workflows/build-indexers.yml), [`indexers/build-indexers.sh`](indexers/build-indexers.sh), and [`indexers/build-indexers.ps1`](indexers/build-indexers.ps1): Verified LF line endings, `bash -n`, and PowerShell AST parser syntax (`ALL OK`).
@@ -307,7 +307,7 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 
 | ID | Proposal | Status | Evidence & Decision Notes |
 |---|---|---|---|
-| **`[ROAD-01]`** | `[P0]` Micro-Mutation Sanity Check (`verify-mutant`) | `Deferred` | Unimplemented per audit recommendation (`Defer / Low Priority`; redesign for AST-capable languages before coding). |
+| **`[ROAD-01]`** | `[P0]` Micro-Mutation Sanity Check (`verify-mutant`) | `Fixed (Split)` | Added `<harness_authoring_invariants>` across [`scripts/agent_templates/verifier.md`](scripts/agent_templates/verifier.md), [`workflow/roles/verifier.md`](workflow/roles/verifier.md), and all 5 regenerated verifier agents; `verify-mutant` CLI remains deferred per [`ARCHITECTURAL_RECOMMENDATIONS.md`](ARCHITECTURAL_RECOMMENDATIONS.md#L91-L92). Verified by `test_verifier_harness_authoring_invariants_parity_across_all_harnesses`. |
 | **`[ROAD-02]`** | `[P0]` Empirical Execution Receipts (`execution_receipt`) in `DomainRollupReport` | `Fixed` | Implemented across all `sub-orchestrator` definitions (`agents/`, `.opencode/agents/`, `.claude-plugin/agents/`, `.codex-plugin/agents/`, `.cursor-plugin/agents/`, `workflow/roles/`) and validated with `TAMPERED_RECEIPT_ERROR` across all Orchestrator specs including [`SKILL.md`](skills/verify-and-fix/SKILL.md#L224-L227). Verified by `test_domain_rollup_execution_receipt_and_raw_audit_contract` and `test_orchestrator_step7_receipts_and_step8_iteration_head_parity`. |
 | **`[ROAD-03]`** | `[P1]` Reviewer Anti-Verbosity Rubric + Gate 4 Diff Canonicalization | `Fixed (Split)` | Anti-verbosity rubric added across all 6 reviewer definitions; [`ARCHITECTURAL_RECOMMENDATIONS.md`](ARCHITECTURAL_RECOMMENDATIONS.md#L228-L229) updated to supersede Gate 4 diff canonicalization and mandate raw unified diffs verbatim so inline suppressions remain auditable. |
 | **`[ROAD-04]`** | `[P1]` Memory Tiering v2, 256 KB Auto-Compaction, & `--ast-kind` | `Fixed` | Implemented tripartite `.workflow_state.json` v2.0.0 (`semantic_memory`, `episodic_memory`, `working_state`) with v1->v2 migration, atomic `compact-state` CLI (256 KB auto-trigger, `<= 100 KB` compacted output preserving active tombstones & convergence metrics, last-3 patch hashes, `diff-hash --compact`), `--ast-kind` tombstone disambiguation in [`decision_engine.py`](skills/verify-and-fix/scripts/decision_engine.py), workspace setup v2 initialization in [`setup-workspace.ps1`](skills/verify-and-fix/scripts/setup-workspace.ps1) / [`setup-workspace.sh`](skills/verify-and-fix/scripts/setup-workspace.sh), and updated protocols/agents. Verified by [`tests/test_memory_tiering.py`](tests/test_memory_tiering.py) and [`tests/test_workspace_scripts.py`](tests/test_workspace_scripts.py). |
@@ -323,4 +323,4 @@ All 60 defects (`[CRIT-01]`–`[CRIT-07]`, `[HIGH-01]`–`[HIGH-16]`, `[MED-01]`
 - **Prompt-level Auditor read-only boundary (`[MED-02]`):** Direct write tools are disabled on OpenCode/Claude/Codex, while Antigravity/Cursor retain combined write+shell access strictly for `ast-query` under prompt-level enforcement; documented accurately across `AGENTS.md`, `rules/AGENTS.md`, and `workflow/roles/auditor.md`.
 - **Framework-dependent C# indexer (`[MED-03]`):** `SelfContained=false` retained to avoid ~450+ MiB binary bloat; `.NET 10` runtime requirement documented.
 - **Gate 4 semantic stub detection (`[MED-13]`):** Kept in Gate 4 Reviewer rather than duplicating fragile AST stub heuristics in Gate 1.
-- **Deferred / Won't-Fix Roadmap Proposals (`[ROAD-01]`, `[ROAD-06]`):** Left unimplemented per audit recommendations.
+- **Deferred / Won't-Fix Roadmap Items (`[ROAD-01]` CLI, `[ROAD-06]`):** `verify-mutant` CLI deferred in favor of prompt-level `<harness_authoring_invariants>`; `[ROAD-06]` left unimplemented per audit recommendation.
