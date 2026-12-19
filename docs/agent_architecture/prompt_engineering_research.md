@@ -10,25 +10,29 @@ The emergence of models with native reinforcement-learned reasoning and extended
 
 ### 1.1 The Paradigm Shift in Prompting
 
-| Dimension | Standard Instruction & Tool-Use Mode | Native Reasoning / Extended Thinking Mode |
+| Dimension | Legacy Non-Thinking / Standard Instruction Mode | Native Reasoning / Adaptive Thinking Mode |
 | :--- | :--- | :--- |
-| **Primary Mechanism** | Single-pass autoregressive generation conditioned directly on prompt context and system instructions. | Reinforcement Learning-tuned internal Chain-of-Thought (CoT) generation using private hidden reasoning tokens prior to final output. |
-| **"Think Step by Step" Directive** | **Essential.** Dramatically improves performance on multi-step logic and code comprehension by allocating output tokens for intermediate reasoning. | **Harmful / Anti-Pattern.** Degrades performance or causes "thinking traps" by interfering with the model's native reinforcement-learned reasoning trajectory. |
-| **Prompt Verbosity** | Benefits from rich persona framing, detailed operational instructions, and explicit reasoning steps. | Strongly favors concise, direct, constraint-focused instructions without extraneous persona or stylistic padding. |
-| **Few-Shot Prompting** | Highly effective for in-context alignment, format enforcement, and domain-specific code styles. | Can over-constrain the model's internal exploration path; zero-shot prompts with strict target schemas generally outperform few-shot examples. |
-| **API Role Hierarchy** | `system` $\rightarrow$ `user` $\rightarrow$ `assistant` | `developer` (or minimal `system`) $\rightarrow$ `user` $\rightarrow$ `assistant` |
+| **Primary Mechanism** | Single-pass autoregressive generation conditioned directly on prompt context and system instructions. | Internal reasoning / adaptive thinking tokens generated prior to final output and controlled via runtime effort parameters. |
+| **Reasoning Depth Control** | Optional brief, structured deliberation (e.g., concise `<scratchpad>` trace for multi-step logic) when native thinking is unavailable. | Steer depth via runtime controls (`output_config.effort`, `reasoning.effort`, `thinkingConfig`) instead of forcing `"think step by step"` or bloated CoT templates. At lower effort on complex tasks, brief nudges (*"Think carefully through the problem"*) can help without micromanaging steps. |
+| **Instruction Style & Tone** | Concise, direct, concrete instructions paired with brief rationale (*"because..."*). Avoid bloated persona framing and aggressive ALL-CAPS emphasis. | Same literal clarity: concise, direct instructions with brief rationale (*"because..."*). Avoid bloated personas, repetitive shouting, and ALL-CAPS directives (`CRITICAL`, `MUST`, `NEVER`), which cause literal **overtriggering** on newer Claude and frontier models. |
+| **Few-Shot Examples** | 3–5 diverse XML `<example>` blocks to clarify format, edge cases, and domain conventions. | 3–5 diverse XML `<example>` blocks remain helpful for target output shape and edge-case boundaries; avoid redundant or overly narrow examples that bias reasoning rather than applying a blanket anti-few-shot rule. |
+| **API Role Hierarchy** | `system` $\rightarrow$ `user` $\rightarrow$ `assistant` | `developer` (OpenAI Responses API) or `system` (Anthropic) $\rightarrow$ `user` $\rightarrow$ `assistant`; avoid legacy Assistant Prefills in favor of native Structured Outputs. |
 
-*Sources: OpenAI Frontier Documentation [openai.com](https://openai.com); DeepSeek-R1 Technical Report [arXiv:2501.12948](https://arxiv.org/abs/2501.12948); Anthropic Frontier Model Documentation & Prompt Engineering Guide.*
+*Sources (verified 2026-12-20): OpenAI [Reasoning](https://platform.openai.com/docs/guides/reasoning) & [Prompting](https://developers.openai.com/api/docs/guides/prompting) guides; Anthropic [Thinking Overview](https://platform.claude.com/docs/en/build-with-claude/thinking), [Steering Thinking](https://platform.claude.com/docs/en/build-with-claude/thinking-steering-and-cost), [Extended Thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking), & [Prompting Best Practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices); Google [Gemini Thinking](https://ai.google.dev/gemini-api/docs/thinking) & [Prompting Strategies](https://ai.google.dev/gemini-api/docs/prompting-strategies); [DeepSeek API Documentation](https://api-docs.deepseek.com/) & DeepSeek-R1 Technical Report [arXiv:2501.12948](https://arxiv.org/abs/2501.12948).*
+
+> **Lifecycle Note (verified 2026-12-20):** Per Anthropic [Model Deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations), Claude 3.7 Sonnet, Sonnet 4, Opus 4, and Sonnet 4.5 are retired, and Opus 4.5 is deprecated (retiring 2027-01-22). Architecture guidance below targets current adaptive-thinking and native-reasoning model generations.
 
 ### 1.2 Boundary Delineation & Semantic Delimiters
 
-Models can suffer from semantic ambiguity when user data, file contents, tool outputs, and instructions share the same unstructured text stream. This vulnerability creates instruction-drift and exposes the agent to prompt injection.
+Models can suffer from semantic ambiguity when user data, file contents, tool outputs, and instructions share the same unstructured text stream. This ambiguity increases instruction-drift and exposes the agent to prompt injection.
 
 #### Empirical Delimiter Standards
-1. **XML Tags (Anthropic Specification):** Claude models are explicitly fine-tuned on XML-tagged data. Tags such as `<instructions>`, `<context>`, `<scratchpad>`, and `<code_diff>` serve as explicit semantic boundaries rather than arbitrary tokens.
+1. **XML Tags (Anthropic Guidance):** Anthropic recommends XML tags such as `<instructions>`, `<context>`, `<example>`, and `<code_diff>` because Claude parses them cleanly as explicit semantic boundaries rather than arbitrary text.
    - *Rule:* Always use matching closing tags (`<tag>...</tag>`).
    - *Rule:* Isolate untrusted codebase content inside explicit wrapper tags (e.g., `<file_content path="src/main.py">...</file_content>`).
-2. **Markdown Headers & Triple Quotes (OpenAI Specification):** OpenAI models parse markdown headings (`### Instruction`, `### Context`) and triple quotes (`"""`) as structural breaks.
+2. **Markdown Headers, Triple Quotes & XML Delimiters (OpenAI Guidance):** OpenAI models parse Markdown headings (`### Instruction`, `### Context`), triple quotes (`"""`), and XML-style tags as clear structural breaks.
+
+> **Security Boundary Caveat (verified 2026-12-20):** Per Anthropic's [Mitigate Jailbreaks](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/mitigate-jailbreaks) guidance, XML tags and `<![CDATA[...]]>` wrappers are **semantic delimiters**, **not** standalone security boundaries against prompt injection. Always layer them with explicit untrusted-data directives, delimiter escaping (e.g., neutralizing embedded closing tags or `]]>`), and least-privilege tool scoping enforced outside the prompt (see §4.2).
 
 #### Standard Delimiter Hierarchy for Coding Agents
 ```xml
@@ -50,7 +54,7 @@ Models can suffer from semantic ambiguity when user data, file contents, tool ou
 </codebase_context>
 
 <operational_constraints>
-  <!-- Negative boundaries, token ceilings, forbidden actions -->
+  <!-- Scoped boundaries, token ceilings, and rationale-backed directives -->
 </operational_constraints>
 ```
 
@@ -67,7 +71,7 @@ A prevalent anti-pattern in agentic prompt engineering is conditioning behaviora
 
 #### Production Architecture Standard: Capability-Based Directives
 Runtime system prompts and agent instructions must condition behavior strictly on **functional capabilities and active runtime modes**, never on vendor brand names:
-- **Correct (Capability-Driven):** *"When operating with native internal reasoning / extended thinking enabled: emit output directly inside `<output>` without conversational preamble. When operating in standard instruction mode (without native thinking): deliberate inside `<scratchpad>` before emitting tool commands."*
+- **Correct (Capability-Driven):** *"When operating with native internal reasoning / adaptive thinking and native Structured Outputs enabled: steer depth via runtime effort parameters and emit schema-constrained JSON directly without conversational preamble or `<scratchpad>` blocks. When operating in a legacy non-thinking mode without Structured Outputs: use a concise `<scratchpad>` block before emitting tool commands or the final payload."*
 - **Incorrect (Brand-Tied Anti-Pattern):** *"If executing under Model X, do A; if executing under Model Y, do B."*
 
 ---
@@ -97,14 +101,22 @@ Performance
 
 #### Key Empirical Findings:
 1. **Primacy & Recency Superiority:** Accuracy is highest when critical information or task directives are located at the absolute beginning (primacy) or the absolute end (recency) of the context window.
-2. **Central Degradation:** When relevant information or key negative constraints are placed in the middle of a long context, retrieval performance drops sharply, often falling below closed-book (zero-context) baselines due to attention dilution from irrelevant tokens.
+2. **Central Degradation:** When relevant facts or task directives are buried in the middle of a long context, retrieval performance drops sharply due to attention dilution from irrelevant tokens. Never rely solely on context position for safety-critical invariants—enforce hard boundaries mechanically outside the prompt (see §4.2).
 3. **Context Length Scaling Penalty:** As the total token count of the context window increases, the depth and breadth of the middle degradation zone expand proportionally.
 
 ### 2.2 Attention Dilution & "Context Rot" in Multi-Turn Trajectories
 
-In software engineering agents, execution history accumulates tool call records, terminal outputs, file dumps, and compiler errors. Empirical evaluations by Chroma and independent research reveal:
-- **Shallow Long-Context Adaptation:** Models maintain robust instruction-following up to roughly 30% to 50% of their theoretical context limit before experiencing a non-linear drop in reasoning fidelity.
-- **Noise Saturation:** Unfiltered terminal outputs (e.g., verbose test suite logs, 1,000-line package installation traces) act as cognitive distractors, displacing the activation weights of the core task instructions.
+In software engineering agents, execution history accumulates tool call records, terminal outputs, file dumps, and compiler errors. Modern vendor engineering research highlights two compounding failure modes and the context-engineering practices that counter them (verified 2026-12-20):
+
+- **Context Rot & Context Anxiety:** As trajectories accumulate noise, retrieval and adherence degrade across long contexts. In long-running sessions, agents also exhibit **Context Anxiety**—prematurely wrapping up work or taking shortcuts as perceived context pressure rises (Anthropic [Harness Design for Long-Running Apps](https://www.anthropic.com/engineering/harness-design-long-running-apps)).
+- **Noise Saturation:** Unfiltered terminal outputs (e.g., verbose test suite logs, 1,000-line package installation traces) act as distractors that displace signal from core task instructions.
+- **Just-in-Time Retrieval:** Keep lightweight identifiers (file paths, queries, symbol names) in context and load targeted slices dynamically via `glob`, `ripgrep`, or AST queries instead of dumping full files upfront (Anthropic [Effective Context Engineering for AI Agents](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
+- **Progressive Disclosure (`SKILL.md` & Dynamic Tool Search):** Keep always-loaded instructions lean (e.g., an ~100-line `AGENTS.md` map per OpenAI [Harness Engineering](https://openai.com/index/harness-engineering/), Feb 2026) and load specialized procedures on demand via the `SKILL.md` open standard. For large tool and [MCP (`2026-07-28`)](https://modelcontextprotocol.io/specification/2026-07-28) catalogs, use dynamic tool search (such as Anthropic's Tool Search Tool) to discover schemas on demand instead of preloading every tool definition into the prompt prefix.
+- **Programmatic Tool Calling / Code Execution with MCP:** Execute scripts in a sandboxed runtime to orchestrate multi-tool calls, loops, and filtering locally so only distilled final outputs enter the context window (Anthropic [Code Execution with MCP](https://www.anthropic.com/engineering/code-execution-with-mcp)).
+- **Server-Side Context Clearing & Compaction:** Shed stale turns automatically via provider APIs instead of letting raw execution logs saturate the window:
+  - **Anthropic ([Context Editing](https://platform.claude.com/docs/en/build-with-claude/context-editing)):** Server-side clearing of stale tool outputs and old reasoning blocks, paired with threshold-triggered history summarization/compaction.
+  - **OpenAI Responses API ([Compaction](https://developers.openai.com/api/docs/guides/compaction)):** Server-side threshold-triggered history compaction, producing opaque encrypted state items that preserve reasoning continuity across long sessions.
+- **Clean Context Resets & Subagent Isolation:** For multi-stage pipelines or severe context bloat, prefer clean **Context Resets**—starting fresh sessions seeded from structured file artifacts (such as `.agent_harness/` scripts, JSON handoff payloads, and progress files) or threshold-triggered history summarization/compaction—and delegate noisy exploration to isolated subagents with fresh context windows (Anthropic [Effective Harnesses for Long-Running Agents](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents)).
 
 ### 2.3 Prompt Caching Mechanics & Cost/Latency Optimization
 
@@ -113,17 +125,23 @@ Prompt caching leverages hardware-level Key-Value (KV) cache reuse across sequen
 #### Anthropic Prompt Caching Architecture
 - **Hierarchical Prefix Matching:** Cache keys are formed strictly from the byte-level prefix of the request evaluated in order:
   $$\text{Tools} \longrightarrow \text{System Prompt} \longrightarrow \text{Messages}$$
-- **Cache Breakpoints (`cache_control`):** Up to 4 explicit breakpoints (`{"type": "ephemeral"}`) can be declared per request.
+  with a **20-block lookback window** when matching prior cached entries.
+- **Cache Modes (`cache_control`):** Supports **automatic caching** via a top-level `cache_control` field in addition to up to **4 explicit block-level breakpoints** (`{"type": "ephemeral"}`) per request.
 - **Invalidation Invariant:** A single modified character, whitespace variation, or reordered tool definition at token position $N$ invalidates the cache for all tokens $M \ge N$.
-- **Economic & Performance Impact:**
-  - **Cache Read Discount:** Typically $0.1\times$ base input cost (a 90% discount on cached tokens).
-  - **Cache Write Premium:** Typically $1.25\times$ base input cost.
-  - **Time to First Token (TTFT):** Reduces prefill latency by up to 85% for long contexts.
-  - **Thresholds:** Minimum 1,024 tokens for standard prefix caching architectures; default Time-to-Live (TTL) is 5 minutes, refreshed upon every cache read.
+- **Economic & Performance Impact (verified 2026-12-20, [Anthropic Prompt Caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)):**
+  - **Cache Read Discount:** Typically $0.1\times$ base input cost (a 90% discount on cached tokens), or lower on newer tiers.
+  - **Cache Write Premium & TTL Options:** Default **5-minute TTL** ($1.25\times$ base input write cost, refreshed on read) and **1-hour extended TTL** ($2\times$ base input write cost).
+  - **Time to First Token (TTFT):** Substantially reduces prefill latency for long cached prefixes.
+  - **Thresholds:** Minimum token threshold is model-dependent.
 
 #### OpenAI Prompt Caching Architecture
-- **Automatic Prefix Caching:** Matches identical prefixes $\ge 1,024$ tokens automatically without manual breakpoint placement.
-- **Cache Read Discount:** 50% discount on cached input tokens.
+- **Automatic Prefix Caching:** Matches identical prefixes $\ge 1,024$ tokens (in 128-token increments) automatically without manual breakpoint placement, keeping static content first and dynamic turns last.
+- **Cache Read Discount:** Model-tier dependent (75%–95% discounts on current tiers; supersedes legacy flat 50% pricing).
+- **Routing, Retention & Diagnostics (verified 2026-12-20, [OpenAI Prompt Caching](https://platform.openai.com/docs/guides/prompt-caching)):** Supports `prompt_cache_key` for routing affinity, extended cache retention options (e.g., 24h in addition to standard in-memory retention), up to ~80% latency reduction, and cache hit inspection via `prompt_tokens_details.cached_tokens` and cache diagnostics.
+
+#### Google Gemini & DeepSeek Prefix Caching
+- **Google Gemini ([Context Caching](https://ai.google.dev/gemini-api/docs/caching), verified 2026-12-20):** Supports **Implicit Caching** (automatic by default with no storage fee; 75% discount on Gemini 2, 90% on Gemini 2.5/3, and up to 95% on Gemini 4+ tiers; model-specific minimum token floors e.g. 1,024–2,048+) and **Explicit Caching** for manual TTL control. Requires stable left-to-right prefix ordering; verify hits via `cachedContentTokenCount`.
+- **DeepSeek ([API Docs](https://api-docs.deepseek.com/), verified 2026-12-20):** Automatic prefix caching on `deepseek-chat` (V3) operating in 64-token chunks.
 
 #### Architectural Prompt Ordering Rule
 To maximize cache hit rates across agent turns:
@@ -137,7 +155,7 @@ To maximize cache hit rates across agent turns:
 ├─────────────────────────────────────────────────────────────┤
 │ 4. Issue Description & Acceptance Criteria                 │ ──► [Semi-Static]
 ├─────────────────────────────────────────────────────────────┤
-│ 5. Rolling Agent Trajectory & Scratchpad (Dynamic turns)   │ ──► [Volatile - Appended at end]
+│ 5. Rolling Agent Trajectory (Dynamic turns; compacted)     │ ──► [Volatile - Appended at end]
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -149,18 +167,18 @@ Software development workflows require reliable parsing of agent actions. Choosi
 
 ### 3.1 Structural Comparison
 
-| Dimension | Raw Markdown / Freeform Text | Strict JSON Schema (`strict: true`) | Domain-Specific Language (DSL / Editblocks) |
-| :--- | :--- | :--- | :--- |
-| **Mechanism** | Standard probabilistic sampling. | Grammar-based Constrained Decoding (CFG / FSM token logit masking). | Compact text tokens parsed via custom regex / state machine. |
-| **Syntactic Reliability** | Low (~80–90%). Prone to markdown syntax errors, missing fence tags, unescaped characters. | **Deterministic (100%).** Mathematically guaranteed adherence to schema rules. | High (~95–98%) when paired with strong token anchors. |
-| **Schema Key Hallucination** | Frequent under long contexts or complex instructions. | **Zero.** Tokens outside the compiled grammar receive logit score $-\infty$. | Low; limited by simple DSL vocabulary. |
-| **First-Request Latency** | Immediate (zero pre-computation). | Moderate initial latency penalty (schema compilation into grammar automaton). | Immediate. |
-| **Token Efficiency** | Verbose (markdown headers, conversational padding). | Verbose (repeated JSON keys, escaped quotes, structured boilerplate). | **High.** Eliminates formatting overhead, minimizes token consumption. |
-| **Best Used For** | Human-facing explanations, high-level audit summaries, code reviews. | Structured inter-agent handoffs, automated tool invocations, state updates. | Code edits (e.g., Aider search/replace blocks), file diff generation. |
+| Dimension | Raw Markdown / Freeform Text | Strict JSON Schema | Native Tool-Call Patching | DSL / Portable Editblocks (Fallback) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Mechanism** | Standard probabilistic sampling. | Grammar-based Constrained Decoding (CFG / FSM token logit masking). | Structured provider-native edit tools (for example, structured diff-patch tools like OpenAI's [`apply_patch`](https://developers.openai.com/api/docs/guides/tools-apply-patch) without line-count headers, or string-replacement editor tools like Anthropic's `str_replace`) paired with sandboxed [`shell`](https://developers.openai.com/api/docs/guides/tools-shell) execution. | Compact text anchors (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`) parsed via custom regex / state machine. |
+| **Syntactic Reliability** | Low. Prone to markdown syntax errors, missing fence tags, and unescaped characters. | **Schema-enforced.** Constrained decoding guarantees syntactically valid JSON matching the compiled schema (semantic correctness still requires validation). | **High.** Structured tool schemas eliminate fragile unified-diff line-count headers. | Moderate to high when paired with exact anchor matching and deterministic post-apply checks. |
+| **Schema Key Hallucination** | Frequent under long contexts or complex instructions. | **Prevented at decode time.** Tokens outside the compiled grammar receive logit score $-\infty$. | Constrained by tool definition schema (patch hunks still validated against target file state). | Low; bounded by minimal anchor syntax. |
+| **First-Request Latency** | Immediate (zero pre-computation). | Moderate initial latency penalty (schema compilation into grammar automaton; typically cached thereafter). | Low (built-in tool definitions). | Immediate. |
+| **Token Efficiency** | Verbose (markdown headers, conversational padding). | Verbose (repeated JSON keys, escaped quotes, structured boilerplate). | **High.** Sends targeted edits or diffs rather than full-file rewrites. | **High.** Eliminates formatting overhead and minimizes token consumption. |
+| **Best Used For** | Human-facing explanations, high-level audit summaries, code reviews. | Structured inter-agent handoffs, automated tool invocations, state updates. | Primary code-edit transport when the runtime exposes native patch or editor tools. | Portable code-edit fallback across heterogeneous runtimes without native patch tools. |
 
 ### 3.2 The Constrained Decoding Engine Pipeline
 
-OpenAI Structured Outputs and modern open-source inference engines (e.g., `XGrammar`, `Outlines`, `llama.cpp` GBNF) enforce schema compliance at the sampling loop:
+Native schema-enforced structured outputs across frontier providers—including [Anthropic Claude Structured Outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) (`output_config.format`), [OpenAI Structured Outputs](https://platform.openai.com/docs/guides/structured-outputs) (`strict: true`), and [Google Gemini Structured Output](https://ai.google.dev/gemini-api/docs/structured-output) (JSON Schema, Pydantic, and Zod via `google-genai`)—as well as modern open-source inference engines (e.g., `XGrammar`, `Outlines`, `llama.cpp` GBNF) enforce schema compliance at the sampling loop (verified 2026-12-20):
 
 $$\text{JSON Schema / Pydantic} \xrightarrow{\text{Compile}} \text{Context-Free Grammar (CFG)} \xrightarrow{\text{Map}} \text{Automaton States} \xrightarrow{\text{Logit Mask}} \text{Next Token Distribution}$$
 
@@ -168,6 +186,11 @@ $$\text{JSON Schema / Pydantic} \xrightarrow{\text{Compile}} \text{Context-Free 
 2. **Logit Interception:** At token step $t$, the automaton evaluates the active state and generates an allowed token mask from the tokenizer vocabulary.
 3. **Mask Application:** Disallowed token logits are set to $-\infty$, preventing the model from emitting trailing commas, invalid types, or unexpected keys.
 4. **State Transition:** The sampled token advances the automaton to state $S_{t+1}$.
+
+#### Migrating Away from Assistant Prefills
+Legacy prompting patterns frequently pre-populated an `assistant` message (e.g., starting with `{` or `<output>`) to force JSON formatting or steer continuations. Per Anthropic's [Prompting Best Practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) (verified 2026-12-20), migrate away from **Assistant Prefills**:
+- Use native **Structured Outputs** (`output_config.format`, `strict: true`, `response_schema`) to guarantee valid JSON instead of prefill JSON hacks.
+- Place continuation, hydration, or state-resume cues in **user turns** or **structured tool payloads** rather than synthetic assistant turns.
 
 ### 3.3 Inter-Agent Handoff Schema Design
 
@@ -187,12 +210,12 @@ class ReproductionCommand(BaseModel):
 class VerifiedFinding(BaseModel):
     finding_id: str = Field(description="Unique deterministic ID (e.g., AUD-001)")
     category: Literal["bug", "unexpected_behavior", "unhandled_edge_case", "performance_bottleneck"]
-    target_files: List[str] = Field(min_items=1, description="List of file paths involved")
-    target_symbols: List[str] = Field(min_items=1, description="Classes, methods, or functions implicated")
+    target_files: List[str] = Field(description="Non-empty list of file paths involved (enforce length >= 1 in application validation)")
+    target_symbols: List[str] = Field(description="Non-empty list of classes, methods, or functions implicated (enforce length >= 1 in application validation)")
     root_cause_analysis: str = Field(description="Technical explanation of the fault mechanism")
     acceptance_criteria: str = Field(description="Explicit criteria required to confirm defect resolution")
     reproduction: ReproductionCommand
-    confidence_score: float = Field(ge=0.0, le=1.0, description="Verification certainty score")
+    confidence_score: float = Field(description="Verification certainty score in [0.0, 1.0] (enforce range in application validation)")
 
 class UnverifiedFinding(BaseModel):
     finding_id: str = Field(description="Unique deterministic ID")
@@ -226,56 +249,69 @@ class VerifierHandoffPayload(BaseModel):
     blocked_findings: List[BlockedFinding]
 ```
 
+> **Strict JSON Schema Portability Note (verified 2026-12-20):** OpenAI Structured Outputs (`strict: true`, via the Responses API `client.responses.parse(..., text_format=...)` or Chat Completions; see [OpenAI Structured Outputs](https://platform.openai.com/docs/guides/structured-outputs)) mandate `additionalProperties: false` on every object and require every property in `required` (representing optional fields such as `baseline_smoke_check` and `p2p_baseline_results` as nullable / `null` types rather than omitted keys). OpenAI's strict constrained grammar does **not** support `minItems`, `maxItems`, `minimum`, or `maximum`—keywords emitted by Pydantic's `min_items=1` (also deprecated in Pydantic v2 in favor of `min_length`) or `ge=0.0, le=1.0`—which can trigger rejection or be stripped. Enforce length and numeric bounds in post-parse application validators (e.g., Pydantic `@field_validator` after decoding) or prompt instructions.
+
 ---
 
 ## 4. Instruction-Following Fidelity & Constraint Enforcement
 
 ### 4.1 The Mechanics of Negation Neglect
 
-LLMs frequently fail to adhere to negative constraints (e.g., *"Do not touch test files"*, *"Never modify the public API"*). Research on instruction-following benchmarks (IFEval, ManyIFEval) identifies the core drivers of this behavior:
-1. **Token Attention Activation:** When a prompt mentions *"Do not edit `tests/test_auth.py`"*, the self-attention mechanism activates representations for `tests`, `test_auth`, and `edit`. The negative operator (`not`) has weaker contextual binding than the high-salience nouns.
-2. **The "Pink Elephant" Bias:** Directing an autoregressive model toward what to avoid inevitably primes its probability distribution toward those exact semantic tokens.
-3. **Multi-Constraint Degradation:** Research demonstrates that instruction-following compliance degrades non-linearly as the number of simultaneous constraints increases.
+Earlier 2023–2024 prompting folklore attributed constraint violations to *"Negation Neglect"* or a *"Pink Elephant"* bias and prescribed repeating hard negative rules at both the start and end of prompts in emphatic ALL-CAPS. **Modern frontier models invert that guidance (verified 2026-12-20):** newer Claude and OpenAI models follow instructions **literally**. The real operational failure modes are:
+
+1. **Literal Overtriggering from Aggressive Phrasing:** Repeating hard prohibitions in ALL-CAPS (`CRITICAL`, `MUST`, `NEVER`) or duplicating them at both the beginning and end of a prompt causes modern models to over-index—triggering unnecessary refusals, hesitant stalls, or rigid workarounds instead of calibrated engineering judgment.
+2. **Over-Restrictive Negative Filtering:** Broad exclusion directives (e.g., *"only report X; never mention Y"*) cause literal omission of valid defects, adjacent risks, and edge cases during audit and verification passes.
+3. **Prompt-Only Enforcement Limits:** Even literal models are probabilistic under complex multi-constraint tasks and untrusted repository inputs. Prompt text should communicate *intent and rationale*, never serve as the sole enforcement mechanism for non-negotiable invariants.
 
 ### 4.2 Techniques for Enforcing Hard Constraints
 
-To achieve deterministic compliance with negative rules without triggering refusal behaviors:
+Combine calm, literal prompting with deterministic mechanical enforcement outside the prompt (Anthropic [Prompting Best Practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices); OpenAI [Harness Engineering](https://openai.com/index/harness-engineering/), Feb 2026):
 
-#### 1. Positive Behavioral Reformulation
-Convert every negative boundary into an exclusive positive directive:
-- **Negative (Failure-Prone):** *"Do not modify any file except `src/parser.py`."*
-- **Positive Reformulation:** *"Limit all file write operations strictly to `src/parser.py`. If any other file requires modification, immediately abort and emit an escalation flag."*
+#### 1. Calm, Literal Instructions with Rationale (*"because..."*)
+State scope once, plainly, and explain why the boundary exists so literal models generalize accurately without overtriggering:
+- **Over-aggressive (Overtriggers):** *"CRITICAL: NEVER, UNDER ANY CIRCUMSTANCES, TOUCH `tests/test_auth.py`!"* (repeated at prompt start and end).
+- **Calm, Rationale-Backed:** *"Limit edits to `src/parser.py` because verification relies on the unmodified baseline suite in `tests/test_auth.py`. If another file requires modification, stop and report the required change."*
 
-#### 2. Structural Isolation of Invariants
-Place hard negative constraints in an explicit `<invariants>` block located at the **very beginning** and repeated in concise bullet points at the **very end** of the prompt (leveraging primacy and recency biases).
+#### 2. Report-Then-Filter Over Restrictive Negative Filters
+For audits, reviews, and defect discovery, avoid sweeping negative rules that suppress borderline findings prematurely. Instruct the agent to report structured candidate findings with evidence, then apply deterministic filtering and severity thresholds downstream (e.g., in the Synthesizer or decision engine).
 
-#### 3. Execution Wrapper Gating
-Never rely on prompt instructions alone for critical constraints. Implement programmatic pre-execution hooks in the agent harness that validate tool arguments before running them (e.g., intercepting file edits to forbidden paths before disk I/O).
+#### 3. Deterministic Mechanical Enforcement (Defense in Depth)
+Enforce non-negotiable invariants outside the prompt so compliance does not depend on probabilistic attention:
+- **Lifecycle Hooks:** Enforce invariants with deterministic fail-closed lifecycle hooks (pre-tool interception, post-tool validation, and stage/subagent exit gates) that return actionable `stderr` diagnostics so the agent can correct its course.
+- **Permission Policies:** Gate tools, file paths, and shell commands with explicit tool permission policies (allow/ask/deny) enforced by the runtime.
+- **OS / Container Sandboxing:** Run commands inside OS-level process sandboxing (e.g., Seatbelt or `bubblewrap`-style isolation) as an honest-mistake guard against accidental damage, or hardened containers/microVMs when executing untrusted or potentially malicious repositories.
+- **Mechanical Repo Constraints & GC Agents:** Codify architectural boundaries and forbidden patterns with custom linters, structural tests, and CI sensors returning actionable `stderr`, complemented by recurring garbage-collection (GC) agents that remediate drift over time.
 
 ---
 
 ## 5. Structured Scratchpads & Chain-of-Thought Isolation
 
-For models operating in standard instruction mode (without native internal thinking), enforcing an isolated scratchpad prevents reasoning tokens from polluting tool-call payloads or final output interfaces.
+**Primary Production Pattern:** On modern adaptive-thinking and native-reasoning models, **do not** force `<scratchpad>...</scratchpad>` blocks or `<output>...</output>` tag scraping. Steer deliberation depth using runtime effort parameters (`output_config.effort`, `reasoning.effort`, `thinkingConfig`) and enforce final output shape via native **Structured Outputs** (`output_config.format`, `strict: true`, `response_schema`). At lower effort levels on complex tasks, a brief nudge (*"Think carefully through the problem"*) can help without bloated CoT templates.
 
 ### 5.1 The Scratchpad Contract
-Instruct the model to execute a mandatory deliberation step inside `<scratchpad>...</scratchpad>` tags before producing tool calls or structured JSON.
+
+Prompted `<scratchpad>...</scratchpad>` blocks are strictly a **legacy fallback for non-thinking models** that lack native reasoning tokens and/or native Structured Outputs.
+
+- **Current Native Pattern (Preferred):** Configure runtime effort + native Structured Outputs schema directly (no `<scratchpad>` or `<output>` wrapper parsing).
+- **Legacy Fallback Only (Non-Thinking Models):** When running on a model without native internal thinking or schema-constrained decoding, isolate brief deliberation inside `<scratchpad>...</scratchpad>` before emitting the final payload.
 
 #### Production Prompt Template: Isolated Deliberation
+> *Legacy fallback template — use only when native thinking / Structured Outputs are unavailable.*
+
 ```markdown
 You are a Software Engineering Verification Agent.
 
 ### Operational Workflow:
-1. Conduct your step-by-step reasoning inside the <scratchpad> block:
+1. Briefly verify your plan inside the <scratchpad> block:
    - State the hypothesis.
    - Trace the execution path through the relevant AST symbols.
-   - Verify that your proposed reproduction command does not produce false positives.
-   - Check all proposed actions against the operational constraints.
-2. Once the scratchpad is closed, output your final result strictly within the <output> block.
+   - Check that the proposed reproduction command avoids false positives.
+   - Confirm proposed actions fit the assigned scope.
+2. Once the scratchpad is closed, emit your final JSON payload inside the <output> block.
 
 ### Example Format:
 <scratchpad>
-[Private reasoning and verification trace]
+[Brief reasoning and verification trace]
 </scratchpad>
 <output>
 {
@@ -286,6 +322,12 @@ You are a Software Engineering Verification Agent.
 ```
 
 ### 5.2 Reasoning Token Budgeting
-When using models with adjustable reasoning budgets (such as configurable extended thinking or reasoning effort parameters):
-- **High Budget (10k+ reasoning tokens):** Reserved for complex architectural audits, concurrent race-condition verification, and cross-module fault localization.
-- **Low/Zero Budget:** Suitable for deterministic lint fixes, single-function AST edits, and structured schema translation.
+Match reasoning depth to task complexity using each provider's current runtime controls rather than forced chain-of-thought prompting (verified 2026-12-20):
+- **High Effort / Budget:** Reserved for complex architectural audits, concurrent race-condition verification, and cross-module fault localization.
+- **Low / Minimal Effort (or Disabled):** Suitable for deterministic lint fixes, single-function AST edits, and structured schema translation. At lower effort on complex tasks, brief nudges (*"Think carefully through the problem"*) can help without bloated CoT templates.
+
+Provider-specific API surfaces (as of `2026-12-20`):
+- **Anthropic ([Thinking](https://platform.claude.com/docs/en/build-with-claude/thinking), [Steering Thinking](https://platform.claude.com/docs/en/build-with-claude/thinking-steering-and-cost), [Extended Thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)):** Use **adaptive thinking** (`thinking: {"type": "adaptive"}`) paired with `output_config.effort` (`low`, `medium`, `high`, `xhigh`, `max`) on current-generation Claude models (4.6+ and newer). Manual `thinking: {"type": "enabled", "budget_tokens": N}` is **deprecated** on Claude 4.6 and **rejected (`400 error`)** on Claude 4.7+ / 5.x, and legacy interleaved-thinking beta headers are obsolete under adaptive thinking. See also [Model Deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations) (retired: 3.7 Sonnet, Sonnet 4, Opus 4, Sonnet 4.5; deprecated: Opus 4.5 retiring 2027-01-22).
+- **OpenAI ([Reasoning](https://platform.openai.com/docs/guides/reasoning)):** Use the Responses API with the `developer` role and `reasoning.effort` to steer internal reasoning depth without step-by-step prompting directives.
+- **Google Gemini ([Thinking Mode](https://ai.google.dev/gemini-api/docs/thinking)):** Configure `thinkingConfig` (`include_thoughts`, `thinking_budget`, or thinking levels such as `minimal`/`low`/`medium`/`high`/`xhigh` depending on model). Thought tokens bill at standard output rates and count toward `max_output_tokens`.
+- **DeepSeek ([API Docs](https://api-docs.deepseek.com/)):** `deepseek-reasoner` (R1) exposes `reasoning_content` and favors concise zero-shot user prompts without forced CoT instructions.

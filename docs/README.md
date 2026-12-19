@@ -17,8 +17,8 @@ Use this decision matrix to identify the exact document required for your active
 | **Implementer** (Worktree isolation, edit blocks, blast radius) | [`agent_architecture/agentic_software_patterns.md`](./agent_architecture/agentic_software_patterns.md) | [`research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md`](./research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md) |
 | **Reviewer** (Blank context, Opera criteria, anti-bias guidelines) | [`agent_architecture/verification_and_safeguards.md`](./agent_architecture/verification_and_safeguards.md) | [`research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](./research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md) |
 | **Orchestrator** (Concurrency, symbol locks, loop termination) | [`agent_architecture/orchestration_and_iteration.md`](./agent_architecture/orchestration_and_iteration.md) | [`research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md`](./research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md) |
-| **Prompt Engineer** (Role framing, Pydantic contracts, XML tags) | [`agent_architecture/prompt_engineering_research.md`](./agent_architecture/prompt_engineering_research.md) | [`research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md`](./research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md) |
-| **Benchmark Evaluator** (SWE-bench Live, delta regression) | [`agent_architecture/verification_and_safeguards.md`](./agent_architecture/verification_and_safeguards.md) | [`research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md`](./research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md) |
+| **Prompt Engineer** (Context engineering, adaptive effort controls, prompt caching, native structured outputs) | [`agent_architecture/prompt_engineering_research.md`](./agent_architecture/prompt_engineering_research.md) | [`research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md`](./research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md) |
+| **Benchmark Evaluator** (SWE-bench-Live, delta regression gating) | [`agent_architecture/verification_and_safeguards.md`](./agent_architecture/verification_and_safeguards.md) | [`research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md`](./research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md) |
 
 ---
 
@@ -34,7 +34,7 @@ docs/
 │   ├── README.md                      # Module index & 7-stage lifecycle execution matrix
 │   ├── agentic_software_patterns.md   # Topologies (BOAD), roles, ACIs, and loop mitigation (IALs)
 │   ├── orchestration_and_iteration.md # Dynamic decision logic (Tc), symbol locks, and iteration
-│   ├── prompt_engineering_research.md # Role-based persona framing, XML tagging, & Pydantic schemas
+│   ├── prompt_engineering_research.md # Context engineering, adaptive effort controls, prompt caching, & native structured outputs
 │   └── verification_and_safeguards.md # 4-gate verification defense, test integrity, & HITL tiers
 │
 └── research_dossiers/                 # Empirical literature dossiers & benchmark foundations
@@ -58,9 +58,9 @@ docs/
 ### 3.1 [`agent_architecture/`](./agent_architecture/README.md)
 Contains actionable specifications, operational boundaries, and system contracts governing agent execution:
 - **Topology & Roles:** 3-tier management hierarchy (Strategic Lead, Tactical Sub-Orchestrator, Operational Leaf Subagents) and the 6 specialized worker roles (Auditor, Auditor Synthesizer, Verifier, Planner, Implementer, Reviewer).
-- **Tool Interfaces:** Agent-Computer Interfaces (ACIs), 100-line windowed code viewers, contextual search, and anchored search/replace edit blocks (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`).
+- **Tool Interfaces:** Sandboxed Agent-Computer Interfaces (ACIs) combining `ripgrep`/scoped reads, native structured patch/string-replacement editing tools alongside the portable anchored search/replace `editblock` contract (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`), bounded outputs, and deterministic hooks.
 - **Orchestration Mechanics:** Dynamic Task Complexity metric ($T_C = 0.35F + 0.25S + 0.25D + 0.15A$), AST symbol reservation write locks, single-lane rebase merge queue, and deterministic iteration carryover via `.workflow_state.json`.
-- **Verification Gates:** Automated 4-Gate Defense (Gate 1: AST Boundary, Gate 2: Test Integrity Snapshot, Gate 3: Suppression Detection, Gate 4: Adversarial Reviewer) and 3-tier Human-in-the-Loop action reversibility taxonomy.
+- **Verification Gates:** Automated 4-Gate Defense (Gate 1: Diff Path & Boundary, Gate 2: Test Integrity Snapshot, Gate 3: Static Analysis & Suppression Detection, Gate 4: Adversarial Reviewer) and 3-tier Human-in-the-Loop action reversibility taxonomy.
 
 ### 3.2 [`research_dossiers/`](./research_dossiers/README.md)
 Houses formal research dossiers synthesizing primary peer-reviewed literature and empirical benchmark findings:
@@ -68,4 +68,4 @@ Houses formal research dossiers synthesizing primary peer-reviewed literature an
 - **Anti-Contamination & Live Benchmarks:** Continuous GitHub ingestion via SWE-bench-Live (`RepoLaunch`), multi-language evaluation, and Delta Regression Gating ($\Delta \mathcal{F} = \emptyset$).
 - **Verifier Gaming & Reward Hacking:** Analysis of RLVR exploits (test deletion, monkey-patching, vacuous assertions) and mitigation via micro-mutation testing and SHA256 checksum tracking.
 - **Evaluator Bias Neutralization:** Neutralizing superficial perturbation sensitivity, verbosity bias, and confirmation bleed via blank-context adversarial inspection and unified diff canonicalization.
-- **Deterministic Memory Economics:** Rejection of vector databases for in-session agent memory in favor of Tree-sitter symbol graphs, versioned markdown contracts (`AGENTS.md`), and KV-cache byte-order prefix stability.
+- **Deterministic Memory Economics:** Prioritizing deterministic file-based memory (lean root instruction maps (e.g., `AGENTS.md`), `SKILL.md` progressive disclosure, Tree-sitter symbol graphs, context resets/compaction) and KV-cache prefix stability over upfront vector RAG for code context.

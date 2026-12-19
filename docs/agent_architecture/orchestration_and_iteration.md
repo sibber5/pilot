@@ -10,7 +10,7 @@ The orchestrator serves as the strategic brain of the multi-agent system. Rather
 
 ### 1.1 The "Plan vs. No-Plan" Decision Algorithm
 
-A foundational finding of software engineering research (corroborated across empirical inference scaling benchmarks) is that **over-planning harms performance on localized tasks**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function fixes introduces planning churn, increases token costs by $5\times\text{--}10\times$, and leads to speculative over-engineering. Conversely, complex multi-file architectural improvements fail without a formal dependency plan.
+A foundational principle of agent engineering—articulated in Anthropic's [*Building Effective Agents*](https://www.anthropic.com/engineering/building-effective-agents) and echoed in OpenAI's [*Harness Engineering*](https://openai.com/index/harness-engineering/) (Feb 2026)—is to **start simple and escalate to planning or multi-agent complexity only when the task justifies it**. Forcing an LLM to generate, maintain, and update verbose plans for single-file or single-function fixes introduces planning churn, unnecessary latency and token overhead, and speculative over-engineering. Conversely, complex multi-file architectural improvements benefit from explicit planning—entering a **read-only planning mode** that separates exploration and dependency mapping from execution when scope or dependencies are non-trivial (see [Anthropic's *Building Effective Agents*](https://www.anthropic.com/engineering/building-effective-agents), [Claude Code Best Practices](https://code.claude.com/docs/en/best-practices), and [OpenAI's *Harness Engineering*](https://openai.com/index/harness-engineering/) as general best-practice references).
 
 #### Complexity Score Formulation
 The orchestrator computes a composite Task Complexity Metric ($T_C$):
@@ -45,7 +45,7 @@ Where:
 #### Decision Matrix
 | Condition / Threshold | Execution Path | Rationale & Evidence |
 | :--- | :--- | :--- |
-| **$T_C < 1.5$** (Single file, $\le 2$ localized symbols, verified reproduction command exists) | **Bypass Planning** $\rightarrow$ Direct Implementation | Direct prompt-to-patch execution achieves higher pass rates and lower latency by eliminating intermediate planning errors. |
+| **$T_C < 1.5$** (Single file, $\le 2$ localized symbols, verified reproduction command exists) | **Bypass Planning** $\rightarrow$ Direct Implementation | Eliminates intermediate planning churn, latency, and token overhead when executing directly against a verified reproduction command (consistent with Anthropic's start-simple guidance). |
 | **$T_C \ge 1.5$** (Multi-file, cross-module dependencies, interface/schema changes) | **Enforce Planning** $\rightarrow$ Planner Agent DAG | Complex modifications require dependency sequencing to avoid breaking caller contracts. |
 
 ---
@@ -81,10 +81,11 @@ To achieve safe parallel implementation, the orchestrator constructs a **Directe
 
 #### Operational Rules for Concurrency:
 1. **Disjoint Workspaces (Git Worktrees):**
-   Every concurrent Implementer agent operates in an isolated physical directory created via Git worktrees:
+   Every concurrent Implementer agent operates in an isolated physical directory created via Git worktrees following the repository branch contract (`workflow/feature/<unit_id>` in `AGENTS.md`):
    ```powershell
-   git worktree add -B feature/AUD-001 .worktrees/feature-aud-001 HEAD
+   git worktree add -B workflow/feature/AUD-001 .worktrees/feature-aud-001 HEAD
    ```
+   This aligns with native Git worktree isolation and harness-enforced per-subagent turn ceilings across CLI, IDE, and CI harnesses—running each parallel session or subagent inside its own disposable worktree with bounded step counts (see general usage guidelines in Anthropic's [Best Practices](https://code.claude.com/docs/en/best-practices) and [Sub-Agents](https://code.claude.com/docs/en/sub-agents), and OpenAI's [Git Worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees) guide).
 2. **Symbol Reservation Lock:**
    A work unit claims exclusive write locks over its target files and direct AST callers. If Work Unit 1 and Work Unit 2 have overlapping symbol reservations, the orchestrator strictly **serializes** their execution.
 3. **Single-Lane Rebase Merge Queue:**
@@ -122,6 +123,13 @@ When passing context from Iteration $N$ to Iteration $N+1$, the orchestrator **m
 - Current active test assertions.
 - Current repository architectural map (refreshed via Tree-sitter).
 - Active Unverified Tombstones to prevent "Verify Again" loops.
+
+To prevent degradation across long-running loops, this workflow distinguishes between **cross-iteration clean context resets** and **intra-turn / mid-session compaction**:
+- **Clean Context Resets (Cross-Iteration):** As documented in Anthropic's [*Effective Context Engineering for AI Agents*](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), [*Effective Harnesses for Long-Running Agents*](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents), and [*Harness Design for Long-Running Apps*](https://www.anthropic.com/engineering/harness-design-long-running-apps), long-lived sessions develop **Context Anxiety**—models degrade or rush toward premature completion as the window fills. Across iteration boundaries, prefer a **clean context reset**—starting a fresh session seeded strictly with structured, durable file artifacts (`.workflow_state.json`, progress logs, and Git history) rather than relying on lossy compaction alone.
+- **Server-Side Context Clearing & Compaction (Intra-Iteration):** Inside a single active iteration where discarding working state would interrupt execution, combine file checkpoints with harness- or API-provided **server-side context clearing and compaction**:
+  - **Context clearing:** Automatically drop stale tool outputs and prune old reasoning/thinking blocks once they are no longer needed for active decisions (see Anthropic's [Context Editing](https://platform.claude.com/docs/en/build-with-claude/context-editing) and [Best Practices](https://code.claude.com/docs/en/best-practices) as general reference).
+  - **Threshold-triggered compaction:** Summarize or compress earlier conversation history automatically when context usage crosses a configured threshold, preserving task continuity without replaying raw transcripts (see OpenAI's [Compaction](https://developers.openai.com/api/docs/guides/compaction) guide as general reference).
+- **Entropy Management / Garbage-Collection Passes:** Following OpenAI's [*Harness Engineering*](https://openai.com/index/harness-engineering/) (Feb 2026), iterative agent runs gradually introduce architectural drift, stale wrappers, and doc/code divergence. Schedule periodic entropy-management / garbage-collection agents to scan for invariant violations, dead code, or pattern drift and emit small, targeted refactoring units—paired with custom linters, structural tests, and CI sensors whose `stderr` provides actionable remediation messages directly to the agent.
 
 ### 3.2 Convergence Detection & Stopping Criteria
 
@@ -190,11 +198,27 @@ To ensure the multi-agent workflow is decoupled from specific IDEs, proprietary 
 └──────────────────┘  └──────────────────┘  └──────────────────┘
 ```
 
+In line with modern production agent architectures—see Anthropic's [*Harness Design for Long-Running Apps*](https://www.anthropic.com/engineering/harness-design-long-running-apps) and [*Effective Harnesses for Long-Running Agents*](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents) alongside OpenAI's [Sandbox Agents](https://developers.openai.com/api/docs/guides/sandbox-agents) guide as general references—the runtime cleanly decouples three planes:
+- **Session:** Durable workflow state, event logs, and checkpoints (`.workflow_state.json`, Git commits, progress artifacts).
+- **Harness:** The execution loop, prompt/skill loader, hook enforcement, tool routing, and context-editing/compaction policy.
+- **Sandbox:** An ephemeral, isolated filesystem/process boundary (local Git worktree, Docker container, or remote VM) where edits, builds, and tests run.
+
+Decoupling these planes lets a sandbox be discarded and recreated on failure or context reset without corrupting session state, and lets the same workflow graph execute across headless CI, IDE runners, or cloud sandboxes.
+
 ### 4.2 Standardized Interfaces
 
-1. **Tool Invocation via Model Context Protocol (MCP):**
-   All filesystem, search, testing, and git operations are implemented as standard MCP tools. By exposing capabilities through MCP servers, the workflow executes identically across Google Antigravity CLI, Claude Code, Codex CLI, or in cloud CI containers.
-2. **Deterministic File Contracts (`AGENTS.md`):**
-   Modern harnesses rely on version-controlled root markdown contracts (`AGENTS.md`, or harness-specific equivalents like `CLAUDE.md`) rather than runtime vector databases to maintain operational invariants, permission boundaries, and execution rules.
-3. **Decoupled State Machine:**
+1. **Tool Invocation via Model Context Protocol (MCP) & Efficient Tool Access:**
+   All filesystem, search, testing, and git operations are implemented as standard MCP tools aligned with the stable MCP specification ([`2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28)), which defines a stateless request/response protocol (removing legacy session initialization handshakes), direct server discovery, Streamable HTTP transport (introduced `2025-03-26`), and structured tool outputs (introduced `2025-06-18`). By exposing capabilities through stateless MCP servers, the workflow executes identically across Google Antigravity CLI, Claude Code, Codex CLI, or cloud CI containers without sticky session state.
+   To keep large tool catalogs and intermediate payloads from bloating the context window, adopt the patterns from Anthropic's [*Code Execution with MCP*](https://www.anthropic.com/engineering/code-execution-with-mcp):
+   - **Tool Search Tool:** Discover and load only the tool schemas relevant to the current step instead of injecting every MCP schema up front.
+   - **Programmatic Tool Calling:** Execute composed scripts inside the sandbox to invoke tools, filter, and aggregate large outputs before returning a concise summary to the model context.
+2. **Lean File Contracts (`AGENTS.md`) & Deterministic Enforcement:**
+   Modern harnesses rely on concise, version-controlled markdown entrypoints rather than runtime vector databases or monolithic prompt dumps (see OpenAI's [*Harness Engineering*](https://openai.com/index/harness-engineering/) and [Codex CLI `AGENTS.md`](https://learn.chatgpt.com/docs/agent-configuration/agents-md), plus Anthropic's [Memory](https://code.claude.com/docs/en/memory) and [Hooks](https://code.claude.com/docs/en/hooks) guides as general best-practice references):
+   - **Lean ~100-line root instruction map:** Keep `AGENTS.md` as a concise table of contents pointing to deeper documentation—**not** a 1,000-line encyclopedia—so core context remains focused and maintainable.
+   - **Hierarchical inheritance & gitignored local overrides:** Resolve instructions hierarchically from global/user scope $\rightarrow$ repository root $\rightarrow$ nested subdirectories, keeping machine- or user-specific overrides in gitignored local instruction files rather than committing them to the shared contract.
+   - **Bounded persistent session/auto-memory:** Keep automated cross-session memory concise and explicitly bounded so stale or oversized notes cannot crowd out active task context.
+   - **Deterministic Enforcement (Fail-Closed Lifecycle Hooks, Linters, Structural Tests):** Markdown contracts guide behavior but do not enforce security or invariants on their own. Hard rules—permissions, blast-radius guards, protected paths, and architectural invariants—must be enforced deterministically via fail-closed lifecycle hooks, sandboxes, tool policies, and custom linters / structural tests / CI sensors returning actionable `stderr`.
+3. **Progressive-Disclosure Agent Skills (`SKILL.md`):**
+   Reusable procedural workflows are packaged using portable, progressive-disclosure `SKILL.md` modules (see Anthropic's [Skills](https://code.claude.com/docs/en/skills) and OpenAI's [Build Skills](https://learn.chatgpt.com/docs/build-skills) guides as general best-practice references). Progressive disclosure keeps only lightweight skill metadata in baseline context and loads full instructions and bundled scripts on demand when a skill is activated.
+4. **Decoupled State Machine:**
    The workflow engine is expressed as a pure state graph (`.workflow_state.json`), ensuring that pausing, serializing, and resuming does not depend on memory residency of any single background process.
