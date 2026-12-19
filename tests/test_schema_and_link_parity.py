@@ -152,8 +152,6 @@ class TestLinksPathsAndBinariesParity(unittest.TestCase):
         tracked_md = _git_ls_files("*.md")
         offenders = []
         for rel in tracked_md:
-            if rel == "REPO_AUDIT_REPORT.md":
-                continue
             text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
             if "file:///C:/Users" in text or "file:///c:/Users" in text:
                 offenders.append(rel)
