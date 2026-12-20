@@ -1,0 +1,43 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pilot",
+  "version": "2.0.0",
+  "description": "Empirical code audit and remediation workflow with reproduction proofs, worktree isolation, deterministic safety gates, and adversarial review.",
+  "author": {
+    "name": "Pilot Contributors",
+    "url": "https://github.com/sibber5/pilot"
+  },
+  "homepage": "https://github.com/sibber5/pilot",
+  "repository": "https://github.com/sibber5/pilot",
+  "license": "MIT",
+  "keywords": [
+    "pilot",
+    "audit-and-fix",
+    "code-audit",
+    "bug-fixing",
+    "code-review",
+    "subagents",
+    "workflows"
+  ],
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/codex-hooks.json",
+      "interface": {
+        "displayName": "Pilot",
+        "shortDescription": "Empirical code audit and remediation workflow",
+        "longDescription": "Deep defect discovery, deterministic Fail-to-Pass reproduction, worktree-isolated patching, deterministic safety gates, and clean-context adversarial review.",
+        "developerName": "Pilot Contributors",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "/audit-and-fix",
+          "Run a deep empirical code audit and remediation pass on this repository"
+        ],
+        "logo": "./assets/logo.svg"
+      }
+    }
+  }
+}

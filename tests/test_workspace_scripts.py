@@ -1,0 +1,102 @@
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "audit-and-fix" / "scripts"
+PWSH = shutil.which("pwsh")
+
+
+def make_git_repo(root: Path) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+    (root / ".gitignore").write_text(".env\n.worktrees/\n.workflow_state.json\n", encoding="utf-8")
+    (root / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "init"], check=True)
+
+
+@unittest.skipUnless(PWSH is not None, "pwsh not installed")
+class TestWorkspaceScripts(unittest.TestCase):
+    def test_setup_and_clean_preserve_gitignored_and_reject_outside_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            env_file = root / ".env"
+            env_file.write_text("SECRET=keep-me\n", encoding="utf-8")
+
+            setup = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(setup.returncode, 0, setup.stderr)
+            info = json.loads(setup.stdout)
+            self.assertEqual(info["status"], "OK")
+            self.assertTrue((root / ".workflow_state.json").is_file())
+            self.assertTrue((root / ".agent_harness").is_dir())
+
+            # Create verify & feature worktrees
+            wt_v = root / ".worktrees" / "verify-F1"
+            wt_f = root / ".worktrees" / "feature-U1"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/verify/F1", str(wt_v), "workflow/candidate-fixes"], check=True)
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/U1", str(wt_f), "workflow/candidate-fixes"], check=True)
+
+            # Targeted cleanup refuses path outside .worktrees/
+            bad = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+
+            # Default cleanup removes worktrees & verify/feature branches, keeps .env & candidate-fixes
+            clean = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertFalse(wt_v.exists())
+            self.assertFalse(wt_f.exists())
+            self.assertTrue(env_file.is_file())
+            self.assertEqual(env_file.read_text(encoding="utf-8"), "SECRET=keep-me\n")
+            br = subprocess.run(
+                ["git", "-C", str(root), "show-ref", "--verify", "refs/heads/workflow/candidate-fixes"],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(br.returncode, 0)
+
+    def test_powershell_ast_parse(self) -> None:
+        scripts = sorted(SCRIPTS_DIR.glob("*.ps1"))
+        self.assertTrue(scripts, "Expected at least one PowerShell script under skills/audit-and-fix/scripts/")
+        for path in scripts:
+            proc = subprocess.run(
+                [
+                    PWSH,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    f"$t=$null;$e=$null;[System.Management.Automation.Language.Parser]::ParseFile('{path}',[ref]$t,[ref]$e)|Out-Null;if($e.Count -gt 0){{$e|ForEach-Object{{[Console]::Error.WriteLine($_)}};exit 1}}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"{path.name}: {proc.stderr}")
+
+
+if __name__ == "__main__":
+    unittest.main()

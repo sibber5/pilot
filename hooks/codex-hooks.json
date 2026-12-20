@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${PLUGIN_ROOT}/scripts/guard_tool.py\" --harness codex",
+            "timeout": 10,
+            "statusMessage": "Checking Pilot Tier 3 and worktree boundaries"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "name": "@sibber/pilot",
+  "version": "2.0.0",
+  "description": "Empirical code audit and remediation plugin for Antigravity, Claude Code, Codex, and OpenCode",
+  "license": "MIT",
+  "homepage": "https://github.com/sibber5/pilot#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sibber5/pilot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sibber5/pilot/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    ".opencode/",
+    "skills/",
+    "!skills/**/__pycache__/**",
+    "!skills/**/*.pyc",
+    "scripts/",
+    "!scripts/**/__pycache__/**",
+    "!scripts/**/*.pyc",
+    "agents/",
+    "claude-agents/",
+    "hooks/",
+    "hooks.json",
+    "rules/",
+    "assets/",
+    "plugin.json",
+    ".antigravity-plugin/",
+    ".claude-plugin/",
+    "AGENTS.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "pilot",
+    "audit-and-fix",
+    "code-audit",
+    "bug-fixing",
+    "code-review",
+    "subagents",
+    "workflow"
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "name": "pilot",
+  "displayName": "Pilot",
+  "version": "2.0.0",
+  "description": "Empirical code audit and remediation workflow with reproduction proofs, worktree isolation, deterministic safety gates, and adversarial review.",
+  "author": {
+    "name": "Pilot Contributors",
+    "url": "https://github.com/sibber5/pilot"
+  },
+  "homepage": "https://github.com/sibber5/pilot",
+  "repository": "https://github.com/sibber5/pilot",
+  "license": "MIT",
+  "keywords": [
+    "pilot",
+    "audit-and-fix",
+    "code-audit",
+    "bug-fixing",
+    "code-review",
+    "subagents",
+    "workflows"
+  ],
+  "agents": [
+    "./claude-agents/auditor.md",
+    "./claude-agents/verifier.md",
+    "./claude-agents/implementer.md",
+    "./claude-agents/reviewer.md"
+  ]
+}

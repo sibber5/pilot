@@ -1,0 +1,25 @@
+{
+  "name": "sibber-pilot",
+  "description": "Pilot empirical code audit and remediation plugin for Claude Code.",
+  "owner": {
+    "name": "Pilot Contributors",
+    "url": "https://github.com/sibber5/pilot"
+  },
+  "plugins": [
+    {
+      "name": "pilot",
+      "source": "./",
+      "description": "Empirical code audit and remediation workflow with reproduction proofs, worktree isolation, deterministic safety gates, and adversarial review.",
+      "category": "development",
+      "tags": [
+        "pilot",
+        "audit-and-fix",
+        "code-audit",
+        "bug-fixing",
+        "code-review",
+        "subagents",
+        "workflows"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "pilot",
+  "displayName": "Pilot",
+  "version": "2.0.0",
+  "description": "Empirical code audit and remediation workflow with reproduction proofs, worktree isolation, deterministic safety gates, and adversarial review.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/audit-and-fix",
+    "Run a deep empirical code audit and remediation pass on this repository",
+    "Audit and fix defects introduced in the current git diff against main"
+  ],
+  "author": {
+    "name": "Pilot Contributors",
+    "url": "https://github.com/sibber5/pilot"
+  },
+  "homepage": "https://github.com/sibber5/pilot",
+  "repository": "https://github.com/sibber5/pilot",
+  "license": "MIT",
+  "keywords": [
+    "pilot",
+    "audit-and-fix",
+    "code-audit",
+    "bug-fixing",
+    "code-review",
+    "subagents",
+    "workflows"
+  ]
+}

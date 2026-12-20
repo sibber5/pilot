@@ -1,0 +1,335 @@
+name: Release — Publish Pilot Across Harnesses
+
+# Single tag-driven release workflow (`vX.Y.Z`):
+#   1. Verifies all 4 manifests match the tag, runs Python & Node test suites,
+#      and verifies npm pack hygiene.
+#   2. Publishes `@sibber/pilot` to npm (OpenCode V2 + optional npm sources)
+#      via npm Trusted Publishing (OIDC) with automatic provenance attestation
+#      (skips idempotently if that exact version is already on npm).
+#   3. Creates the Claude Code semver tag (`pilot--vX.Y.Z`), builds a clean
+#      `pilot-vX.Y.Z.zip` bundle, and publishes a GitHub Release with
+#      auto-generated release notes.
+#
+# Note on Git-native marketplaces:
+#   - Claude Code (`sibber-pilot`), OpenAI Codex (`sibber-pilot`), and
+#     Antigravity direct GitHub installs update automatically whenever commits
+#     with bumped manifest versions are pushed to `main`.
+#
+# One-time npm Trusted Publishing setup (on npmjs.com):
+#   1. Run `npm login` (as `sibber`) and `npm publish --access public` once
+#      locally so the `@sibber/pilot` package exists on npmjs.com.
+#   2. Open https://www.npmjs.com/package/@sibber/pilot/access ->
+#      Trusted Publisher -> GitHub Actions and set:
+#        Organization or user : sibber5
+#        Repository           : pilot
+#        Workflow filename    : release.yml
+#        Environment name     : (leave blank)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run verification and npm publish --dry-run without publishing"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Manifests, Tests & Package Hygiene
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_tag_release: ${{ steps.meta.outputs.is_tag_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Verify manifest versions and release tag
+        id: meta
+        shell: bash
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          manifests = [
+              "package.json",
+              "plugin.json",
+              ".antigravity-plugin/plugin.json",
+              ".claude-plugin/plugin.json",
+          ]
+          versions = {
+              rel: json.loads(Path(rel).read_text(encoding="utf-8"))["version"]
+              for rel in manifests
+          }
+          unique = set(versions.values())
+          assert len(unique) == 1, f"Manifest versions out of sync: {versions}"
+          version = unique.pop()
+
+          is_tag = (
+              os.environ.get("GITHUB_EVENT_NAME") == "push"
+              and os.environ.get("GITHUB_REF_TYPE") == "tag"
+          )
+          tag = f"v{version}"
+          if is_tag:
+              actual_tag = os.environ["GITHUB_REF_NAME"]
+              assert actual_tag == tag, (
+                  f"Git tag {actual_tag!r} does not match manifest version {tag!r}"
+              )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"is_tag_release={'true' if is_tag else 'false'}\n")
+
+          print(f"OK: All 4 manifests synchronized at version {version} (tag={tag}, is_tag={is_tag})")
+          PY
+
+      - name: Run Python unittest suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -v
+
+      - name: Run OpenCode plugin Node tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/opencode_plugin.test.mjs
+
+      - name: Run official harness CLI validators (Antigravity, Claude Code, Codex)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          curl -fsSL https://claude.ai/install.sh | bash
+          npm install -g @openai/codex
+          export PATH="$HOME/.local/bin:$PATH"
+
+          report="$(agy plugin validate --json .)"
+          REPORT_JSON="$report" python - <<'PY'
+          import json
+          import os
+          import sys
+
+          data = json.loads(os.environ["REPORT_JSON"])
+          allowed = {"AGENTS.md", "hooks/hooks.json"}
+          if data.get("manifest") != "plugin.json":
+              allowed.add("plugin.json")
+          unexpected = [
+              f for f in data.get("findings", [])
+              if f.get("severity") == "error"
+              or (f.get("severity") == "warning" and f.get("file") not in allowed)
+          ]
+          if unexpected:
+              print("Unexpected Antigravity validation findings:", json.dumps(unexpected, indent=2), file=sys.stderr)
+              sys.exit(1)
+          PY
+
+          claude plugin validate --strict .
+
+          codex plugin marketplace add . --json
+          available_json="$(codex plugin list --available --json)"
+          echo "$available_json"
+          AVAILABLE_JSON="$available_json" python - <<'PY'
+          import json
+          import os
+          import sys
+
+          data = json.loads(os.environ["AVAILABLE_JSON"])
+          def contains_pilot(obj):
+              if isinstance(obj, dict):
+                  if obj.get("name") == "pilot" or obj.get("plugin") == "pilot" or obj.get("id") == "pilot@sibber-pilot":
+                      return True
+                  return any(contains_pilot(v) for v in obj.values())
+              if isinstance(obj, list):
+                  return any(contains_pilot(item) for item in obj)
+              return False
+
+          if not contains_pilot(data):
+              print("Codex CLI did not discover plugin 'pilot' from .agents/plugins/marketplace.json", file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Verify npm pack hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          proc = subprocess.run(
+              ["npm", "pack", "--dry-run", "--json"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              check=True,
+          )
+          raw = json.loads(proc.stdout)
+          pack = raw[0] if isinstance(raw, list) else next(iter(raw.values()))
+          assert pack["name"] == "@sibber/pilot", f"Unexpected npm package name: {pack['name']}"
+          files = [entry["path"] for entry in pack["files"]]
+
+          forbidden_prefixes = ("legacy/", "tests/", ".github/", "docs/")
+          for rel in files:
+              if "__pycache__" in rel or rel.endswith(".pyc") or "node_modules/" in rel:
+                  sys.exit(f"Forbidden build artifact in package: {rel}")
+              if rel.startswith(forbidden_prefixes):
+                  sys.exit(f"Forbidden path in package: {rel}")
+
+          print(f"OK: Verified {pack['id']} ({len(files)} files, 0 leaks)")
+          PY
+
+  publish-npm:
+    name: Publish @sibber/pilot to npm (OIDC)
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Publish to npm via Trusted Publishing (OIDC)
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm --version
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --dry-run
+            exit 0
+          fi
+          if npm view "@sibber/pilot@${RELEASE_VERSION}" version >/dev/null 2>&1; then
+            echo "@sibber/pilot@${RELEASE_VERSION} is already published on npm; skipping."
+            exit 0
+          fi
+          npm publish
+
+  publish-github-release:
+    name: Publish GitHub Release & Claude Code Version Tag
+    needs: verify
+    if: ${{ needs.verify.outputs.is_tag_release == 'true' && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build clean plugin release archive
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import zipfile
+          from pathlib import Path
+
+          version = os.environ["RELEASE_VERSION"]
+          proc = subprocess.run(
+              ["npm", "pack", "--dry-run", "--json"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              check=True,
+          )
+          raw = json.loads(proc.stdout)
+          pack = raw[0] if isinstance(raw, list) else next(iter(raw.values()))
+          files = [entry["path"] for entry in pack["files"]]
+          zip_path = Path("dist") / f"pilot-v{version}.zip"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel in sorted(files):
+                  zf.write(rel, arcname=rel)
+          print(f"OK: Built {zip_path} ({len(files)} files, {zip_path.stat().st_size} bytes)")
+          PY
+
+      - name: Create Claude Code version tag (pilot--vX.Y.Z)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          claude_tag="pilot--v${RELEASE_VERSION}"
+          if git rev-parse -q --verify "refs/tags/${claude_tag}" >/dev/null; then
+            echo "Tag ${claude_tag} already exists; skipping."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${claude_tag}" -m "Pilot Claude Code plugin release ${RELEASE_TAG}"
+            git push origin "refs/tags/${claude_tag}"
+            echo "Created and pushed ${claude_tag}"
+          fi
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="dist/pilot-v${RELEASE_VERSION}.zip"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${archive}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${archive}" \
+              --title "Pilot ${RELEASE_TAG}" \
+              --generate-notes
+          fi
