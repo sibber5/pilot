@@ -131,7 +131,7 @@ Separating responsibilities across specialized agents is the single most effecti
   Auditor models frequently hallucinate issues due to missing runtime context or dynamic evaluation behavior. Forcing a separate agent to reproduce the bug in an isolated runtime collapses false-positive rates to near zero.
 - **Strict Invariants:**
   - Must produce a deterministic, isolated reproduction script or Fail-to-Pass (F2P) test (`.agent_harness/reproduce_<id>.<ext>`).
-  - Must execute a micro-mutation sensitivity check to ensure the test is non-vacuous and sensitive to the bug.
+  - Enforces non-vacuous assertion invariants (`<harness_authoring_invariants>`) in synthesized scripts; automated post-patch micro-mutation sensitivity checks (`verify-mutant`) are deferred pending AST-capable rewriters at Gate 2.
   - If an issue cannot be triggered or demonstrated with concrete evidence (reproduction command, stack trace, failed assertion), it must be marked `UNVERIFIED` and blocked from downstream implementation.
   - Must evaluate candidate performance improvements to verify that the bottleneck is reproducible under benchmarking and that proposed optimizations yield measurable speedups or memory reductions. Max 10 tool turns per finding.
 

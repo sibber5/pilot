@@ -66,6 +66,6 @@ Contains actionable specifications, operational boundaries, and system contracts
 Houses formal research dossiers synthesizing primary peer-reviewed literature and empirical benchmark findings:
 - **Test-Time Compute (TTC) Scaling:** Parallel-Distill-Refine (PDR) rollouts, SWE-Replay trajectory recycling, and the strict 2-round review ceiling ($R_{\text{max}} = 2$).
 - **Anti-Contamination & Live Benchmarks:** Continuous GitHub ingestion via SWE-bench-Live (`RepoLaunch`), multi-language evaluation, and Delta Regression Gating ($\Delta \mathcal{F} = \emptyset$).
-- **Verifier Gaming & Reward Hacking:** Analysis of RLVR exploits (test deletion, monkey-patching, vacuous assertions) and mitigation via micro-mutation testing and SHA256 checksum tracking.
-- **Evaluator Bias Neutralization:** Neutralizing superficial perturbation sensitivity, verbosity bias, and confirmation bleed via blank-context adversarial inspection and unified diff canonicalization.
+- **Verifier Gaming & Reward Hacking:** Analysis of RLVR exploits (test deletion, monkey-patching, vacuous assertions) and mitigation via prompt-level harness invariants, SHA256 checksum tracking, and deferred post-patch micro-mutation testing.
+- **Evaluator Bias Neutralization:** Neutralizing superficial perturbation sensitivity, verbosity bias, and confirmation bleed via blank-context adversarial inspection of raw unified diffs (reserving diff canonicalization strictly for oscillation hashing).
 - **Deterministic Memory Economics:** Prioritizing deterministic file-based memory (lean root instruction maps (e.g., `AGENTS.md`), `SKILL.md` progressive disclosure, Tree-sitter symbol graphs, context resets/compaction) and KV-cache prefix stability over upfront vector RAG for code context.

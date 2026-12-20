@@ -58,7 +58,7 @@ To verify bugs without modifying tracked repository tests, the Verifier isolates
 2. **Minimal Dependency Footprint:** Relies only on existing installed dependencies in the project environment.
 3. **Behavioral Assertions:** Must assert external contracts (return values, HTTP status, thrown exceptions) rather than private helper function names.
 4. **Micro-Mutation Sensitivity Check (MutGen Invariant):**
-   To ensure the synthesized test is non-vacuous and sensitive to the bug, the harness temporarily mutates the target symbol's return statement. The test must fail (`exit 1`) on the mutant; if it passes (`exit 0`), it is rejected as vacuous (`INVALID_REPRODUCTION_HARNESS`).
+   To ensure the synthesized test is non-vacuous and sensitive to the bug, target mutation testing temporarily alters the target symbol's return statement or boolean condition so the script must fail (`exit 1`) on the mutant; if it exits `0`, it is rejected as vacuous (`INVALID_REPRODUCTION_HARNESS`). *(Implementation status: prompt-level `<harness_authoring_invariants>` are active across verifier roles; automated `verify-mutant` CLI execution is deferred pending AST-capable language rewriters running post-patch at Gate 2.)*
 
 #### Multi-Grader Verification, Non-Determinism Metrics, & Transcript Audits
 Following Anthropic's [*Demystifying Evals for AI Agents*](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents), deterministic exit codes alone are necessary but insufficient for reliable agent verification:
