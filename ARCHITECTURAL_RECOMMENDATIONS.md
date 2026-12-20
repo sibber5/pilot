@@ -8,7 +8,7 @@
 
 ## 1. Scope & Backlog Overview
 
-This document tracks **only unimplemented, deferred, and optional** recommendations for the plugin. Active, implemented architecture and contracts are documented in [`workflow.md`](./workflow.md), [`skills/verify-and-fix/SKILL.md`](./skills/verify-and-fix/SKILL.md), [`workflow/roles/`](./workflow/roles/), [`workflow/protocols/`](./workflow/protocols/), and [`docs/`](./docs/README.md).
+This document tracks **only unimplemented, deferred, and optional** recommendations for the plugin. Active, implemented architecture and contracts are documented in [`workflow.md`](./workflow.md), [`skills/verify-and-fix/SKILL.md`](./skills/verify-and-fix/SKILL.md), [`workflow/roles/`](./workflow/roles/), [`workflow/protocols/`](./workflow/protocols/), and [`docs/`](./docs/README.md). For the broader modernization backlog extracted during the `docs/` alignment audit, see [`MODERNIZATION_BACKLOG.md`](./MODERNIZATION_BACKLOG.md).
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
@@ -21,9 +21,6 @@ This document tracks **only unimplemented, deferred, and optional** recommendati
 │   │ [P2] Budget-Aware Pool Sizing Clamps            [OPEN] │ ──► Prevents Budget Exhaustion      │
 │   └────────────────────────────────────────────────────────┘                                     │
 │   ┌────────────────────────────────────────────────────────┐                                     │
-│   │ [P2] Reviewer Prompt-Style Refresh          [OPTIONAL] │ ──► Softens ALL-CAPS Negatives      │
-│   └────────────────────────────────────────────────────────┘                                     │
-│   ┌────────────────────────────────────────────────────────┐                                     │
 │   │ [P2] Raw Transcript Retention & Audits      [OPTIONAL] │ ──► Completes 3-Grader Blend        │
 │   └────────────────────────────────────────────────────────┘                                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -33,8 +30,7 @@ This document tracks **only unimplemented, deferred, and optional** recommendati
 | :--- | :---: | :---: | :--- |
 | **§2.1 Automated `verify-mutant` CLI subcommand** | P0 | **Deferred** | [`decision_engine.py`](./skills/verify-and-fix/scripts/decision_engine.py) (post-patch at Gate 2) |
 | **§2.2 Budget-aware dynamic pool sizing clamps** | P2 | **Open** | [`decision_engine.py:433-498`](./skills/verify-and-fix/scripts/decision_engine.py#L433-L498), [`decision_logic.md:24-70`](./workflow/protocols/decision_logic.md#L24-L70) |
-| **§2.3 Reviewer prompt-style refresh** | P2 | **Optional** | [`scripts/agent_templates/reviewer.md`](./scripts/agent_templates/reviewer.md), [`workflow/roles/reviewer.md:47-52`](./workflow/roles/reviewer.md#L47-L52) |
-| **§2.4 Raw transcript retention & spot-check audits** | P2 | **Optional** | Gate 2 / Gate 4 artifact retention & audit workflow |
+| **§2.3 Raw transcript retention & spot-check audits** | P2 | **Optional** | Gate 2 / Gate 4 artifact retention & audit workflow |
 
 ---
 
@@ -91,25 +87,7 @@ In long-running or budget-constrained runs, fanning out 4 concurrent workers wit
 
 ---
 
-### 2.3 [P2 — Optional] Reviewer Prompt-Style Refresh
-
-#### Target Files & Artifacts
-- [`scripts/agent_templates/reviewer.md`](./scripts/agent_templates/reviewer.md) (single source of truth; regenerate harness files via `scripts/generate_agents.py`)
-- [`workflow/roles/reviewer.md:47-52`](./workflow/roles/reviewer.md#L47-L52)
-
-#### Grounding Research
-- Anthropic [*Prompting Best Practices*](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) (`2026-12-20`); [`docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](./docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md)
-
-#### Architectural Problem
-Legacy ALL-CAPS negative directives (`Do NOT penalize...`, `MUST be preferred...`) in `<review_invariants>` can cause literal-following frontier models to over-correct and suppress legitimate defect findings (such as missing boundary guards).
-
-#### Proposed Replacement Framing
-Replace ALL-CAPS negative directives with calm, positive sufficiency criteria paired with brief rationale (preserving the raw unified diff and 4-category rubric contract):
-> *"Evaluate patch sufficiency strictly on correctness, safety, contracts, and verification evidence: favor minimal changes that satisfy all four rubric categories because smaller diffs reduce regression surface. Report concrete defects with a failing input and expected assertion/reproduction hypothesis; omit subjective style preferences unless project lint rules fail."*
-
----
-
-### 2.4 [P2 — Optional] Raw Transcript Retention & Spot-Check Audits
+### 2.3 [P2 — Optional] Raw Transcript Retention & Spot-Check Audits
 
 #### Target Files & Artifacts
 - Gate 2 / Gate 4 artifact retention policy (`.agent_harness/` or CI artifact output; exact storage format TBD)
@@ -127,5 +105,4 @@ Aggregate exit codes and final judge verdicts can conceal reward hacking, shortc
 
 1. **`verify-mutant` CLI (§2.1):** Executed post-patch at Gate 2 under the 120s timeout guard, an intentionally vacuous test (e.g., `assert 1 == 1`) fails with `INVALID_REPRODUCTION_HARNESS` and actionable `stderr` diagnostics naming the mutated symbol, while a sensitive reproduction script kills the mutant and exits `0`.
 2. **Budget-Aware Pool Clamping (§2.2):** `--remaining-budget-ratio` values of `0.60`, `0.35`, and `0.10` with $K_{\max} = 4$ yield effective caps of `4`, `2`, and `1`, respectively; omitting the flag preserves existing geometric pool sizing.
-3. **Reviewer Prompt-Style Refresh (§2.3):** Updated `scripts/agent_templates/reviewer.md` and regenerated harness reviewer files replace legacy ALL-CAPS negative directives with calm positive sufficiency criteria + rationale while keeping schema/link parity tests green.
-4. **Raw Transcript Retention (§2.4):** Raw Gate 2/Gate 4 transcripts are persisted outside `.workflow_state.json` for periodic spot-check audits without breaking state compaction budgets.
+3. **Raw Transcript Retention (§2.3):** Raw Gate 2/Gate 4 transcripts are persisted outside `.workflow_state.json` for periodic spot-check audits without breaking state compaction budgets.

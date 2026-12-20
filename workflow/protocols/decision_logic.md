@@ -176,7 +176,7 @@ The engine supports 10 major programming languages across 8 dedicated indexers. 
    $$\text{Score}(s) = \text{PageRank}(s) \cdot N_{\text{syms}} \cdot 3.0 + 2.0 \cdot \text{InDegree}(s) + 1.0 \cdot \text{OutDegree}(s) + W_{\text{kind}}(s) + 0.1 \cdot \text{Complexity}(s)$$
    where $\text{PageRank}(s)$ is the symbol's Personalized PageRank value (`ranks[i]`), $N_{\text{syms}}$ is the total indexed symbol count, and $W_{\text{kind}} = 2.5$ for classes, interfaces, traits, structs, records, and objects ($1.0$ for functions/methods).
 3. **Token-Budget Packing:** Sorts symbols by score descending and formats a compact markdown block (`<partition_ast_subgraph>`) fitted strictly within the configured ceiling (default: 1,024 tokens $\approx 4,096$ characters).
-4. **Prompt Caching Placement:** Injected into Auditor system prompt `<codebase_context>` with `cache_control={"type": "ephemeral"}` prefix breakpoint (yielding a 90% read cost discount).
+4. **Prompt Caching Placement:** Injected into Auditor system prompt `<codebase_context>` with `cache_control={"type": "ephemeral"}` prefix breakpoint (unlocking provider- and tier-dependent 75%–95% prompt-caching read discounts and substantially lower TTFT on long cached prefixes).
 
 ### 4.3 Invalidation & Ephemeral Caching Lifecycle
 - Symbol indices are cached at `.agent_harness/ast_cache/ast_<partition_hash>.json`.
@@ -222,7 +222,7 @@ The engine supports 10 major programming languages across 8 dedicated indexers. 
 ---
 
 ## 7. Prompt Caching Prefix Layout & Byte-Order Stability
-To maximize KV cache hit rates (90% input cost reduction, 85% TTFT reduction) on Anthropic and OpenAI models, prompts must follow an exact static-to-dynamic prefix order:
+To maximize KV cache hit rates (provider- and tier-dependent 75%–95% read discounts and substantially lower TTFT—up to ~80% latency reduction on long prefixes across Anthropic, OpenAI, and Google tiers), prompts must follow an exact static-to-dynamic left-to-right prefix order (`tools` → `system` → `messages`, using automatic prefix caching or explicit `cache_control` breakpoints where supported):
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │ 1. Static Tool Definitions & Schemas (Never change)         │ ──► [Cached Prefix]

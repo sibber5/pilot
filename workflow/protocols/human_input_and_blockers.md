@@ -4,7 +4,7 @@
 The workflow operates autonomously end-to-end for all reversible, non-destructive actions. Manual code review gates and human review bottlenecks are replaced by an adversarial 4-gate multi-agent verification system. A human is engaged strictly under formal Human-in-the-Loop (HITL) approval gates determined by operational reversibility, subjective domain ambiguity, or missing business context.
 
 ### 1.1 Taxonomy of Action Reversibility
-Grounded in empirical verification and safety research (`docs/agent_architecture/verification_and_safeguards.md:149-156`), all agent tool invocations and workflow operations are partitioned into three explicit operational tiers:
+Grounded in empirical verification and safety research ([`docs/agent_architecture/verification_and_safeguards.md`](../../docs/agent_architecture/verification_and_safeguards.md#L181-L200), Section 3.1), all agent tool invocations and workflow operations are partitioned into three explicit operational tiers:
 
 | Operational Tier | Definition & Blast Radius | Approval Policy | Concrete Operations |
 | :--- | :--- | :--- | :--- |
@@ -64,7 +64,7 @@ Execution pauses to ask the user exclusively under these four non-negotiable con
 
 ## 4. State-Managed Pause-and-Resume Protocol
 When a human query or Tier 3 escalation is triggered:
-1. **Interception & Serialization:** The active agent pauses, and the complete execution snapshot (state memory, AST map, active finding ID, step index, pending tool arguments) is serialized to durable storage (SQLite/JSON).
+1. **Interception & Serialization:** The active agent pauses, and the complete execution snapshot (state memory, AST map, active finding ID, step index, pending tool arguments) is serialized to durable file-based storage (`.workflow_state.json`).
 2. **Context Delivery Payload:** A structured question modal (e.g. `ask_question` in Antigravity CLI, `ask_user` in OpenCode and Codex, `AskUserQuestion` in Claude Code) is presented to the user with the exact decision point, context, technical trade-offs, and actionable options conforming to the `HumanEscalationPayload` JSON Schema.
 3. **Resumption Handling:**
    - **User Approved / Option Selected:** Orchestrator injects the user's decision into the serialized checkpoint and resumes the agent loop without losing prior progress.

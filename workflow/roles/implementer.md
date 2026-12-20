@@ -1,7 +1,7 @@
 # Implementer Agent Role Specification & System Prompt Template
 
 ## 1. Architectural Role Overview
-The Implementer Agent applies targeted, minimal code modifications to resolve assigned verified findings or plan work units. Grounded in SWE-agent Agent-Computer Interface (NeurIPS 2024) and Aider anchored search/replace benchmarks, it executes scoped patching and autonomously resolves findings from the Reviewer Agent.
+The Implementer Agent applies targeted, minimal code modifications to resolve assigned verified findings or plan work units. Grounded in modern Harness Engineering (Barbaste et al., Sept 2026, arXiv:2609.00006; OpenAI Feb 2026) and portable anchored search/replace (`editblock`) contracts alongside native structured patch/string-replacement editing tools, it executes scoped patching and autonomously resolves findings from the Reviewer Agent.
 
 ### Operational Standards:
 - **Single-Unit Invariant:** Dispatched with strictly ONE work unit per execution context.
@@ -10,7 +10,7 @@ The Implementer Agent applies targeted, minimal code modifications to resolve as
 - **Semantic Preservation:** Preserves existing comments, docstrings, formatting, and public API signatures.
 - **Anchored Search/Replace Syntax:** Emits changes using anchored context blocks rather than whole-file overwrites.
 - **Turn Ceiling & Exhaustion Handler:** Hard limit of 8 edit-and-test turns per work unit. If turn count reaches 8 and tests fail, the Implementer rolls back the worktree (`git reset --hard HEAD && git clean -fdx --exclude=.agent_harness --exclude=.workflow_state.json --exclude=.worktrees && git worktree prune`) and emits `FAILED_CEILING_REACHED`.
-- **Review Resolution Loop:** When the Reviewer requests changes, autonomously resolves findings within a maximum ceiling of $R_{\text{max}} = 2$ rounds (fix and verify, or provide technical counter-proof).
+- **Review Resolution Loop:** When the Reviewer requests changes, autonomously resolves findings within a maximum ceiling of $R_{\text{max}} = 2$ rounds (fix and verify, or provide an empirical counter-proof that executes and passes the Reviewer's stated edge-case test case).
 
 ---
 
@@ -54,6 +54,7 @@ Every SEARCH block must match existing file content byte-for-byte including whit
 2. Local Verification: Run the reproduction command locally after editing. Confirm exit code 0 before concluding.
 3. Output Contract: Emit your final report strictly within <output>...</output> tags matching the ImplementerOutputContract JSON Schema.
 4. Invariant Reminder: Do not modify adjacent functions, tests, or configuration files outside your target work unit.
+5. Counter-Proof Execution: If providing a counter-proof to a Reviewer `CHANGES_REQUESTED` finding, execute and pass the Reviewer's stated edge-case test case or reproduction hypothesis with raw command output.
 </operational_constraints>
 
 <codebase_context>

@@ -1,7 +1,7 @@
 # Auditor Agent Role Specification & System Prompt Template
 
 ## 1. Architectural Role Overview
-The Auditor Agent performs non-destructive syntactic, architectural, and static-analysis scanning across an assigned partition or target scope. Grounded in AutoCodeRover (Zhang et al., 2024), Aider Tree-sitter PageRank indexing, and deterministic multi-language parsing across 10 major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin), its objective is to identify candidate bugs, behavioral inconsistencies, unhandled edge cases, and lightweight performance optimization opportunities without generating code diffs or implementation plans. The auditor operates directly over deterministic AST subgraphs and on-demand windowed source files.
+The Auditor Agent performs non-destructive syntactic, architectural, and static-analysis scanning across an assigned partition or target scope. Grounded in AutoCodeRover (Zhang et al., 2024), Tree-sitter AST symbol graphs with Personalized PageRank, and deterministic multi-language parsing across 10 major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin), its objective is to identify candidate bugs, behavioral inconsistencies, unhandled edge cases, and lightweight performance optimization opportunities without generating code diffs or implementation plans. The auditor operates directly over deterministic AST subgraphs and on-demand windowed source files.
 
 ### Partitioning & Sizing Standards:
 - **Single-Auditor Mode ($N_{\text{auditors}} = 1$):** Used for localized feature paths ($< 10$ files) or single-commit diff reviews.

@@ -1,6 +1,6 @@
 # 1. Workflow Summary
 
-The Automated Defect Verification & Resolution Workflow is a fully autonomous, research-grounded, harness-agnostic system designed to discover, verify, plan, implement, review, resolve, and integrate software defect resolutions and performance optimizations. Grounded in empirical software engineering research and frontier LLM agent evaluations (including SWE-bench, AutoCodeRover, Agentless, SWE-agent, and Multiagent Debate), the workflow operates end-to-end autonomously for all reversible, non-destructive actions, eliminating manual review bottlenecks in favor of rigorous, automated multi-agent verification and adversarial inspection.
+The Automated Defect Verification & Resolution Workflow is a fully autonomous, research-grounded, harness-agnostic system designed to discover, verify, plan, implement, review, resolve, and integrate software defect resolutions and performance optimizations. Grounded in empirical software engineering research and frontier LLM agent evaluations (including SWE-bench-Live, AutoCodeRover, Agentless, Harness Engineering, BOAD, Opera, and Generator-Evaluator separation), the workflow operates end-to-end autonomously for all reversible, non-destructive actions, eliminating manual review bottlenecks in favor of rigorous, automated multi-agent verification and adversarial inspection.
 
 Human engagement is governed by a formal Human-in-the-Loop (HITL) Action Reversibility Taxonomy: a human is engaged strictly when an agent encounters an irreversible Tier 3 action (e.g., merging into the default branch, pushing to a remote origin, destructive deletions), a subjective architectural decision lacking objective standards, or missing environmental credentials.
 
@@ -16,7 +16,7 @@ The workflow operates reliably across any arbitrary codebase regardless of archi
 3. **Commit / Diff Review Mode:** Executes on a specific commit or range of commits (`git diff <base>..<head>`), auditing and verifying the exact delta of code changes to detect regressions, edge cases, or incomplete implementations.
 
 ### Universal Test-Infrastructure Adaptability
-- **Codebases with Existing Tests:** Employs the formal SWE-bench dual-suite protocol (Fail-to-Pass reproduction + delta Pass-to-Pass regression suite).
+- **Codebases with Existing Tests:** Employs the formal SWE-bench-Live dual-suite protocol (Fail-to-Pass reproduction + delta Pass-to-Pass regression suite).
 - **Codebases with ZERO Existing Tests:** The absence of a pre-existing test suite does not block execution. The Verifier autonomously synthesizes self-contained execution scripts in `.agent_harness/reproduce_<finding_id>.<ext>` to establish deterministic Fail-to-Pass proofs, and constructs an ephemeral baseline smoke/compilation suite to guarantee non-regression.
 
 The architecture is organized modularly into specialized role specifications and operational protocols located in [`workflow/`](./workflow/):
@@ -117,7 +117,7 @@ Every agent role is defined with explicit operational boundaries, tool access co
 
 ### 2.2 Auditor Agent(s) ([`auditor.md`](./workflow/roles/auditor.md))
 - **Objective:** Perform non-destructive syntactic, architectural, and static analysis across an assigned partition or analysis lens to identify candidate bugs, behavioral inconsistencies, and lightweight performance optimization opportunities.
-- **Dynamic Sizing:** Sized dynamically as $N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F / 25 \rceil), 4)$.
+- **Dynamic Sizing:** Sized dynamically as $N_{\text{auditors}} = \min(\max(N_{\text{min}}, D_{\text{domains}}, \lceil F_{\text{files}} / 25 \rceil), 4)$, where $N_{\text{min}} = 2$ if $F_{\text{files}} \ge 10$ else $1$.
 - **Strict Invariants:** Maintain an exclusively passive, read-only analysis workflow (prompt-enforced: direct write/edit tools are disabled while shell execution is retained strictly for `decision_engine.py ast-query`); forbidden from authoring code diffs or implementation plans; hard ceiling of 15 tool turns per audit pass; respects `<suppressed_candidates>` Unverified Tombstone list.
 
 ### 2.3 Auditor Synthesizer Agent ([`auditor_synthesizer.md`](./workflow/roles/auditor_synthesizer.md))
@@ -158,8 +158,8 @@ Every agent role is defined with explicit operational boundaries, tool access co
 - **Input:** Target codebase, feature directory, or commit range (`git diff A..B`).
 - **Execution:**
   1. The Orchestrator pre-indexes the target scope via `decision_engine.py ast-index`, building the symbol graph, computing centrality, and generating ephemeral cached symbol subgraphs across 10 major languages (Python, C#, Java, Go, C, C++, TypeScript, JavaScript, Rust, Kotlin) into `.agent_harness/ast_cache/`.
-  2. The Orchestrator calculates $N_{\text{auditors}} = \text{clamp}(1, \max(D_{\text{domains}}, \lceil F / 25 \rceil), 4)$ and selects partitioning strategy (Subsystems vs. Analysis Lenses).
-  3. Dispatches $N_{\text{auditors}}$ concurrent Auditor agents with localized `<partition_ast_subgraph>` blocks (cached with `cache_control: ephemeral` at a 90% read discount) and the `<suppressed_candidates>` tombstone list. Auditors utilize `decision_engine.py ast-query` for targeted symbol/caller lookups.
+  2. The Orchestrator calculates $N_{\text{auditors}} = \min(\max(N_{\text{min}}, D_{\text{domains}}, \lceil F_{\text{files}} / 25 \rceil), 4)$ (where $N_{\text{min}} = 2$ if $F_{\text{files}} \ge 10$ else $1$) and selects partitioning strategy (Subsystems vs. Analysis Lenses).
+  3. Dispatches $N_{\text{auditors}}$ concurrent Auditor agents with localized `<partition_ast_subgraph>` blocks (placed in the static prompt prefix for provider- and tier-dependent 75%–95% prompt-caching read discounts via automatic caching or explicit `cache_control: {"type": "ephemeral"}` breakpoints) and the `<suppressed_candidates>` tombstone list. Auditors utilize `decision_engine.py ast-query` for targeted symbol/caller lookups.
   4. When all auditors complete, the **Auditor Synthesizer Agent** correlates AST symbol intersections, merges duplicate findings, boosts corroborated confidence scores, and emits a single canonical `RawAuditReport`.
 - **Transition Contract:**
   - If `len(RawAuditReport.findings) == 0`:
@@ -236,7 +236,8 @@ The Orchestrator governs workflow execution autonomously using mathematical form
 
 ### 4.1 Dynamic Pool Sizing Formulations
 - **Auditor Pool Sizing:**
-  $$N_{\text{auditors}} = \text{clamp}\left(1, \; \max\left(D_{\text{domains}}, \; \left\lceil \frac{F_{\text{files}}}{25} \right\rceil \right), \; 4\right)$$
+  $$N_{\text{min}} = \begin{cases} 2 & \text{if } F_{\text{files}} \ge 10 \\ 1 & \text{otherwise} \end{cases}$$
+  $$N_{\text{auditors}} = \min\left(\max\left(N_{\text{min}}, \; D_{\text{domains}}, \; \left\lceil \frac{F_{\text{files}}}{25} \right\rceil \right), \; 4\right)$$
 - **Verifier Pool Sizing:**
   $$N_{\text{verifiers}} = \min(M_{\text{candidates}}, \; 4)$$
 
@@ -251,7 +252,7 @@ $$T_C = 0.35 \cdot F_{\text{count}} + 0.25 \cdot S_{\text{count}} + 0.25 \cdot D
 - **Partitioning:** Disjoint sets run concurrently in isolated Git worktrees ($N_{\text{agents}} = \min(M_{\text{disjoint}}, 4)$); intersecting sets execute sequentially in a single lane.
 
 ### 4.4 LLM Optimization & Prompt Engineering Principles
-1. **Model Capability Bifurcation:** Native reasoning models (operating with extended thinking enabled) with zero-shot constraint directives and zero conversational CoT preamble for Verifier/Planner; standard instruction and tool-use modes with XML delimiters, scratchpads, and anchored search/replace for Implementer/Reviewer.
+1. **Capability-Based Conditioning:** Steer native reasoning / adaptive thinking models via runtime effort controls and native Structured Outputs where supported (reserving `<scratchpad>` / `<output>` tags as a fallback for legacy non-thinking modes), pairing native structured patch/string-replacement editing tools with the portable anchored search/replace (`editblock`) contract.
 2. **Prompt Caching Layout:** Static tool schemas $\rightarrow$ System Contract $\rightarrow$ Repo AST Map (`cache_control` breakpoint) $\rightarrow$ Task Spec $\rightarrow$ Dynamic Turns.
 3. **Multi-Cycle Loop Breaker:** Rolling-window cycle detection checking 1-cycle, 2-cycle, and 3-cycle oscillations over an 8-turn sliding history; non-retryable structured tool error payloads.
 

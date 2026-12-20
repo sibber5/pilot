@@ -15,11 +15,15 @@ To guarantee harness-agnostic execution across both containerized and bare-metal
    - Repository test directories are mounted into the test runner container as **read-only volumes** (`:ro`), physically preventing test tampering.
 2. **Bare-Metal / Native Host Environments (Local CLI / Antigravity CLI):**
    - **Pre-Test Checksum Snapshot (Worktree-Targeted):** The runtime invokes `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path>` (targeting the isolated worktree, e.g., `.worktrees/feature-<unit_id>`, via `git -C <repo_dir>`). It queries test files with UTF-8-safe, case-insensitive matching (`git -C <repo_dir> -c core.quotepath=false ls-files -z --cached --others --exclude-standard -- ":(icase)*test*" ":(icase)*spec*"`) and calculates SHA256 checksums while filtering cache/build directories by exact path segment (`__pycache__`, `.pytest_cache`, `node_modules`, `bin`, `obj`, `TestResults`).
-   - **Post-Test Integrity Verification (Fail-Closed):** Following execution, the runtime invokes `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path> --baseline <baseline.json>` to confirm tracked and untracked test file checksums match the baseline snapshot with 100% byte fidelity. Any modified test file outside `.agent_harness/**`, invalid baseline payload, or `git` error fails closed (`exit 2`) and immediately rejects the patch (`TEST_INTEGRITY_TAMPERED` / `ERROR`).
-3. **120-Second Process-Tree Timeout Guard (Windows & POSIX):**
+   - **Post-Test Integrity Verification (Fail-Closed):** Following execution, the runtime invokes `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path> --baseline <baseline.json>` to confirm tracked and untracked test file checksums match the baseline snapshot with 100% byte fidelity. Note that SHA256 verifies file byte contents, not filesystem `mtime` timestamps. Any modified test file outside `.agent_harness/**`, invalid baseline payload, or `git` error fails closed (`exit 2`) and immediately rejects the patch (`TEST_INTEGRITY_TAMPERED` / `ERROR`).
+3. **Sandbox Isolation Boundary (Threat Model):**
+   - OS-level process sandboxing (e.g., macOS Seatbelt or Linux `bubblewrap`) acts as an *honest-mistake guard only* and is **not** a complete security boundary against malicious or untrusted repositories. Executing untrusted code or external PRs requires hardened container/microVM isolation with `:ro` test mounts.
+4. **Raw Execution Transcript Capture:**
+   - Capture raw execution transcripts (`stdout`/`stderr`, executed test counts, and failure traces) alongside exit codes so Gate 4 reviewers and human spot-checks can verify tests actually executed the intended code path rather than trusting exit code `0` alone.
+5. **120-Second Process-Tree Timeout Guard (Windows & POSIX):**
    - Every Gate 2 Fail-to-Pass (F2P) reproduction command and Pass-to-Pass (P2P) regression suite executes under an explicit **120-second timeout guard** (`<PLUGIN_ROOT>/scripts/decision_engine.py run-test-cmd --cmd "<cmd>" --repo-dir <worktree_path> --timeout 120` or `delta-test-gate --cmd "<cmd>" --repo-dir <worktree_path> --timeout 120`).
    - On timeout, the engine forcefully terminates the entire child process tree (`taskkill /F /T /PID <pid>` + `kill()` fallback on Windows; `os.killpg(pgid, SIGKILL)` on POSIX) to prevent hung grandchildren from holding pipes or `.worktrees/` file locks, and fails closed with `status: "TEST_TIMEOUT_EXCEEDED"` (`exit 2`).
-4. **Dual-Suite Verification Criteria & Automated Delta Regression Gating:**
+6. **Dual-Suite Verification Criteria & Automated Delta Regression Gating:**
    - **Fail-to-Pass (F2P):** 100% pass (`exit 0`) on the target reproduction test or synthesized `.agent_harness/` script executed under the 120s timeout guard (`run-test-cmd --timeout 120`).
    - **Delta Pass-to-Pass (P2P):** Evaluates existing regression suites via `<PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate` (supporting `auto`, `pytest`, `unittest`, `jest`, `vitest`, `dotnet`, `cargo`, and `go`) to eliminate false positives from pre-existing failing or flaky tests in legacy codebases:
      - **Baseline Recording (Pre-Patch):** Record pre-existing failures atomically before patching:
@@ -56,7 +60,7 @@ To guarantee harness-agnostic execution across both containerized and bare-metal
 When the Reviewer issues a `CHANGES_REQUESTED` verdict:
 1. The Implementer receives the structured line-level findings and autonomously resolves each finding by either:
    - **Verify and Fix:** Modifying the code in the worktree, re-verifying locally against F2P and P2P tests, and submitting an updated patch back through Gates 1–4.
-   - **Demonstrate Invalidity:** Providing a deterministic technical counter-proof (reproducible test trace or formal call-stack) proving that the Reviewer's concern does not apply.
+   - **Demonstrate Invalidity:** Providing an empirical technical counter-proof that actually executes and passes the Reviewer's stated edge-case test case or reproduction hypothesis (with raw command output), not merely arguing in prose.
 2. **Loop Ceiling ($R_{\text{max}} = 2$ Rounds):**
    To prevent Infinite Agentic Loops (IALs) and supervisor-evaluator debate churn, the review-resolution cycle is strictly bounded to a maximum of **2 rounds**:
    - If after 2 resolution cycles the Reviewer maintains a `CHANGES_REQUESTED` verdict:

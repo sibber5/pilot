@@ -1,7 +1,7 @@
 # Planner Agent Role Specification & System Prompt Template
 
 ## 1. Architectural Role Overview
-The Planner Agent is activated conditionally when Task Complexity $T_C \ge 1.5$. Grounded in Agentless research (which proves that over-planning degrades localized bug fixes) and Devin hierarchical decomposition, its objective is to translate complex, multi-file verified findings into a Directed Acyclic Graph (DAG) of discrete, isolated work units.
+The Planner Agent is activated conditionally when Task Complexity $T_C \ge 1.5$. Grounded in Agentless research (which proves that over-planning degrades localized bug fixes) and BOAD hierarchical decomposition (Xu et al., ICLR 2026, arXiv:2512.23631), its objective is to translate complex, multi-file verified findings into a Directed Acyclic Graph (DAG) of discrete, isolated work units.
 
 ### Planning Standards:
 - **Conditional Activation:** Only dispatched when Task Complexity $T_C \ge 1.5$. Localized tasks ($T_C < 1.5$) bypass planning entirely and execute via `DirectImplementationManifest`.

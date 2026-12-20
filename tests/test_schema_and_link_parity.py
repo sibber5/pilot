@@ -341,6 +341,46 @@ class TestLinksPathsAndBinariesParity(unittest.TestCase):
             self.assertIn("</harness_authoring_invariants>", text, msg=f"{rel} missing </harness_authoring_invariants>")
             self.assertNotIn("verify-mutant", text, msg=f"{rel} must not reference unimplemented verify-mutant CLI")
 
+    def test_reviewer_implementer_and_skill_docs_alignment_parity(self):
+        reviewer_docs = (
+            "workflow/roles/reviewer.md",
+            "scripts/agent_templates/reviewer.md",
+            "agents/reviewer.agent.md",
+            ".opencode/agents/reviewer.md",
+            ".claude-plugin/agents/reviewer.md",
+            ".codex-plugin/agents/reviewer.md",
+            ".cursor-plugin/agents/reviewer.md",
+        )
+        for rel in reviewer_docs:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("STATUS_DELTA_REGRESSION_PASS", text, msg=f"{rel} missing STATUS_DELTA_REGRESSION_PASS")
+            self.assertNotIn("100% pass across F2P and P2P", text, msg=f"{rel} retains stale 100% P2P wording")
+            self.assertNotIn("Do NOT penalize", text, msg=f"{rel} retains legacy ALL-CAPS negative directive")
+
+        implementer_docs = (
+            "workflow/roles/implementer.md",
+            "scripts/agent_templates/implementer.md",
+            "agents/implementer.agent.md",
+            ".opencode/agents/implementer.md",
+            ".claude-plugin/agents/implementer.md",
+            ".codex-plugin/agents/implementer.md",
+            ".cursor-plugin/agents/implementer.md",
+        )
+        for rel in implementer_docs:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn(
+                "execute and pass the Reviewer's stated edge-case test case",
+                text,
+                msg=f"{rel} missing empirical counter-proof execution requirement",
+            )
+
+        skill_text = (REPO_ROOT / "skills" / "verify-and-fix" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "max_work_units_per_agent = 1",
+            skill_text,
+            msg="skills/verify-and-fix/SKILL.md must document max_work_units_per_agent = 1",
+        )
+
     def test_generated_agents_match_single_source_of_truth_and_have_no_cross_harness_leaks(self):
         proc = subprocess.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "generate_agents.py"), "--check"],

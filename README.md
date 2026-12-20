@@ -161,9 +161,10 @@ Rebuilding all 8 indexers locally via `indexers/build-indexers.ps1` or `indexers
 The design of this plugin is grounded in published empirical research across software engineering benchmarks:
 - **AutoCodeRover (ISSTA 2024, arXiv:2404.05427):** AST symbol extraction and localized search.
 - **Agentless (Xia et al., arXiv:2407.01489):** Proof that over-planning degrades localized fixes ($T_C$ routing).
-- **SWE-bench (Jimenez et al., ICLR 2024, arXiv:2310.06770):** Formal dual-suite testing (Fail-to-Pass + Pass-to-Pass).
-- **SWE-agent (Yang et al., NeurIPS 2024, arXiv:2405.15793):** Agent-Computer Interface (ACI) and anchored search/replace blocks.
-- **Multiagent Debate (Du et al., ICML 2024, arXiv:2305.14325):** Adversarial verification in clean context windows.
+- **SWE-bench-Live (NeurIPS 2025, arXiv:2505.23419) & Delta Regression Gating:** Dynamic live dual-suite testing (Fail-to-Pass + delta Pass-to-Pass) and repo-owned evaluation harnesses.
+- **Harness Engineering (Barbaste et al., Sept 2026, arXiv:2609.00006; OpenAI Feb 2026) & Structured Tool/Patch Design:** Sandboxed composable shell + dedicated search/read/edit tools, portable anchored search/replace (`editblock`) contracts, and mechanical verification gates.
+- **BOAD (Xu et al., ICLR 2026, arXiv:2512.23631):** Hierarchical multi-agent orchestration (Lead Orchestrator -> Tactical Sub-Orchestrator -> Isolated Leaf Workers).
+- **Opera (Mei et al., Sept 2026, arXiv:2609.33987) & Generator-Evaluator Separation:** Blank-context adversarial review with executable reproduction hypotheses (replacing unconstrained peer-to-peer debate).
 - Full technical specifications and research dossiers are documented in [`docs/`](./docs/README.md) (see [`docs/agent_architecture/`](./docs/agent_architecture/README.md) and [`docs/research_dossiers/`](./docs/research_dossiers/README.md)).
 
 ---
