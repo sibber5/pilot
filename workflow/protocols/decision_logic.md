@@ -176,7 +176,7 @@ The engine supports 10 major programming languages across 8 dedicated indexers. 
    $$\text{Score}(s) = \text{PageRank}(s) \cdot N_{\text{syms}} \cdot 3.0 + 2.0 \cdot \text{InDegree}(s) + 1.0 \cdot \text{OutDegree}(s) + W_{\text{kind}}(s) + 0.1 \cdot \text{Complexity}(s)$$
    where $\text{PageRank}(s)$ is the symbol's Personalized PageRank value (`ranks[i]`), $N_{\text{syms}}$ is the total indexed symbol count, and $W_{\text{kind}} = 2.5$ for classes, interfaces, traits, structs, records, and objects ($1.0$ for functions/methods).
 3. **Token-Budget Packing:** Sorts symbols by score descending and formats a compact markdown block (`<partition_ast_subgraph>`) fitted strictly within the configured ceiling (default: 1,024 tokens $\approx 4,096$ characters).
-4. **Prompt Caching Placement:** Injected into Auditor system prompt `<codebase_context>` with `cache_control={"type": "ephemeral"}` prefix breakpoint (unlocking provider- and tier-dependent 75%–95% prompt-caching read discounts and substantially lower TTFT on long cached prefixes).
+4. **Prompt Caching Placement:** Injected into Auditor system prompt `<codebase_context>` via automatic prefix caching or explicit `cache_control={"type": "ephemeral"}` breakpoints where supported (unlocking provider- and tier-dependent 75%–95% prompt-caching read discounts and substantially lower TTFT on long cached prefixes).
 
 ### 4.3 Invalidation & Ephemeral Caching Lifecycle
 - Symbol indices are cached at `.agent_harness/ast_cache/ast_<partition_hash>.json`.
@@ -236,4 +236,4 @@ To maximize KV cache hit rates (provider- and tier-dependent 75%–95% read disc
 │ 5. Rolling Agent Trajectory & Scratchpad (Dynamic turns)    │ ──► [Volatile - Appended at end]
 └─────────────────────────────────────────────────────────────┘
 ```
-**Prefix Stability Invariant:** Prompts must not inject volatile session IDs, timestamps, or randomized seeds prior to Tier 4, preserving the exact byte prefix across sequential turns.
+**Prefix Stability Invariant:** Prompts must not inject volatile session IDs, timestamps, or randomized seeds prior to Tier 4, preserving the exact byte prefix across sequential turns. Mutating top-level `tools`, system prompts, schemas, or request settings (e.g., reasoning effort or text verbosity)—or applying context clearing/compaction to earlier turns—invalidates the cached prefix from the modified point onward (use provider-supported mid-conversation control blocks where available to preserve prior prefixes).

@@ -204,3 +204,87 @@
   1. Run `python scripts/generate_agents.py --check` and confirm zero cross-harness tool-name leaks.
   2. Verify `decision_engine.py parse-editblocks` tests remain green for fallback compatibility.
   3. Run `python -m unittest discover -s tests -v`.
+
+
+---
+
+## Refresh Addendum (2026-12-20 — Post-`docs/` Update Audit)
+
+The following entries were appended after auditing the full repository against the refreshed `docs/` corpus (commit `538ac0f`), preserving existing entries #1–#10 intact without modification.
+
+| # | Title | Status | Primary Target Area |
+| :-: | :--- | :---: | :--- |
+| 11 | Code-Native Repo-Owned Eval Suite & Trace-to-Eval Pipeline (Post–OpenAI Hosted Evals Shutdown) | `Pending` | New repo eval config/suite, `decision_engine.py`, CI workflows, docs |
+| 12 | Provider-Aware Prompt Caching Configuration, Prefix-Invalidation Guards, & Cache-Hit Telemetry | `Pending` | `harnesses.json`, templates, `iteration_model.md`, `decision_logic.md`, telemetry checks |
+| 13 | Structured Non-Retryable Error Contract (`error_code`, `retryable`, `suggested_action`) in `decision_engine.py` | `Pending` | `decision_engine.py` (`_emit_cli_error` and callers), `tests/test_decision_engine.py`, tests |
+| 14 | 2026 Constraint Addendum for Existing Deferred Entries #1, #4, #5, #6, & #8 | `Pending` | Hook/sandbox/model-lifecycle/strict-schema/context-reset implementation specs |
+
+---
+
+### 11. Code-Native Repo-Owned Eval Suite & Trace-to-Eval Pipeline (Post–OpenAI Hosted Evals Shutdown)
+
+- **Status:** `Pending`
+- **Affected files/modules:** New repo-owned eval configuration (e.g., `promptfooconfig.yaml` or Python harness under `evals/`), [`.github/workflows/ci.yml`](./.github/workflows/ci.yml), [`skills/verify-and-fix/scripts/decision_engine.py`](./skills/verify-and-fix/scripts/decision_engine.py), [`workflow/protocols/safeguards_and_gates.md`](./workflow/protocols/safeguards_and_gates.md), [`package.json`](./package.json) (if dev dependencies added)
+- **`docs/` reference:** [`docs/agent_architecture/verification_and_safeguards.md`](./docs/agent_architecture/verification_and_safeguards.md) (§1.1), [`docs/research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md`](./docs/research_dossiers/evaluation/swe_bench_verified_and_agent_benchmarking.md) (§1, §2.4, §3), and [`docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](./docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md) (§2.2).
+- **Reason deferred:** Introduces a new evaluation harness subsystem, potential external dev dependencies (e.g., Promptfoo), CI pipeline changes, and explicit separation of capability vs. regression eval suites; distinct from Entry #7 (which covers raw Gate 2/Gate 4 transcript retention and periodic human spot-check audits).
+- **High-level implementation outline:**
+  1. Establish a version-controlled, code-native, repo-owned eval suite (e.g., Promptfoo or zero-dependency Python runner) replacing any reliance on legacy hosted Evals platforms (OpenAI hosted Evals API/dashboard, datasets, prompt optimizer, graders, Agent Builder, and `/v1/prompts` shut down Nov 30, 2026).
+  2. Partition eval cases into capability evals (graduating to regression guards once mastered) and regression evals (near-100% CI gates) paired with trace-to-eval conversion capturing model calls, tool calls, guardrails, and handoffs.
+  3. Wire deterministic code-based assertions alongside calibrated rubric judges and keep prompts stored in repository source control.
+- **Suggested validation steps:**
+  1. Run the repo-owned eval suite locally and verify deterministic pass/fail thresholds against seeded defect/regression cases.
+  2. Verify trace capture converts an observed failure into a repeatable eval test case without bloating `.workflow_state.json`.
+  3. Confirm `npm pack --dry-run` excludes eval configs/fixtures from the published plugin bundle.
+
+---
+
+### 12. Provider-Aware Prompt Caching Configuration, Prefix-Invalidation Guards, & Cache-Hit Telemetry
+
+- **Status:** `Pending`
+- **Affected files/modules:** [`scripts/agent_templates/harnesses.json`](./scripts/agent_templates/harnesses.json), all 8 templates in [`scripts/agent_templates/`](./scripts/agent_templates/), [`workflow/protocols/decision_logic.md`](./workflow/protocols/decision_logic.md), [`workflow/protocols/iteration_model.md`](./workflow/protocols/iteration_model.md), [`skills/verify-and-fix/SKILL.md`](./skills/verify-and-fix/SKILL.md), all 40 generated agent files
+- **`docs/` reference:** [`docs/agent_architecture/prompt_engineering_research.md`](./docs/agent_architecture/prompt_engineering_research.md) (§2.3) and [`docs/research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md`](./docs/research_dossiers/context_and_memory/cognitive_memory_architectures_coala_memgpt.md) (§2.2).
+- **Reason deferred:** Spans harness metadata, all 8 role templates, protocol docs, and 40 generated agent files; requires provider-specific runtime adapter design across Anthropic, OpenAI, Google Gemini, and DeepSeek caching semantics.
+- **High-level implementation outline:**
+  1. Model provider-aware caching hints cleanly in harness configuration: Anthropic automatic caching / up to 4 explicit `cache_control` breakpoints with 20-block lookback awareness and mid-conversation `role: "system"` / `tool_addition` updates; OpenAI `prompt_cache_options.ttl` (`30m`/`12h`, replacing deprecated `prompt_cache_retention` on GPT-5.6+), `prompt_cache_key`, `configuration_update` / `allowed_tools`; Google Gemini implicit caching (explicit on 2.5/3 only; note Gemini 4 1.25× cache-write pricing effective Jan 12, 2027); DeepSeek automatic 64-token disk caching.
+  2. Document/check minimum cacheable prefix floors (`512`–`4,096` tokens by model tier) so short prefixes do not silently miss cache.
+  3. Add optional cache-hit telemetry checks (`cached_tokens`, `cache_write_tokens`, `cachedContentTokenCount`) and ensure static-prefix invariance across `tools`, `system`, schemas, and effort/verbosity settings.
+- **Suggested validation steps:**
+  1. Verify static prefixes remain byte-identical across turns and exceed the target model's minimum cacheable token floor.
+  2. Inspect provider usage telemetry confirming non-zero cache reads across multi-turn agent loops.
+  3. Run `python scripts/generate_agents.py --check` and `python -m unittest discover -s tests -v`.
+
+---
+
+### 13. Structured Non-Retryable Error Contract (`error_code`, `retryable`, `suggested_action`) in `decision_engine.py`
+
+- **Status:** `Pending`
+- **Affected files/modules:** [`skills/verify-and-fix/scripts/decision_engine.py`](./skills/verify-and-fix/scripts/decision_engine.py) (`_emit_cli_error` at line 409 and CLI/error call sites), [`tests/test_decision_engine.py`](./tests/test_decision_engine.py), [`tests/test_delta_test_gate.py`](./tests/test_delta_test_gate.py), [`tests/test_memory_tiering.py`](./tests/test_memory_tiering.py)
+- **`docs/` reference:** [`docs/agent_architecture/agentic_software_patterns.md`](./docs/agent_architecture/agentic_software_patterns.md) (§5.2.3).
+- **Reason deferred:** Breaking or additive CLI JSON output schema change across `_emit_cli_error` and all subcommands in `decision_engine.py` (currently emits `{"status": "ERROR", "error": message, "message": message}` without `error_code`, `retryable`, or `suggested_action`), requiring coordinated updates and verification across multiple test suites and downstream consumers.
+- **High-level implementation outline:**
+  1. Extend `_emit_cli_error` with optional `error_code: str`, `retryable: bool = False`, and `suggested_action: Optional[str] = None` fields while preserving existing `status`/`error`/`message` keys for backward compatibility.
+  2. Audit deterministic error call sites across `decision_engine.py` (e.g., invalid paths, missing files, bad JSON/schemas, invalid CLI bounds, integrity mismatches) to supply machine-readable `error_code`, `retryable: false`, and concrete `suggested_action` remediation hints.
+  3. Add unit tests validating the error payload contract across representative subcommands.
+- **Suggested validation steps:**
+  1. Trigger deterministic failure paths (e.g., missing `--diff-file`, invalid `--timeout`, traversal path) and assert `error_code`, `retryable == false`, and non-empty `suggested_action`.
+  2. Verify existing callers checking `status`, `error`, and `message` remain unaffected.
+  3. Run `python -m unittest discover -s tests -v`.
+
+---
+
+### 14. 2026 Constraint Addendum for Existing Deferred Entries #1, #4, #5, #6, & #8
+
+- **Status:** `Pending`
+- **Affected files/modules:** Existing deferred items #1, #4, #5, #6, and #8 above (plus their target modules once scheduled).
+- **`docs/` reference:** [`docs/agent_architecture/README.md`](./docs/agent_architecture/README.md) (§1, §3.3, §3.5), [`docs/agent_architecture/agentic_software_patterns.md`](./docs/agent_architecture/agentic_software_patterns.md) (§2.2, §3.1, §5.2.5), [`docs/agent_architecture/orchestration_and_iteration.md`](./docs/agent_architecture/orchestration_and_iteration.md) (§3.1, §4.2), [`docs/agent_architecture/prompt_engineering_research.md`](./docs/agent_architecture/prompt_engineering_research.md) (§1.1, §1.3, §2.3, §3.2–§3.3, §5.2), [`docs/agent_architecture/verification_and_safeguards.md`](./docs/agent_architecture/verification_and_safeguards.md) (§1.2–§1.3, §2.2, §3.1–§3.2), [`docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md`](./docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md) (§1, §2.2–§2.3, §3–§4), and [`docs/research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md`](./docs/research_dossiers/orchestration/generator_critic_convergence_and_self_correction.md) (§2.1, §3).
+- **Reason deferred:** Records binding 2026 design constraints introduced in `docs/` refresh commit `538ac0f` without overwriting existing entries #1–#10; each constraint takes effect when its parent deferred item is implemented.
+- **High-level implementation outline (addendum constraints by entry):**
+  1. **Entry #1 (`verify-mutant`):** Apply the `arXiv:2607.22880` replicability caveat—treat coverage/mutation scores as comparative signal in regression-style settings on presumed-clean code, not standalone proof of real-bug exposure on already-buggy code.
+  2. **Entry #4 (Hooks & Sandboxes):** Governance hooks default to **fail-open** and must **explicitly configure fail-closed** on deterministic handlers only (`command`, `http`, `mcp_tool`); LLM-evaluated `prompt`/`agent` handlers do not support fail-closed blocking; preventive write blocking must occur **pre-tool** (post-tool hooks cannot undo completed writes); enforce full 6-stage permission precedence (`hooks → deny → ask → mode → allow → callbacks`, where static `deny`/`ask` override permissive hook allows); scope OS sandboxing accurately as **shell/terminal + child processes only** (file, web, hook, local MCP, and LSP calls sit outside it), requiring WSL2 on Windows and hard-fail configuration against unsandboxed fallback warnings.
+  3. **Entry #5 (Prompt Modernization):** Remove deprecated **assistant message prefills** (HTTP `400` on Claude 4.6+/5.x), replace manual `budget_tokens` (deprecated on 4.6, HTTP `400` on 4.7+/5.x) with `output_config.effort` / `reasoning.effort` / `thinkingConfig`, drop any hardcoded model brand conditionals in favor of capability-based directives, and account for retired/deprecated Claude model schedules (`3.7 Sonnet`, `3.5 Haiku`, `3 Haiku`, `Sonnet 4`, `Opus 4`, `Opus 4.1`, `Sonnet 4.5` retired; `Opus 4.5` retiring `2027-01-22`).
+  4. **Entry #6 (Strict JSON Schemas):** Account for Anthropic raw-API keyword rejections (`minimum`, `maximum`, `multipleOf`, `minLength`, `maxLength`, `maxItems`, and `minItems > 1` return HTTP `400`; only `minItems` of `0`/`1` accepted) alongside OpenAI's rejection of `minItems`/`maxItems`/`minimum`/`maximum`, and preserve the caveat that constrained decoding guarantees syntactic schema shape, not semantic accuracy.
+  5. **Entry #8 (Context Resets & Compaction):** Explicitly weigh the prompt-cache invalidation trade-off (context clearing and compaction invalidate cached prefixes from the modified point onward, so batch above a token threshold), and treat forced generator context resets as model-dependent scaffolding that can be pruned on newer frontier models that mitigate context anxiety natively (while retaining fresh-context *evaluator* isolation).
+- **Suggested validation steps:**
+  1. Verify each parent item (#1, #4, #5, #6, #8) includes test assertions covering its corresponding addendum constraint above before closing.
+  2. For Entry #4 specifically, test that hook crash/timeout/malformed output blocks the tool call on deterministic handlers and that static `deny` overrides permissive hook `allow`.
+  3. For Entry #6 specifically, verify strict projections pass both OpenAI `strict: true` and Anthropic `output_config.format` keyword rules.

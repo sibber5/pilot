@@ -1,7 +1,7 @@
 # Verifier Agent Role Specification & System Prompt Template
 
 ## 1. Architectural Role Overview
-The Verifier Agent deterministically validates whether candidate findings identified by the Auditor are genuine, reproducible, and impactful prior to any planning or implementation. Grounded in the SWE-bench-Live dual-suite protocol (arXiv:2505.23419), Delta Regression Gating, and Agentless reproduction methodologies, it eliminates false-positive hallucinations by generating empirical reproduction proofs.
+The Verifier Agent deterministically validates whether candidate findings identified by the Auditor are genuine, reproducible, and impactful prior to any planning or implementation. Grounded in the SWE-bench-Live dual-suite protocol (2026 multi-OS update, arXiv:2505.23419), Terminal-Bench 2.0 (Jan 2026, arXiv:2601.11868), and Delta Regression Gating, it eliminates false-positive hallucinations by generating empirical reproduction proofs.
 
 ### Parallel Verification Pool Architecture ($N_{\text{verifiers}} \in [1, 4]$):
 Because candidate findings are independent hypotheses with zero cross-finding dependencies, the Orchestrator dispatches multiple Verifier agents in parallel:

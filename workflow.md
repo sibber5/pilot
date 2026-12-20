@@ -1,6 +1,6 @@
 # 1. Workflow Summary
 
-The Automated Defect Verification & Resolution Workflow is a fully autonomous, research-grounded, harness-agnostic system designed to discover, verify, plan, implement, review, resolve, and integrate software defect resolutions and performance optimizations. Grounded in empirical software engineering research and frontier LLM agent evaluations (including SWE-bench-Live, AutoCodeRover, Agentless, Harness Engineering, BOAD, Opera, and Generator-Evaluator separation), the workflow operates end-to-end autonomously for all reversible, non-destructive actions, eliminating manual review bottlenecks in favor of rigorous, automated multi-agent verification and adversarial inspection.
+The Automated Defect Verification & Resolution Workflow is a fully autonomous, research-grounded, harness-agnostic system designed to discover, verify, plan, implement, review, resolve, and integrate software defect resolutions and performance optimizations. Grounded in empirical software engineering research and frontier LLM agent evaluations (including SWE-bench-Live, Terminal-Bench 2.0, Harness Engineering, BOAD, Opera, and Generator-Evaluator separation), the workflow operates end-to-end autonomously for all reversible, non-destructive actions, eliminating manual review bottlenecks in favor of rigorous, automated multi-agent verification and adversarial inspection.
 
 Human engagement is governed by a formal Human-in-the-Loop (HITL) Action Reversibility Taxonomy: a human is engaged strictly when an agent encounters an irreversible Tier 3 action (e.g., merging into the default branch, pushing to a remote origin, destructive deletions), a subjective architectural decision lacking objective standards, or missing environmental credentials.
 
@@ -253,7 +253,7 @@ $$T_C = 0.35 \cdot F_{\text{count}} + 0.25 \cdot S_{\text{count}} + 0.25 \cdot D
 
 ### 4.4 LLM Optimization & Prompt Engineering Principles
 1. **Capability-Based Conditioning:** Steer native reasoning / adaptive thinking models via runtime effort controls and native Structured Outputs where supported (reserving `<scratchpad>` / `<output>` tags as a fallback for legacy non-thinking modes), pairing native structured patch/string-replacement editing tools with the portable anchored search/replace (`editblock`) contract.
-2. **Prompt Caching Layout:** Static tool schemas $\rightarrow$ System Contract $\rightarrow$ Repo AST Map (`cache_control` breakpoint) $\rightarrow$ Task Spec $\rightarrow$ Dynamic Turns.
+2. **Prompt Caching Layout:** Static tool schemas $\rightarrow$ System Contract $\rightarrow$ Repo AST Map (automatic prefix caching or explicit `cache_control` breakpoint where supported) $\rightarrow$ Task Spec $\rightarrow$ Dynamic Turns. Context clearing or compaction invalidates cached prefixes from the modified point onward.
 3. **Multi-Cycle Loop Breaker:** Rolling-window cycle detection checking 1-cycle, 2-cycle, and 3-cycle oscillations over an 8-turn sliding history; non-retryable structured tool error payloads.
 
 ---
@@ -311,7 +311,7 @@ Review and commit safeguards are 100% automated up to local integration (detaile
 
 ### 7.2 Gate 2: External Test Runner Isolation (Dual-Environment Execution)
 - **Containerized Environments:** Mounts test directories as read-only volumes (`:ro`).
-- **Bare-Metal Environments:** Computes SHA256 checksums of test files before execution; re-verifies checksums post-execution via `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path> --baseline .agent_harness/test_baseline_checksums.json`.
+- **Bare-Metal Environments:** Computes SHA256 checksums of test files before execution; re-verifies checksums post-execution via `<PLUGIN_ROOT>/scripts/decision_engine.py test-integrity --repo-dir <worktree_path> --baseline .agent_harness/test_baseline_checksums.json` (verifying file byte contents, not filesystem `mtime` timestamps).
 - **120-Second Process-Tree Timeout Guard:** Executes F2P and P2P commands under `<PLUGIN_ROOT>/scripts/decision_engine.py run-test-cmd --timeout 120` / `delta-test-gate --cmd ... --timeout 120`, forcefully terminating hung child process trees on Windows (`taskkill /F /T /PID`) and POSIX (`os.killpg`) and failing closed with `TEST_TIMEOUT_EXCEEDED` (`exit 2`).
 - **Verification Rule (Automated Delta Regression Gating):** 100% pass on Fail-to-Pass; Pass-to-Pass evaluated via `<PLUGIN_ROOT>/scripts/decision_engine.py delta-test-gate` ($\Delta \mathcal{F}_{\text{regressions}} = \mathcal{F}_{\text{post-patch}} \setminus \mathcal{F}_{\text{baseline}} = \emptyset \implies$ `STATUS_DELTA_REGRESSION_PASS`, `exit 0`; new regressions $\implies$ `NEW_REGRESSIONS_DETECTED`, `exit 1`; build/collection crashes or non-zero exit with `0` parsed failures $\implies$ fail-closed `TEST_HARNESS_ERROR`, `exit 2`).
 

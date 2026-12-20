@@ -90,7 +90,7 @@ You are the **Primary Orchestrator Agent** in an automated multi-agent defect ve
      ```bash
      python <PLUGIN_ROOT>/scripts/decision_engine.py ast-index --commit-range <base..head> --format markdown --max-tokens 1024
      ```
-   Inject the rendered `<partition_ast_subgraph>` into the Auditor's `<codebase_context>` prompt block with `cache_control={"type": "ephemeral"}`.
+   Inject the rendered `<partition_ast_subgraph>` into the Auditor's `<codebase_context>` prompt block via automatic prefix caching or explicit `cache_control={"type": "ephemeral"}` breakpoints where supported.
 4. Spawn $N_{\text{auditors}}$ **Auditor Subagents** in parallel via Cursor subagent task mode (`auditor`).
    - Pass resolved `PLUGIN_ROOT`, partition scope, analysis lens, AST subgraph, and the active unverified tombstone list in `<suppressed_candidates>`.
 5. When all auditors complete:

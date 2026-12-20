@@ -12,7 +12,7 @@ Compatible with modern AI harnesses: **Antigravity CLI**, **OpenCode**, **OpenAI
 - **Deepness Activation Gate:** The workflow activates **strictly on the depth and rigor** of the verification requested, never by code size. Shallow, routine, or quick fixes bypass the multi-agent workflow for direct in-turn editing.
 - **Empirical Fail-to-Pass Verification:** Zero tolerance for phantom bugs. Candidate issues are verified by reproducing them deterministically ($K=3$ consecutive runs with `exit 1` unpatched -> `exit 0` resolved).
 - **Zero-Test Codebase Adaptation:** In codebases lacking test suites, the Verifier autonomously synthesizes self-contained reproduction scripts in `.agent_harness/reproduce_<finding_id>.<ext>` and baseline smoke checks.
-- **Dynamic Planning Routing ($T_C$):** Grounded in Agentless research, localized fixes ($T_C < 1.5$) bypass planning for direct surgical patching, while complex refactors ($T_C \ge 1.5$) generate a Directed Acyclic Graph (DAG) with exclusive AST symbol reservation locks.
+- **Dynamic Planning Routing ($T_C$):** Grounded in start-simple routing and test-time compute scaling research (Kim et al., Apr 2026, arXiv:2604.16529), localized fixes ($T_C < 1.5$) bypass planning for direct surgical patching, while complex refactors ($T_C \ge 1.5$) generate a Directed Acyclic Graph (DAG) with exclusive AST symbol reservation locks.
 - **Blast-Radius Containment:** Implementers operate inside isolated Git worktrees, emitting anchored search/replace blocks (`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`) capped at $\le 3$ files and $\le 5$ symbols.
 - **Adversarial 4-Gate Review:** Independent Reviewer instantiated with a clean context window (zero confirmation bias) audits patches against path boundaries, external test runners, static analysis suppressions, and logic regressions.
 - **Two-Stage Action Reversibility:** Tier 1 actions (worktree testing, committing to local branch `workflow/candidate-fixes`) are 100% autonomous; Tier 3 actions (merging into `main`, pushing remote) strictly require interactive human approval.
@@ -159,9 +159,9 @@ Rebuilding all 8 indexers locally via `indexers/build-indexers.ps1` or `indexers
 ## 5. Empirical Grounding & Research References
 
 The design of this plugin is grounded in published empirical research across software engineering benchmarks:
-- **AutoCodeRover (ISSTA 2024, arXiv:2404.05427):** AST symbol extraction and localized search.
-- **Agentless (Xia et al., arXiv:2407.01489):** Proof that over-planning degrades localized fixes ($T_C$ routing).
-- **SWE-bench-Live (NeurIPS 2025, arXiv:2505.23419) & Delta Regression Gating:** Dynamic live dual-suite testing (Fail-to-Pass + delta Pass-to-Pass) and repo-owned evaluation harnesses.
+- **Scaling Test-Time Compute for Agentic Coding (Kim et al., Apr 2026, arXiv:2604.16529) & Anthropic Start-Simple Guidance:** Dynamic $T_C$ routing avoiding over-planning on localized fixes.
+- **SWE-bench-Live (2026 multi-OS update, arXiv:2505.23419), Terminal-Bench 2.0 (Jan 2026, arXiv:2601.11868), & Delta Regression Gating:** Dynamic live dual-suite testing (Fail-to-Pass + delta Pass-to-Pass) and repo-owned evaluation harnesses.
+- **LLMs Gaming Verifiers (Helff et al., Apr 2026, arXiv:2604.15149) & MutGen (IEEE TSE 2026, arXiv:2506.02954; replicability caveat arXiv:2607.22880):** Verifier-gaming countermeasures, SHA-256 test-integrity snapshots, and context-dependent mutation sensitivity.
 - **Harness Engineering (Barbaste et al., Sept 2026, arXiv:2609.00006; OpenAI Feb 2026) & Structured Tool/Patch Design:** Sandboxed composable shell + dedicated search/read/edit tools, portable anchored search/replace (`editblock`) contracts, and mechanical verification gates.
 - **BOAD (Xu et al., ICLR 2026, arXiv:2512.23631):** Hierarchical multi-agent orchestration (Lead Orchestrator -> Tactical Sub-Orchestrator -> Isolated Leaf Workers).
 - **Opera (Mei et al., Sept 2026, arXiv:2609.33987) & Generator-Evaluator Separation:** Blank-context adversarial review with executable reproduction hypotheses (replacing unconstrained peer-to-peer debate).

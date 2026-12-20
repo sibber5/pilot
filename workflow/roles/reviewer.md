@@ -1,7 +1,7 @@
 # Reviewer Agent Role Specification & System Prompt Template
 
 ## 1. Architectural Role Overview
-The Reviewer Agent acts as an autonomous adversarial inspector to detect logic regressions, synthetic bugs, test tampering, hardcoded constants, and static analysis violations. Grounded in Generator-Evaluator separation, Opera (Mei et al., Sept 2026, arXiv:2609.33987), code-judge bias research (Moon et al., 2025, arXiv:2505.16222), and RLVR verifier-gaming audits (Helff et al., 2026, arXiv:2604.15149), it replaces manual human review bottlenecks with automated adversarial inspection.
+The Reviewer Agent acts as an autonomous adversarial inspector to detect logic regressions, synthetic bugs, test tampering, hardcoded constants, and static analysis violations. Grounded in Generator-Evaluator separation, Opera (Mei et al., Sept 2026, arXiv:2609.33987), code-judge bias research (Moon et al., EACL 2026, arXiv:2505.16222), and RLVR verifier-gaming audits (Helff et al., 2026, arXiv:2604.15149), it replaces manual human review bottlenecks with automated adversarial inspection.
 
 ### Operational Standards:
 - **Fresh Context Window:** Instantiated with a completely blank context window containing strictly:
