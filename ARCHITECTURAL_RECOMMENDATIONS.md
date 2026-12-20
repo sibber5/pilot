@@ -2,7 +2,7 @@
 
 - **Target Component:** Automated Defect Verification & Resolution Harness Plugin (`pilot`)
 - **Document Status:** Open & Deferred Backlog (Reorganized `2026-12-20` — implemented items removed; see [`workflow.md`](./workflow.md) and [`docs/`](./docs/README.md) for active architecture)
-- **Grounding Literature:** [`docs/research_dossiers/`](./docs/research_dossiers/README.md) & [`docs/agent_architecture/`](./docs/agent_architecture/README.md) — Anthropic ([*Demystifying Evals for AI Agents*](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents), [*Harness Design for Long-Running Apps*](https://www.anthropic.com/engineering/harness-design-long-running-apps), [*Prompting Best Practices*](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)), OpenAI ([*Harness Engineering*](https://openai.com/index/harness-engineering/) Feb 2026, [*Evals*](https://developers.openai.com/api/docs/guides/evals)), and 2025–2026 literature (BOAD ICLR 2026, *Scaling Inference-Time Compute with Teams of Coding Agents* Oct 2026, *MutGen* arXiv:2506.02954 / IEEE TSE, *ReVeal* arXiv:2506.11442, *Agent-RLVR* arXiv:2506.11425, *LLMs Gaming Verifiers* arXiv:2604.15149)
+- **Grounding Literature:** [`docs/research_dossiers/`](./docs/research_dossiers/README.md) & [`docs/agent_architecture/`](./docs/agent_architecture/README.md) — Anthropic ([*Demystifying evals for AI agents*](https://www.anthropic.com/research/demystifying-evals-for-ai-agents), [*Harness design for long-running application development*](https://www.anthropic.com/research/harness-design-long-running-apps)), OpenAI ([*Harness Engineering*](https://openai.com/index/harness-engineering/) Feb 2026, [*Migrate from OpenAI Evals*](https://developers.openai.com/api/docs/guides/evals)), and 2026 literature (*BOAD* ICLR 2026, *Scaling Inference-Time Compute with Teams of Coding Agents* Oct 2026, *MutGen* IEEE TSE 2026 / arXiv:2506.02954, *LLMs Gaming Verifiers* arXiv:2604.15149, *Do Coverage and Mutation Scores of LLM-Generated Test Suites Correlate with Their Effectiveness?* arXiv:2607.22880)
 
 ---
 
@@ -43,8 +43,8 @@ This document tracks **only unimplemented, deferred, and optional** recommendati
 - [`workflow/protocols/safeguards_and_gates.md:15-45`](./workflow/protocols/safeguards_and_gates.md#L15-L45)
 
 #### Grounding Research
-- *LLMs Gaming Verifiers: RLVR can Lead to Reward Hacking* (Helff et al., April 2026, [arXiv:2604.15149](https://arxiv.org/abs/2604.15149)); *ReVeal: Self-Evolving Code Agents via Reliable Self-Verification* (Jin et al., June 2025, [arXiv:2506.11442](https://arxiv.org/abs/2506.11442)); *MutGen: Mutation-Guided Unit Test Generation with a Large Language Model* (Wang et al., 2025/2026, [arXiv:2506.02954](https://arxiv.org/abs/2506.02954) / IEEE TSE); *Agent-RLVR* (Da et al., June 2025, [arXiv:2506.11425](https://arxiv.org/abs/2506.11425))
-- OpenAI [*Harness Engineering*](https://openai.com/index/harness-engineering/) (mechanical sensors returning actionable `stderr`); Anthropic [*Demystifying Evals for AI Agents*](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents); [`docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md`](./docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md)
+- *LLMs Gaming Verifiers: RLVR can Lead to Reward Hacking* (Helff et al., April 2026, [arXiv:2604.15149](https://arxiv.org/abs/2604.15149)); *MutGen: Mutation-Guided Unit Test Generation with a Large Language Model* (Wang et al., IEEE TSE 2026, [arXiv:2506.02954](https://arxiv.org/abs/2506.02954)); *Do Coverage and Mutation Scores of LLM-Generated Test Suites Correlate with Their Effectiveness? (Replicability Study)* (Zhao, Zhou, & Cohen, July 2026, [arXiv:2607.22880](https://arxiv.org/abs/2607.22880) — mutation scores provide comparative signal in regression-style settings on presumed-clean code, not standalone proof of real-bug exposure on already-buggy code)
+- OpenAI [*Harness Engineering*](https://openai.com/index/harness-engineering/) (mechanical sensors returning actionable `stderr`); Anthropic [*Demystifying evals for AI agents*](https://www.anthropic.com/research/demystifying-evals-for-ai-agents); [`docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md`](./docs/research_dossiers/verification/mutation_and_coverage_guided_testing_coverup_repoexec.md)
 
 #### Architectural Problem
 In zero-test codebases ([`workflow.md:18-20`](./workflow.md#L18-L20)), standalone reproduction scripts (`.agent_harness/reproduce_<finding_id>.<ext>`) are currently guarded only by prompt-level `<harness_authoring_invariants>` rather than deterministic mutation-sensitivity execution. A subtle vacuous script can still pass Gate 2 without proving sensitivity to the patched defect.
@@ -66,7 +66,7 @@ In zero-test codebases ([`workflow.md:18-20`](./workflow.md#L18-L20)), standalon
 
 #### Grounding Research
 - BOAD (Xu et al., ICLR 2026, [arXiv:2512.23631](https://arxiv.org/abs/2512.23631)); *Scaling Inference-Time Compute with Teams of Coding Agents* (Samway et al., Oct 2026, [arXiv:2610.17471](https://arxiv.org/abs/2610.17471)); [`docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md`](./docs/research_dossiers/orchestration/hierarchical_orchestration_boad_magentic_one.md)
-- Anthropic [*Harness Design for Long-Running Apps*](https://www.anthropic.com/engineering/harness-design-long-running-apps) (match compute to complexity; avoid unnecessary scaffolding)
+- Anthropic [*Harness design for long-running application development*](https://www.anthropic.com/research/harness-design-long-running-apps) (match compute to complexity; avoid unnecessary scaffolding)
 
 #### Architectural Problem
 Current pool-sizing formulas respond only to repository geometry and candidate counts:
@@ -94,7 +94,7 @@ In long-running or budget-constrained runs, fanning out 4 concurrent workers wit
 - [`docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md`](./docs/research_dossiers/evaluation/llm_as_a_judge_biases_and_adversarial_review.md)
 
 #### Grounding Research
-- Anthropic [*Demystifying Evals for AI Agents*](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) (3-grader blend & mandatory raw transcript inspection); OpenAI [*Evals*](https://developers.openai.com/api/docs/guides/evals) (code-native repo-owned evals & trace grading)
+- Anthropic [*Demystifying evals for AI agents*](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) (3-grader blend & mandatory raw transcript inspection); OpenAI [*Migrate from OpenAI Evals*](https://developers.openai.com/api/docs/guides/evals) (legacy hosted Evals shut down Nov 30, 2026 → code-native/open-source evals such as Promptfoo & Agents SDK tracing)
 
 #### Architectural Problem & Proposed Scope
 Aggregate exit codes and final judge verdicts can conceal reward hacking, shortcutting, or systematic judge drift. Define a lightweight retention convention for raw Gate 2 execution transcripts and Gate 4 review transcripts to enable periodic human spot-check audits alongside automated gates, without bloating `.workflow_state.json`.
