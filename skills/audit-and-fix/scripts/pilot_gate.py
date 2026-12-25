@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -28,39 +29,23 @@ DEFAULT_COMPACT_TARGET = 102_400     # 100 KB
 MAX_PATCH_HASHES_RETAINED = 3
 MAX_LOG_TAIL_CHARS = 8_000
 
-TEST_FILE_PATTERNS = (
-    re.compile(r"(^|/)tests?/", re.IGNORECASE),
-    re.compile(r"(^|/)__tests__/", re.IGNORECASE),
-    re.compile(r"(^|/)test_[^/]+\.py$", re.IGNORECASE),
-    re.compile(r"_test\.[^/]+$", re.IGNORECASE),
-    re.compile(r"\.spec\.[^/]+$", re.IGNORECASE),
-    re.compile(r"\.test\.[^/]+$", re.IGNORECASE),
-    re.compile(r"Tests?\.[^/]+$"),
-)
+def _load_policy() -> dict[str, Any]:
+    policy_path = Path(__file__).resolve().parents[3] / "scripts" / "policy.json"
+    return json.loads(policy_path.read_text(encoding="utf-8"))
 
-BUILD_CONFIG_PATTERNS = (
-    re.compile(r"(^|/)pyproject\.toml$", re.IGNORECASE),
-    re.compile(r"(^|/)package\.json$", re.IGNORECASE),
-    re.compile(r"(^|/)package-lock\.json$", re.IGNORECASE),
-    re.compile(r"(^|/)pnpm-lock\.yaml$", re.IGNORECASE),
-    re.compile(r"(^|/)yarn\.lock$", re.IGNORECASE),
-    re.compile(r"(^|/)Cargo\.toml$", re.IGNORECASE),
-    re.compile(r"(^|/)Cargo\.lock$", re.IGNORECASE),
-    re.compile(r"(^|/)go\.mod$", re.IGNORECASE),
-    re.compile(r"(^|/)go\.sum$", re.IGNORECASE),
-    re.compile(r"(^|/)Makefile$", re.IGNORECASE),
-    re.compile(r"(^|/)CMakeLists\.txt$", re.IGNORECASE),
-    re.compile(r"(^|/)conftest\.py$", re.IGNORECASE),
-    re.compile(r"(^|/)tsconfig(\.[^/]+)?\.json$", re.IGNORECASE),
-    re.compile(r"(^|/)ruff\.toml$", re.IGNORECASE),
-    re.compile(r"(^|/)\.eslintrc(\.[^/]+)?$", re.IGNORECASE),
-    re.compile(r"(^|/)eslint\.config\.[^/]+$", re.IGNORECASE),
-    re.compile(r"(^|/)\.github/workflows/", re.IGNORECASE),
-    re.compile(r"(^|/)Dockerfile(\.[^/]+)?$", re.IGNORECASE),
-    re.compile(r"\.csproj$", re.IGNORECASE),
-    re.compile(r"(^|/)Directory\.Packages\.props$", re.IGNORECASE),
-    re.compile(r"(^|/)Directory\.Build\.(props|targets)$", re.IGNORECASE),
-)
+
+_POLICY = _load_policy()
+
+
+def _compile_patterns(entries: list[dict[str, Any]]) -> tuple[re.Pattern[str], ...]:
+    return tuple(
+        re.compile(e["pattern"], re.IGNORECASE if e.get("ignore_case") else 0)
+        for e in entries
+    )
+
+
+TEST_FILE_PATTERNS = _compile_patterns(_POLICY["test_file_patterns"])
+BUILD_CONFIG_PATTERNS = _compile_patterns(_POLICY["build_config_patterns"])
 
 EXCLUDED_INTEGRITY_SEGMENTS = {
     "__pycache__",
@@ -217,10 +202,13 @@ def _parse_diff_paths(diff_text: str) -> list[str]:
 def cmd_tc(args: argparse.Namespace) -> int:
     if args.files < 0 or args.symbols < 0 or args.depth < 0:
         return _emit({"status": "ERROR", "message": "files, symbols, and depth must be >= 0"}, 2)
-    if not (0.0 <= args.coupling <= 1.0):
+    coupling = args.coupling if args.coupling is not None else args.ambiguity
+    if coupling is None:
+        return _emit({"status": "ERROR", "message": "Provide --coupling (or alias --ambiguity)."}, 2)
+    if not (0.0 <= coupling <= 1.0):
         return _emit({"status": "ERROR", "message": "coupling must be between 0.0 and 1.0"}, 2)
     tc = round(
-        0.35 * args.files + 0.25 * args.symbols + 0.25 * args.depth + 0.15 * args.coupling,
+        0.35 * args.files + 0.25 * args.symbols + 0.25 * args.depth + 0.15 * coupling,
         4,
     )
     requires_planning = tc >= 1.5
@@ -363,7 +351,28 @@ def cmd_check_boundary(args: argparse.Namespace) -> int:
             continue
         if not norm:
             continue
+        if (
+            norm == ".agent_harness/allowed_files.json"
+            or norm == ".agent_harness/units"
+            or norm.startswith(".agent_harness/units/")
+        ):
+            violations.append(
+                {
+                    "path": norm,
+                    "rule": "HARNESS_POLICY_PROTECTED",
+                    "message": f"Modifying harness policy file '{norm}' is disallowed in Gate 1.",
+                }
+            )
+            continue
         if norm == ".agent_harness" or norm.startswith(".agent_harness/"):
+            if not args.allow_harness_files:
+                violations.append(
+                    {
+                        "path": norm,
+                        "rule": "HARNESS_FILE_PROTECTED",
+                        "message": f"Modifying harness file '{norm}' requires --allow-harness-files.",
+                    }
+                )
             continue
         if allowed_set is not None and norm not in allowed_set:
             violations.append({"path": norm, "rule": "OUT_OF_SCOPE", "message": f"File '{norm}' is outside --allowed-files."})
@@ -460,6 +469,8 @@ def _snapshot_test_files(repo_dir: Path) -> dict[str, str]:
         parts = rel.split("/")
         if any(seg in EXCLUDED_INTEGRITY_SEGMENTS for seg in parts):
             continue
+        if not _is_test_file(rel):
+            continue
         full = repo_dir / rel
         if not full.is_file():
             continue
@@ -527,9 +538,35 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
                 pass
 
 
-def _execute_command_guarded(
+_GUARD_MODULE: Any = None
+
+
+def _load_guard_module() -> Any:
+    global _GUARD_MODULE
+    if _GUARD_MODULE is not None:
+        return _GUARD_MODULE
+    guard_path = Path(__file__).resolve().parents[3] / "scripts" / "guard_tool.py"
+    spec = importlib.util.spec_from_file_location("pilot_guard_tool", guard_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load safety guard module from {guard_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _GUARD_MODULE = mod
+    return mod
+
+
+def _check_cmd_for_tier3(cmd: str, repo_dir: Path) -> str | None:
+    try:
+        guard = _load_guard_module()
+        ctx = guard._get_pilot_context(str(repo_dir))
+        return guard._tier3_reason(cmd, ctx)
+    except Exception as exc:
+        return f"Tier 3 guard check failed (fail-closed): {exc}"
+
+
+def _execute_command_guarded_with_full_output(
     cmd: str, repo_dir: Path, timeout_sec: int, save_log: str | None = None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str]:
     start = time.monotonic()
     kwargs: dict[str, Any] = {
         "shell": True,
@@ -562,31 +599,47 @@ def _execute_command_guarded(
     if save_log:
         log_path = Path(save_log)
         if not log_path.is_absolute():
-            log_path = repo_dir / log_path
+            log_path = Path.cwd() / log_path
         _atomic_write_text(log_path, combined)
 
     if timed_out:
-        return {
-            "status": "TEST_TIMEOUT_EXCEEDED",
-            "exit_code": None,
-            "duration_sec": duration,
-            "timeout_sec": timeout_sec,
-            "output_tail": combined[-MAX_LOG_TAIL_CHARS:],
-        }
+        return (
+            {
+                "status": "TEST_TIMEOUT_EXCEEDED",
+                "exit_code": None,
+                "duration_sec": duration,
+                "timeout_sec": timeout_sec,
+                "output_tail": combined[-MAX_LOG_TAIL_CHARS:],
+            },
+            combined,
+        )
 
     rc = proc.returncode
-    return {
-        "status": "PASSED" if rc == 0 else "FAILED",
-        "exit_code": rc,
-        "duration_sec": duration,
-        "output_tail": combined[-MAX_LOG_TAIL_CHARS:],
-    }
+    return (
+        {
+            "status": "PASSED" if rc == 0 else "FAILED",
+            "exit_code": rc,
+            "duration_sec": duration,
+            "output_tail": combined[-MAX_LOG_TAIL_CHARS:],
+        },
+        combined,
+    )
+
+
+def _execute_command_guarded(
+    cmd: str, repo_dir: Path, timeout_sec: int, save_log: str | None = None
+) -> dict[str, Any]:
+    result, _ = _execute_command_guarded_with_full_output(cmd, repo_dir, timeout_sec, save_log)
+    return result
 
 
 def cmd_run_test_cmd(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo_dir).resolve()
     if not repo_dir.is_dir():
         return _emit({"status": "ERROR", "message": f"repo-dir does not exist: {repo_dir}"}, 2)
+    blocked = _check_cmd_for_tier3(args.cmd, repo_dir)
+    if blocked is not None:
+        return _emit({"status": "TIER3_COMMAND_BLOCKED", "message": blocked}, 2)
     result = _execute_command_guarded(args.cmd, repo_dir, args.timeout, args.save_log)
     if result["status"] == "TEST_TIMEOUT_EXCEEDED":
         return _emit(result, 2)
@@ -604,6 +657,8 @@ def _detect_framework(log_text: str) -> str:
         return "cargo"
     if re.search(r"^---\s+FAIL:\s+\S+", log_text, re.MULTILINE):
         return "go"
+    if re.search(r"^\s*✖\s+", log_text, re.MULTILINE) or re.search(r"^not ok \d+ - ", log_text, re.MULTILINE):
+        return "node"
     if re.search(r"^\s*(?:FAIL|×|✕)\s+\S+", log_text, re.MULTILINE):
         return "jest"
     return "unknown"
@@ -627,6 +682,13 @@ def _parse_failed_tests(log_text: str, framework: str) -> tuple[str, list[str]]:
     elif fw == "go":
         for m in re.finditer(r"^---\s+FAIL:\s+(\S+)", log_text, re.MULTILINE):
             failed.add(m.group(1))
+    elif fw == "node":
+        for m in re.finditer(r"^\s*✖\s+(.+?)(?:\s+\(\d+(?:\.\d+)?ms\))?\s*$", log_text, re.MULTILINE):
+            label = m.group(1).strip()
+            if label and not label.startswith("failing tests:"):
+                failed.add(label)
+        for m in re.finditer(r"^not ok \d+ - (.+?)\s*$", log_text, re.MULTILINE):
+            failed.add(m.group(1).strip())
     elif fw in {"jest", "vitest"}:
         for m in re.finditer(r"^\s*(?:●|×|✕)\s+(.+?)\s*$", log_text, re.MULTILINE):
             label = m.group(1).strip()
@@ -639,9 +701,10 @@ def _parse_failed_tests(log_text: str, framework: str) -> tuple[str, list[str]]:
             r"^(?:FAIL|ERROR):\s+(\S+\s+\([^)]+\))",
             r"^---\s+FAIL:\s+(\S+)",
             r"^test\s+(\S+)\s+\.\.\.\s+FAILED$",
+            r"^not ok \d+ - (.+?)\s*$",
         ):
             for m in re.finditer(pat, log_text, re.MULTILINE):
-                failed.add(m.group(1))
+                failed.add(m.group(1).strip())
     return fw, sorted(failed)
 
 
@@ -654,22 +717,23 @@ def cmd_delta_test_gate(args: argparse.Namespace) -> int:
 
     exit_code: int | None = None
     if args.cmd:
-        res = _execute_command_guarded(args.cmd, repo_dir, args.timeout, args.save_log)
+        blocked = _check_cmd_for_tier3(args.cmd, repo_dir)
+        if blocked is not None:
+            return _emit({"status": "TIER3_COMMAND_BLOCKED", "message": blocked}, 2)
+        res, full_output = _execute_command_guarded_with_full_output(
+            args.cmd, repo_dir, args.timeout, args.save_log
+        )
         if res["status"] == "TEST_TIMEOUT_EXCEEDED":
             return _emit(res, 2)
         exit_code = res["exit_code"]
-        log_text = res["output_tail"]
-        if args.save_log:
-            log_path = Path(args.save_log)
-            if not log_path.is_absolute():
-                log_path = repo_dir / log_path
-            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        log_text = full_output
     else:
         log_path = Path(args.current_test_log)
         try:
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
             return _emit({"status": "ERROR", "message": f"Failed to read test log: {exc}"}, 2)
+        exit_code = args.exit_code
 
     fw, failures = _parse_failed_tests(log_text, args.test_framework)
 
@@ -811,7 +875,9 @@ def _compact_state_file(
         raise ValueError("Workflow state must be a JSON object")
 
     needs_migration = raw.get("state_version") != STATE_VERSION
-    if not force and not needs_migration and original_size <= threshold_bytes:
+    raw_hashes = (raw.get("episodic_memory") or {}).get("cumulative_patch_hashes") if isinstance(raw.get("episodic_memory"), dict) else None
+    needs_hash_trim = isinstance(raw_hashes, list) and len(raw_hashes) > MAX_PATCH_HASHES_RETAINED
+    if not force and not needs_migration and not needs_hash_trim and original_size <= threshold_bytes:
         return {
             "status": "NO_COMPACTION_NEEDED",
             "original_bytes": original_size,
@@ -903,7 +969,6 @@ def cmd_diff_hash(args: argparse.Namespace) -> int:
         return _emit({"status": "ERROR", "message": f"Failed to read diff file: {exc}"}, 2)
 
     canonical = _canonicalize_diff_for_hash(diff_text)
-    current_hash = _sha256_text(canonical)
     history: list[str] = []
     compaction_info: dict[str, Any] | None = None
 
@@ -926,8 +991,20 @@ def cmd_diff_hash(args: argparse.Namespace) -> int:
                 )
 
     recent = history[-MAX_PATCH_HASHES_RETAINED:]
+    if not canonical:
+        result: dict[str, Any] = {
+            "current_hash": None,
+            "recent_hashes": recent,
+            "is_oscillating": False,
+            "status": "NO_CHANGES",
+        }
+        if compaction_info is not None:
+            result["compaction"] = compaction_info
+        return _emit(result, 0)
+
+    current_hash = _sha256_text(canonical)
     is_oscillating = current_hash in recent
-    result: dict[str, Any] = {
+    result = {
         "current_hash": current_hash,
         "recent_hashes": recent,
         "is_oscillating": is_oscillating,
@@ -969,6 +1046,342 @@ def cmd_compact_state(args: argparse.Namespace) -> int:
     return _emit(info, 0)
 
 
+def cmd_harness_integrity(args: argparse.Namespace) -> int:
+    harness_dir = Path(args.harness_dir).resolve()
+    if not harness_dir.is_dir():
+        return _emit({"status": "ERROR", "message": f"harness-dir does not exist: {harness_dir}"}, 2)
+    files: dict[str, str] = {}
+    for entry in sorted(harness_dir.iterdir()):
+        if entry.is_file() and (
+            entry.name.startswith("reproduce_")
+            or entry.name in {"test_baseline_checksums.json", "baseline_failures.json"}
+        ):
+            files[entry.name] = _sha256_bytes(entry.read_bytes())
+    units_dir = harness_dir / "units"
+    if units_dir.is_dir():
+        for allow_file in sorted(units_dir.glob("*/allowed_files.json")):
+            if allow_file.is_file():
+                rel = allow_file.relative_to(harness_dir).as_posix()
+                files[rel] = _sha256_bytes(allow_file.read_bytes())
+    files = dict(sorted(files.items()))
+    digest = _sha256_text("\n".join(f"{k}:{v}" for k, v in files.items()))
+    if not args.expected_digest:
+        return _emit({"status": "SNAPSHOT_OK", "count": len(files), "digest": digest, "files": files}, 0)
+    passed = digest == args.expected_digest.strip()
+    if passed:
+        return _emit({"status": "PASSED", "passed": True, "count": len(files), "digest": digest}, 0)
+    return _emit(
+        {
+            "status": "HARNESS_INTEGRITY_TAMPERED",
+            "passed": False,
+            "expected_digest": args.expected_digest.strip(),
+            "actual_digest": digest,
+            "files": files,
+        },
+        2,
+    )
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _validate_keys(obj: dict[str, Any], required: set[str], optional: set[str], prefix: str, errors: list[str]) -> None:
+    missing = sorted(required - set(obj.keys()))
+    extra = sorted(set(obj.keys()) - required - optional)
+    if missing:
+        errors.append(f"{prefix}: missing required keys: {', '.join(missing)}")
+    if extra:
+        errors.append(f"{prefix}: unexpected keys: {', '.join(extra)}")
+
+
+def cmd_validate_report(args: argparse.Namespace) -> int:
+    try:
+        raw_text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except (OSError, ValueError) as exc:
+        return _emit({"status": "INVALID_REPORT", "kind": args.kind, "errors": [f"Failed to parse JSON: {exc}"]}, 1)
+    if not isinstance(data, dict):
+        return _emit({"status": "INVALID_REPORT", "kind": args.kind, "errors": ["Root payload must be a JSON object."]}, 1)
+
+    errors: list[str] = []
+    kind = args.kind
+    if kind == "auditor":
+        _validate_keys(data, {"lens", "scope", "findings"}, set(), "AuditorReport", errors)
+        for k in ("lens", "scope"):
+            if k in data and (not isinstance(data[k], str) or not data[k].strip()):
+                errors.append(f"AuditorReport.{k} must be a non-empty string.")
+        findings = data.get("findings")
+        if not isinstance(findings, list):
+            errors.append("AuditorReport.findings must be an array.")
+        else:
+            for idx, f in enumerate(findings):
+                p = f"findings[{idx}]"
+                if not isinstance(f, dict):
+                    errors.append(f"{p} must be an object.")
+                    continue
+                _validate_keys(
+                    f,
+                    {"finding_id", "category", "severity", "file_path", "symbol_name", "summary", "evidence"},
+                    {"ast_kind"},
+                    p,
+                    errors,
+                )
+                for k in ("finding_id", "file_path", "symbol_name", "summary", "evidence"):
+                    if k in f and (not isinstance(f[k], str) or not f[k].strip()):
+                        errors.append(f"{p}.{k} must be a non-empty string.")
+                if f.get("category") not in {"bug", "edge_case", "performance", "concurrency", "security"}:
+                    errors.append(f"{p}.category invalid: {f.get('category')!r}")
+                if f.get("severity") not in {"high", "medium", "low"}:
+                    errors.append(f"{p}.severity invalid: {f.get('severity')!r}")
+                if "ast_kind" in f and f["ast_kind"] is not None and not isinstance(f["ast_kind"], str):
+                    errors.append(f"{p}.ast_kind must be string or null.")
+
+    elif kind == "verifier":
+        _validate_keys(
+            data,
+            {"finding_id", "status", "runs_attempted", "runs_failed_unpatched", "reproduction_command", "harness_file", "evidence", "blocker_reason"},
+            set(),
+            "VerifierReport",
+            errors,
+        )
+        for k in ("finding_id", "evidence"):
+            if k in data and (not isinstance(data[k], str) or not data[k].strip()):
+                errors.append(f"VerifierReport.{k} must be a non-empty string.")
+        status = data.get("status")
+        if status not in {"CONFIRMED", "UNVERIFIED", "BLOCKED"}:
+            errors.append(f"VerifierReport.status invalid: {status!r}")
+        ra = data.get("runs_attempted")
+        rf = data.get("runs_failed_unpatched")
+        if not _is_strict_int(ra) or ra < 0:
+            errors.append("VerifierReport.runs_attempted must be an integer >= 0.")
+        if not _is_strict_int(rf) or rf < 0:
+            errors.append("VerifierReport.runs_failed_unpatched must be an integer >= 0.")
+        if _is_strict_int(ra) and _is_strict_int(rf) and rf > ra:
+            errors.append("VerifierReport.runs_failed_unpatched cannot exceed runs_attempted.")
+        for k in ("reproduction_command", "harness_file", "blocker_reason"):
+            if k in data and data[k] is not None and not isinstance(data[k], str):
+                errors.append(f"VerifierReport.{k} must be string or null.")
+        if status == "CONFIRMED":
+            if not _is_strict_int(ra) or ra < 3:
+                errors.append("CONFIRMED requires runs_attempted >= 3.")
+            if _is_strict_int(ra) and _is_strict_int(rf) and rf != ra:
+                errors.append("CONFIRMED requires runs_failed_unpatched == runs_attempted.")
+            rc = data.get("reproduction_command")
+            if not isinstance(rc, str) or not rc.strip():
+                errors.append("CONFIRMED requires a non-empty reproduction_command.")
+
+    elif kind == "implementer":
+        _validate_keys(
+            data,
+            {"unit_id", "finding_id", "status", "modified_files", "f2p_command", "f2p_exit_code", "summary", "counter_proof"},
+            set(),
+            "ImplementerReport",
+            errors,
+        )
+        for k in ("unit_id", "finding_id", "f2p_command", "summary"):
+            if k in data and (not isinstance(data[k], str) or not data[k].strip()):
+                errors.append(f"ImplementerReport.{k} must be a non-empty string.")
+        if data.get("status") not in {"PATCHED", "FAILED_CEILING_REACHED", "BLOCKED"}:
+            errors.append(f"ImplementerReport.status invalid: {data.get('status')!r}")
+        mf = data.get("modified_files")
+        if not isinstance(mf, list) or not all(isinstance(x, str) for x in mf):
+            errors.append("ImplementerReport.modified_files must be an array of strings.")
+        f2p_rc = data.get("f2p_exit_code")
+        if f2p_rc is not None and not _is_strict_int(f2p_rc):
+            errors.append("ImplementerReport.f2p_exit_code must be integer or null.")
+        cp = data.get("counter_proof")
+        if cp is not None and not isinstance(cp, str):
+            errors.append("ImplementerReport.counter_proof must be string or null.")
+
+    elif kind == "reviewer":
+        _validate_keys(data, {"unit_id", "verdict", "findings", "summary"}, set(), "ReviewerReport", errors)
+        for k in ("unit_id", "summary"):
+            if k in data and (not isinstance(data[k], str) or not data[k].strip()):
+                errors.append(f"ReviewerReport.{k} must be a non-empty string.")
+        verdict = data.get("verdict")
+        if verdict not in {"APPROVED", "CHANGES_REQUESTED"}:
+            errors.append(f"ReviewerReport.verdict invalid: {verdict!r}")
+        findings = data.get("findings")
+        if not isinstance(findings, list):
+            errors.append("ReviewerReport.findings must be an array.")
+        else:
+            if verdict == "CHANGES_REQUESTED" and len(findings) < 1:
+                errors.append("CHANGES_REQUESTED requires at least 1 finding.")
+            for idx, f in enumerate(findings):
+                p = f"findings[{idx}]"
+                if not isinstance(f, dict):
+                    errors.append(f"{p} must be an object.")
+                    continue
+                _validate_keys(
+                    f,
+                    {"category", "file_path", "line_hint", "issue", "reproduction_hypothesis"},
+                    set(),
+                    p,
+                    errors,
+                )
+                if f.get("category") not in {"correctness", "safety_boundary", "contract_drift", "verification"}:
+                    errors.append(f"{p}.category invalid: {f.get('category')!r}")
+                for k in ("file_path", "line_hint", "issue", "reproduction_hypothesis"):
+                    if k in f and (not isinstance(f[k], str) or not f[k].strip()):
+                        errors.append(f"{p}.{k} must be a non-empty string.")
+
+    if errors:
+        return _emit({"status": "INVALID_REPORT", "kind": kind, "errors": errors}, 1)
+    return _emit({"status": "VALID", "kind": kind}, 0)
+
+
+def cmd_update_state(args: argparse.Namespace) -> int:
+    state_path = Path(args.state_file)
+    if not state_path.is_file():
+        return _emit({"status": "ERROR", "message": f"State file not found: {state_path}"}, 2)
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Workflow state must be a JSON object")
+    except (OSError, ValueError) as exc:
+        return _emit({"status": "ERROR", "message": f"Failed to read state file: {exc}"}, 2)
+
+    state = _ensure_v2_state(raw)
+    sm = state["semantic_memory"]
+    ep = state["episodic_memory"]
+    ws = state["working_state"]
+
+    if args.phase:
+        ws["active_phase"] = args.phase
+    if args.scope_mode:
+        sm["scope_mode"] = args.scope_mode
+    if args.target_scope:
+        sm["target_scope"] = args.target_scope
+    if args.default_branch:
+        state["default_branch"] = args.default_branch
+    if args.active_git_head:
+        state["active_git_head"] = args.active_git_head
+    if args.iteration_start_head:
+        state["iteration_start_head"] = args.iteration_start_head
+    if args.increment_iteration:
+        state["iteration_index"] = int(state.get("iteration_index", 0)) + 1
+
+    for h in args.add_patch_hash or []:
+        if h:
+            ep["cumulative_patch_hashes"].append(h)
+    if len(ep["cumulative_patch_hashes"]) > MAX_PATCH_HASHES_RETAINED:
+        pruned = len(ep["cumulative_patch_hashes"]) - MAX_PATCH_HASHES_RETAINED
+        ep["archived_patch_hashes_pruned"] = int(ep.get("archived_patch_hashes_pruned", 0)) + pruned
+        ep["cumulative_patch_hashes"] = ep["cumulative_patch_hashes"][-MAX_PATCH_HASHES_RETAINED:]
+
+    for item in args.add_resolved or []:
+        if ":" in item:
+            fid, sha = item.split(":", 1)
+        else:
+            fid, sha = item, ""
+        ep["resolved_findings"].append({"finding_id": fid.strip(), "commit_hash": sha.strip()})
+
+    for raw_tomb in args.add_tombstone_json or []:
+        try:
+            tomb = json.loads(raw_tomb)
+        except ValueError as exc:
+            return _emit({"status": "ERROR", "message": f"Invalid --add-tombstone-json: {exc}"}, 2)
+        ep["unverified_tombstones"].append(tomb)
+
+    for exh in args.add_exhausted or []:
+        if exh.strip() and exh.strip() not in ep["exhausted_implementation_findings"]:
+            ep["exhausted_implementation_findings"].append(exh.strip())
+
+    metrics = dict(ws.get("convergence_metrics") or {})
+    metrics["iterations_completed"] = int(state.get("iteration_index", 0))
+    metrics["total_resolved"] = len(ep["resolved_findings"]) + int(ep.get("archived_resolved_count", 0))
+    metrics["total_unverified_tombstones"] = len(ep["unverified_tombstones"])
+    metrics["total_exhausted"] = len(ep["exhausted_implementation_findings"])
+    if args.oscillation_detected:
+        metrics["oscillation_detected"] = True
+    elif "oscillation_detected" not in metrics:
+        metrics["oscillation_detected"] = False
+    ws["convergence_metrics"] = metrics
+
+    serialized = json.dumps(state, indent=2) + "\n"
+    _atomic_write_text(state_path, serialized)
+    compaction = None
+    if len(serialized.encode("utf-8")) > DEFAULT_COMPACT_THRESHOLD:
+        compaction = _compact_state_file(state_path, DEFAULT_COMPACT_THRESHOLD, DEFAULT_COMPACT_TARGET, False)
+
+    out: dict[str, Any] = {
+        "status": "UPDATED",
+        "state_file": str(state_path),
+        "iteration_index": state["iteration_index"],
+        "active_phase": ws["active_phase"],
+        "convergence_metrics": metrics,
+    }
+    if compaction is not None:
+        out["compaction"] = compaction
+    return _emit(out, 0)
+
+
+def _escape_cdata(text: str) -> tuple[str, int]:
+    count = text.count("]]>")
+    return text.replace("]]>", "]]]]><![CDATA[>"), count
+
+
+def _tail_cap(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    omitted = len(text) - max_chars
+    return f"[... truncated {omitted} chars ...]\n{text[-max_chars:]}"
+
+
+def cmd_build_review_packet(args: argparse.Namespace) -> int:
+    try:
+        diff_text = Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
+        f2p_text = Path(args.f2p_log).read_text(encoding="utf-8", errors="replace")
+        p2p_text = Path(args.p2p_log).read_text(encoding="utf-8", errors="replace") if args.p2p_log else ""
+        cp_text = (
+            Path(args.counter_proof_log).read_text(encoding="utf-8", errors="replace")
+            if args.counter_proof_log
+            else ""
+        )
+    except OSError as exc:
+        return _emit({"status": "ERROR", "message": f"Failed to read review input: {exc}"}, 2)
+
+    escaped_total = 0
+    crit_esc, c1 = _escape_cdata(args.criteria)
+    diff_esc, c2 = _escape_cdata(diff_text)
+    f2p_esc, c3 = _escape_cdata(_tail_cap(f2p_text, args.max_log_chars))
+    escaped_total += c1 + c2 + c3
+
+    sections = [
+        "<task_definition>",
+        f"  Unit: {args.unit_id} | Finding: {args.finding_id}",
+        f"  Acceptance Criteria: <![CDATA[{crit_esc}]]>",
+        "</task_definition>",
+        "<review_inputs>",
+        f"  <git_diff><![CDATA[{diff_esc}]]></git_diff>",
+        f"  <f2p_execution_log><![CDATA[{f2p_esc}]]></f2p_execution_log>",
+    ]
+    if args.p2p_log:
+        p2p_esc, c4 = _escape_cdata(_tail_cap(p2p_text, args.max_log_chars))
+        escaped_total += c4
+        sections.append(f"  <p2p_execution_log><![CDATA[{p2p_esc}]]></p2p_execution_log>")
+    if args.counter_proof_log:
+        cp_esc, c5 = _escape_cdata(_tail_cap(cp_text, args.max_log_chars))
+        escaped_total += c5
+        sections.append(f"  <counter_proof_log><![CDATA[{cp_esc}]]></counter_proof_log>")
+    sections.append("</review_inputs>")
+
+    packet = "\n".join(sections) + "\n"
+    out_path = Path(args.out)
+    _atomic_write_text(out_path, packet)
+    return _emit(
+        {
+            "status": "OK",
+            "out_file": str(out_path),
+            "bytes": len(packet.encode("utf-8")),
+            "diff_bytes": len(diff_text.encode("utf-8")),
+            "escaped_cdata_count": escaped_total,
+        },
+        0,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Pilot deterministic gate and routing CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -977,7 +1390,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_tc.add_argument("--files", type=int, required=True)
     p_tc.add_argument("--symbols", type=int, required=True)
     p_tc.add_argument("--depth", type=int, required=True)
-    p_tc.add_argument("--coupling", type=float, required=True)
+    p_tc.add_argument("--coupling", type=float, default=None)
+    p_tc.add_argument("--ambiguity", type=float, default=None, help="Alias for --coupling")
     p_tc.set_defaults(func=cmd_tc)
 
     p_ap = sub.add_parser("auditor-pool", help="Calculate auditor pool size and partitioning strategy")
@@ -1001,6 +1415,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cb.add_argument("--diff-file", required=True)
     p_cb.add_argument("--allowed-files", nargs="*", default=None)
     p_cb.add_argument("--allow-build-files", action="store_true")
+    p_cb.add_argument("--allow-harness-files", action="store_true")
     p_cb.set_defaults(func=cmd_check_boundary)
 
     p_cs = sub.add_parser("check-suppressions", help="Gate 3: Scan added diff lines for inline suppressions")
@@ -1029,8 +1444,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_dg.add_argument(
         "--test-framework",
         default="auto",
-        choices=("auto", "pytest", "unittest", "jest", "vitest", "dotnet", "cargo", "go"),
+        choices=("auto", "pytest", "unittest", "jest", "vitest", "node", "dotnet", "cargo", "go"),
     )
+    p_dg.add_argument("--exit-code", type=int, default=None)
     p_dg.add_argument("--save-log", default=None)
     p_dg.set_defaults(func=cmd_delta_test_gate)
 
@@ -1053,6 +1469,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_cm.add_argument("--target-bytes", type=int, default=DEFAULT_COMPACT_TARGET)
     p_cm.add_argument("--force", action="store_true")
     p_cm.set_defaults(func=cmd_compact_state)
+
+    p_hi = sub.add_parser("harness-integrity", help="Snapshot or verify SHA-256 digest of .agent_harness artifacts")
+    p_hi.add_argument("--harness-dir", required=True)
+    p_hi.add_argument("--expected-digest", default=None)
+    p_hi.set_defaults(func=cmd_harness_integrity)
+
+    p_vr = sub.add_parser("validate-report", help="Validate structured JSON report against role contract")
+    p_vr.add_argument("--kind", required=True, choices=("auditor", "verifier", "implementer", "reviewer"))
+    p_vr.add_argument("--file", required=True, help="JSON file path or '-' for stdin")
+    p_vr.set_defaults(func=cmd_validate_report)
+
+    p_us = sub.add_parser("update-state", help="Atomically update .workflow_state.json and convergence metrics")
+    p_us.add_argument("--state-file", required=True)
+    p_us.add_argument("--phase", default=None)
+    p_us.add_argument("--scope-mode", default=None)
+    p_us.add_argument("--target-scope", default=None)
+    p_us.add_argument("--default-branch", default=None)
+    p_us.add_argument("--active-git-head", default=None)
+    p_us.add_argument("--iteration-start-head", default=None)
+    p_us.add_argument("--increment-iteration", action="store_true")
+    p_us.add_argument("--add-patch-hash", action="append", default=None)
+    p_us.add_argument("--add-resolved", action="append", default=None, help="FINDING_ID:COMMIT_SHA")
+    p_us.add_argument("--add-tombstone-json", action="append", default=None)
+    p_us.add_argument("--add-exhausted", action="append", default=None)
+    p_us.add_argument("--oscillation-detected", action="store_true")
+    p_us.set_defaults(func=cmd_update_state)
+
+    p_brp = sub.add_parser("build-review-packet", help="Build CDATA-escaped XML review packet for Gate 4")
+    p_brp.add_argument("--unit-id", required=True)
+    p_brp.add_argument("--finding-id", required=True)
+    p_brp.add_argument("--criteria", required=True)
+    p_brp.add_argument("--diff-file", required=True)
+    p_brp.add_argument("--f2p-log", required=True)
+    p_brp.add_argument("--p2p-log", default=None)
+    p_brp.add_argument("--counter-proof-log", default=None)
+    p_brp.add_argument("--out", required=True)
+    p_brp.add_argument("--max-log-chars", type=int, default=32_000)
+    p_brp.set_defaults(func=cmd_build_review_packet)
 
     return parser
 

@@ -21,11 +21,26 @@ const skillRootDir = path.join(skillsDir, 'audit-and-fix');
 
 const WORKER_AGENT_IDS = new Set(['auditor', 'verifier', 'implementer', 'reviewer']);
 
+// OpenCode V2 evaluates permission rules sequentially (last matching rule wins).
 const OPENCODE_AGENT_PERMISSIONS = {
   auditor: [
     { action: 'edit', resource: '*', effect: 'deny' },
     { action: 'write', resource: '*', effect: 'deny' },
     { action: 'patch', resource: '*', effect: 'deny' },
+    { action: 'shell', resource: '*', effect: 'deny' },
+    { action: 'bash', resource: '*', effect: 'deny' },
+    { action: 'shell', resource: 'git diff *', effect: 'allow' },
+    { action: 'shell', resource: 'git status*', effect: 'allow' },
+    { action: 'shell', resource: 'git log *', effect: 'allow' },
+    { action: 'shell', resource: 'git show *', effect: 'allow' },
+    { action: 'shell', resource: 'git grep *', effect: 'allow' },
+    { action: 'shell', resource: 'rg *', effect: 'allow' },
+    { action: 'bash', resource: 'git diff *', effect: 'allow' },
+    { action: 'bash', resource: 'git status*', effect: 'allow' },
+    { action: 'bash', resource: 'git log *', effect: 'allow' },
+    { action: 'bash', resource: 'git show *', effect: 'allow' },
+    { action: 'bash', resource: 'git grep *', effect: 'allow' },
+    { action: 'bash', resource: 'rg *', effect: 'allow' },
   ],
   reviewer: [
     { action: 'edit', resource: '*', effect: 'deny' },
@@ -36,39 +51,30 @@ const OPENCODE_AGENT_PERMISSIONS = {
   ],
 };
 
-const TEST_FILE_PATTERNS = [
-  /(^|\/)tests?\//i,
-  /(^|\/)__tests__\//i,
-  /(^|\/)test_[^/]+\.py$/i,
-  /_test\.[^/]+$/i,
-  /\.spec\.[^/]+$/i,
-  /\.test\.[^/]+$/i,
-  /Tests?\.[^/]+$/,
-];
+const OPENCODE_AGENT_STEPS = {
+  auditor: 15,
+  verifier: 10,
+  implementer: 8,
+  reviewer: 6,
+};
 
-const BUILD_CONFIG_PATTERNS = [
-  /(^|\/)pyproject\.toml$/i,
-  /(^|\/)package\.json$/i,
-  /(^|\/)package-lock\.json$/i,
-  /(^|\/)pnpm-lock\.yaml$/i,
-  /(^|\/)yarn\.lock$/i,
-  /(^|\/)Cargo\.toml$/i,
-  /(^|\/)Cargo\.lock$/i,
-  /(^|\/)go\.mod$/i,
-  /(^|\/)go\.sum$/i,
-  /(^|\/)Makefile$/i,
-  /(^|\/)CMakeLists\.txt$/i,
-  /(^|\/)conftest\.py$/i,
-  /(^|\/)tsconfig(\.[^/]+)?\.json$/i,
-  /(^|\/)ruff\.toml$/i,
-  /(^|\/)\.eslintrc(\.[^/]+)?$/i,
-  /(^|\/)eslint\.config\.[^/]+$/i,
-  /(^|\/)\.github\/workflows\//i,
-  /(^|\/)Dockerfile(\.[^/]+)?$/i,
-  /\.csproj$/i,
-  /(^|\/)Directory\.Packages\.props$/i,
-  /(^|\/)Directory\.Build\.(props|targets)$/i,
-];
+const POLICY = JSON.parse(
+  fs.readFileSync(path.join(pluginRootDir, 'scripts', 'policy.json'), 'utf8')
+);
+
+const TEST_FILE_PATTERNS = POLICY.test_file_patterns.map(
+  (entry) => new RegExp(entry.pattern, entry.ignore_case ? 'i' : '')
+);
+
+const BUILD_CONFIG_PATTERNS = POLICY.build_config_patterns.map(
+  (entry) => new RegExp(entry.pattern, entry.ignore_case ? 'i' : '')
+);
+
+const POWERSHELL_RM_ALIASES = new Set(POLICY.powershell_rm_aliases);
+const DEFAULT_PROTECTED_BRANCHES = new Set(POLICY.default_protected_branches);
+const TERMINAL_WORKFLOW_PHASES = new Set(POLICY.terminal_workflow_phases);
+const DYNAMIC_PATH_CHARS_RE = /[$`*?\[]/;
+const AUDITOR_UNSAFE_SHELL_RE = /[;&|><`\r\n]|\$\(|(?:^|\s)(?:--output(?:=|\s)|-o(?:\s|$)|--pre(?:=|\s)|--exec(?:=|\s))/i;
 
 export const OPENCODE_CONTEXT_BLOCK = [
   '**Pilot OpenCode Tool Mapping:**',
@@ -91,10 +97,6 @@ export function parseFrontmatter(raw) {
   for (const line of lines) {
     if (/^\s*$/.test(line)) continue;
 
-    // Nested permissions list items:
-    //   - action: edit
-    //     resource: "*"
-    //     effect: deny
     if (currentKey === 'permissions') {
       const itemStart = line.match(/^\s*-\s+([A-Za-z0-9_-]+):\s*(.*)$/);
       if (itemStart) {
@@ -135,6 +137,17 @@ function stripQuotes(value) {
   return value.replace(/^(["'])([\s\S]*)\1$/, '$2');
 }
 
+function buildSkillOpenCodeContext(entryDir, rootDir) {
+  return [
+    '**Pilot OpenCode Tool Mapping:**',
+    `- Plugin root: \`${rootDir}\``,
+    `- Skill script root: \`${entryDir}\``,
+    '- Delegate specialist roles with `subagent` (`auditor`, `verifier`, `implementer`, `reviewer`).',
+    '- Run `pilot_gate.py` via `shell`/`bash` for deterministic routing and Gates 1-3.',
+    '- Active workflow state enforces Tier 3 and Gate 1 rules via `permission.hook("evaluate")`.',
+  ].join('\n');
+}
+
 export function loadPluginSkills(baseSkillsDir = skillsDir, rootDir = pluginRootDir) {
   if (!fs.existsSync(baseSkillsDir)) return [];
   const loaded = [];
@@ -149,7 +162,7 @@ export function loadPluginSkills(baseSkillsDir = skillsDir, rootDir = pluginRoot
       name: frontmatter.name || entry.name,
       ...(frontmatter.description ? { description: frontmatter.description } : {}),
       path: skillPath,
-      content: content.replace(/<PLUGIN_ROOT>/g, entryDir),
+      content: `${content.replace(/<PLUGIN_ROOT>/g, entryDir).trimEnd()}\n\n${buildSkillOpenCodeContext(entryDir, rootDir)}\n`,
       pluginRootDir: rootDir,
     });
   }
@@ -172,6 +185,7 @@ export function loadPluginAgents(baseAgentsDir = agentsDir) {
       id,
       description: frontmatter.description || '',
       mode: 'subagent',
+      ...(OPENCODE_AGENT_STEPS[id] ? { steps: OPENCODE_AGENT_STEPS[id] } : {}),
       ...(permissions ? { permissions } : {}),
       system: content,
     });
@@ -203,8 +217,101 @@ function gitQuery(cwd, args) {
   }
 }
 
+/**
+ * Resolve symlinks on targetPath by walking up to the nearest existing ancestor.
+ */
+function canonicalizePath(targetPath) {
+  let current = path.resolve(targetPath);
+  const trailing = [];
+  while (true) {
+    if (fs.existsSync(current)) {
+      try {
+        const real = fs.realpathSync(current);
+        return trailing.length > 0 ? path.join(real, ...trailing.reverse()) : real;
+      } catch {
+        break;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    trailing.push(path.basename(current));
+    current = parent;
+  }
+  return path.resolve(targetPath);
+}
+
+function isStrictlyInside(candidate, container) {
+  const cand = canonicalizePath(candidate);
+  const base = canonicalizePath(container);
+  const rel = path.relative(base, cand);
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function extractUnitId(branch, cwd, repoRoot) {
+  if (branch.startsWith('workflow/feature/')) {
+    const raw = branch.slice('workflow/feature/'.length).trim();
+    if (raw && !raw.includes('..') && !raw.includes('/') && !raw.includes('\\')) {
+      return raw;
+    }
+  }
+  for (const probe of [cwd, repoRoot]) {
+    if (!probe) continue;
+    const m = normPosix(probe).match(/\/\.worktrees\/feature-([^/]+)/i);
+    if (m && m[1] && !m[1].includes('..')) {
+      return m[1].trim();
+    }
+  }
+  return '';
+}
+
+function findRepoRootFallback(cwd) {
+  let cur = path.resolve(cwd);
+  while (true) {
+    if (
+      fs.existsSync(path.join(cur, '.workflow_state.json')) ||
+      fs.existsSync(path.join(cur, '.git'))
+    ) {
+      return cur;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function readWorkflowState(root) {
+  const statePath = path.join(root, '.workflow_state.json');
+  if (!fs.existsSync(statePath)) return { exists: false, state: null };
+  try {
+    const data = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return {
+      exists: true,
+      state: data && typeof data === 'object' && !Array.isArray(data) ? data : null,
+    };
+  } catch {
+    return { exists: true, state: null };
+  }
+}
+
+function isStateActive(state) {
+  if (!state) return true;
+  const phase = String(state?.working_state?.active_phase || '').trim().toUpperCase();
+  return !TERMINAL_WORKFLOW_PHASES.has(phase);
+}
+
 function getPilotContext(cwd, overrideCtx) {
-  if (overrideCtx) return overrideCtx;
+  if (overrideCtx) {
+    return {
+      ...overrideCtx,
+      primaryRoot: overrideCtx.primaryRoot || overrideCtx.repoRoot,
+      protectedBranches:
+        overrideCtx.protectedBranches instanceof Set
+          ? overrideCtx.protectedBranches
+          : new Set(overrideCtx.protectedBranches || DEFAULT_PROTECTED_BRANCHES),
+      unitId: overrideCtx.unitId || extractUnitId(overrideCtx.branch || '', overrideCtx.cwd || '', overrideCtx.repoRoot || ''),
+    };
+  }
   const effectiveCwd = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
   const normCwd = normPosix(path.resolve(effectiveCwd)).toLowerCase();
   const inWorktree = normCwd.includes('/.worktrees/');
@@ -213,41 +320,483 @@ function getPilotContext(cwd, overrideCtx) {
     : normCwd.includes('/.worktrees/verify-')
       ? 'verify'
       : '';
-  const repoRoot = gitQuery(effectiveCwd, ['rev-parse', '--show-toplevel']) || effectiveCwd;
+  const repoRoot =
+    gitQuery(effectiveCwd, ['rev-parse', '--show-toplevel']) ||
+    findRepoRootFallback(effectiveCwd) ||
+    effectiveCwd;
   const branch = gitQuery(effectiveCwd, ['branch', '--show-current']);
 
-  let hasState = fs.existsSync(path.join(repoRoot, '.workflow_state.json'));
-  const normRoot = normPosix(repoRoot);
-  const wtIdx = normRoot.toLowerCase().indexOf('/.worktrees/');
-  if (!hasState && wtIdx >= 0) {
-    const primaryRoot = normRoot.slice(0, wtIdx);
-    hasState = fs.existsSync(path.join(primaryRoot, '.workflow_state.json'));
+  let primaryRoot = repoRoot;
+  let hasActiveState = false;
+  const protectedBranches = new Set(DEFAULT_PROTECTED_BRANCHES);
+
+  const localState = readWorkflowState(repoRoot);
+  if (localState.exists) {
+    if (isStateActive(localState.state)) hasActiveState = true;
+    const db = localState.state?.default_branch;
+    if (typeof db === 'string' && db.trim() && !db.trim().startsWith('workflow/')) {
+      protectedBranches.add(db.trim());
+    }
   }
 
+  const normRoot = normPosix(repoRoot);
+  const wtIdx = normRoot.toLowerCase().indexOf('/.worktrees/');
+  if (wtIdx >= 0) {
+    primaryRoot = normRoot.slice(0, wtIdx);
+    const primaryState = readWorkflowState(primaryRoot);
+    if (primaryState.exists) {
+      if (isStateActive(primaryState.state)) hasActiveState = true;
+      const db = primaryState.state?.default_branch;
+      if (typeof db === 'string' && db.trim() && !db.trim().startsWith('workflow/')) {
+        protectedBranches.add(db.trim());
+      }
+    }
+  }
+
+  const featureActive = branch.startsWith('workflow/feature/') || wtKind === 'feature';
+  const unitId = featureActive ? extractUnitId(branch, effectiveCwd, repoRoot) : '';
+
   return {
-    active: hasState || branch.startsWith('workflow/') || wtKind === 'verify' || wtKind === 'feature',
-    featureActive: branch.startsWith('workflow/feature/') || wtKind === 'feature',
+    active: hasActiveState || branch.startsWith('workflow/') || wtKind === 'verify' || wtKind === 'feature',
+    featureActive,
     inWorktree,
     branch,
     repoRoot,
+    primaryRoot,
+    unitId,
+    protectedBranches,
     cwd: effectiveCwd,
   };
 }
 
-function loadAllowedFiles(repoRoot) {
-  const allowedPath = path.join(repoRoot, '.agent_harness', 'allowed_files.json');
-  if (!fs.existsSync(allowedPath)) return null;
+function loadAllowedFiles(ctx) {
+  const candidates = [];
+  if (ctx.primaryRoot && ctx.unitId) {
+    candidates.push(path.join(ctx.primaryRoot, '.agent_harness', 'units', ctx.unitId, 'allowed_files.json'));
+  }
+  if (ctx.repoRoot) {
+    candidates.push(path.join(ctx.repoRoot, '.agent_harness', 'allowed_files.json'));
+  }
+  const allowedPath = candidates.find((p) => fs.existsSync(p));
+  if (!allowedPath) return null;
   try {
     const data = JSON.parse(fs.readFileSync(allowedPath, 'utf8'));
     const list = Array.isArray(data) ? data : Array.isArray(data?.allowed_files) ? data.allowed_files : [];
     return new Set(
       list
         .filter((x) => typeof x === 'string' && x.trim())
-        .map((x) => path.posix.normalize(normPosix(x.trim())).replace(/^\.\//, ''))
+        .map((x) => path.posix.normalize(normPosix(x.trim())).replace(/^(?:\.\/)+/, ''))
     );
   } catch {
     return new Set();
   }
+}
+
+function splitShellSegments(cmd) {
+  const segments = [];
+  let buf = '';
+  let quote = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote !== null) {
+      buf += ch;
+      if (ch === quote) {
+        quote = null;
+      } else if (quote === '"' && ch === '\\' && i + 1 < cmd.length) {
+        i++;
+        buf += cmd[i];
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      buf += ch;
+      continue;
+    }
+    if (ch === '#' && (!buf || /\s/.test(buf[buf.length - 1]))) {
+      while (i < cmd.length && cmd[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || ch === ';') {
+      if (buf.trim()) segments.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    if (ch === '&' && cmd[i + 1] === '&') {
+      if (buf.trim()) segments.push(buf.trim());
+      buf = '';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      if (buf.trim()) segments.push(buf.trim());
+      buf = '';
+      if (cmd[i + 1] === '|') i++;
+      continue;
+    }
+    buf += ch;
+  }
+  if (buf.trim()) segments.push(buf.trim());
+  return segments;
+}
+
+function tokenizeCommand(seg, { preserveBackslash = false } = {}) {
+  const tokens = [];
+  let buf = '';
+  let quote = null;
+  let inTok = false;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else if (!preserveBackslash && quote === '"' && ch === '\\' && i + 1 < seg.length) {
+        i++;
+        buf += seg[i];
+      } else {
+        buf += ch;
+      }
+      inTok = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inTok = true;
+      continue;
+    }
+    if (!preserveBackslash && ch === '\\' && i + 1 < seg.length) {
+      i++;
+      buf += seg[i];
+      inTok = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inTok) {
+        tokens.push(buf);
+        buf = '';
+        inTok = false;
+      }
+      continue;
+    }
+    buf += ch;
+    inTok = true;
+  }
+  if (quote !== null) return null;
+  if (inTok) tokens.push(buf);
+  return tokens;
+}
+
+function allTargetsInsideWorktrees(targets, ctx) {
+  if (!ctx.primaryRoot || targets.length === 0) return false;
+  const wtRoot = path.join(ctx.primaryRoot, '.worktrees');
+  for (const raw of targets) {
+    const cleaned = raw.trim();
+    if (!cleaned || DYNAMIC_PATH_CHARS_RE.test(cleaned)) return false;
+    const abs = path.isAbsolute(cleaned) || /^[A-Za-z]:[/\\]/.test(cleaned)
+      ? cleaned
+      : path.resolve(ctx.cwd, cleaned);
+    if (!isStrictlyInside(abs, wtRoot)) return false;
+  }
+  return true;
+}
+
+function extractGitDirAndSubcmd(tokens) {
+  if (!tokens || tokens.length === 0) return { gitDir: null, subcmd: null, args: [] };
+  const cmdBase = path.posix.basename(normPosix(tokens[0])).toLowerCase();
+  if (cmdBase !== 'git' && cmdBase !== 'git.exe') return { gitDir: null, subcmd: null, args: [] };
+  let gitDir = null;
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '-C' && i + 1 < tokens.length) {
+      gitDir = tokens[i + 1];
+      i += 2;
+    } else if (tok.startsWith('-C') && tok.length > 2) {
+      gitDir = tok.slice(2);
+      i++;
+    } else if (['-c', '--git-dir', '--work-tree', '--namespace'].includes(tok) && i + 1 < tokens.length) {
+      i += 2;
+    } else if (tok.startsWith('-')) {
+      i++;
+    } else {
+      return { gitDir, subcmd: tok.toLowerCase(), args: tokens.slice(i + 1) };
+    }
+  }
+  return { gitDir, subcmd: null, args: [] };
+}
+
+function checkRmSegment(seg, ctx) {
+  const tokens = tokenizeCommand(seg);
+  if (tokens === null) {
+    if (/\brm\b/.test(seg)) {
+      return 'Tier 3 action blocked by Pilot: unparseable deletion command requires explicit human approval.';
+    }
+    return null;
+  }
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
+  if (idx >= tokens.length) return null;
+  if (path.posix.basename(normPosix(tokens[idx])).toLowerCase() !== 'rm') return null;
+
+  let afterDD = false;
+  const targets = [];
+  for (const tok of tokens.slice(idx + 1)) {
+    if (!afterDD && tok === '--') {
+      afterDD = true;
+      continue;
+    }
+    if (!afterDD && tok.startsWith('-') && tok.length > 1) {
+      continue;
+    }
+    targets.push(tok);
+  }
+  if (targets.length > 0 && !allTargetsInsideWorktrees(targets, ctx)) {
+    return 'Tier 3 action blocked by Pilot: deleting files (rm) outside .worktrees/ requires explicit human approval.';
+  }
+  return null;
+}
+
+function checkPowerShellRmSegment(seg, ctx) {
+  if (!/\b(?:Remove-Item|ri|del|erase|rd|rmdir)\b/i.test(seg)) return null;
+  const tokens = tokenizeCommand(seg, { preserveBackslash: true });
+  if (tokens === null) {
+    return 'Tier 3 action blocked by Pilot: unparseable PowerShell removal command requires explicit human approval.';
+  }
+  if (tokens.length === 0 || !POWERSHELL_RM_ALIASES.has(tokens[0].toLowerCase())) return null;
+
+  const targets = [];
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const low = tok.toLowerCase();
+    if (low.startsWith('-')) {
+      if ((low === '-path' || low === '-literalpath') && i + 1 < tokens.length) {
+        targets.push(...tokens[++i].split(',').map((s) => s.trim()).filter(Boolean));
+      } else if (low.startsWith('-path:') || low.startsWith('-literalpath:')) {
+        const val = tok.slice(tok.indexOf(':') + 1);
+        targets.push(...val.split(',').map((s) => s.trim()).filter(Boolean));
+      }
+      continue;
+    }
+    targets.push(...tok.split(',').map((s) => s.trim()).filter(Boolean));
+  }
+  if (targets.length > 0 && !allTargetsInsideWorktrees(targets, ctx)) {
+    return 'Tier 3 action blocked by Pilot: PowerShell deletion outside .worktrees/ requires explicit human approval.';
+  }
+  return null;
+}
+
+function checkGitSegment(seg, ctx) {
+  const tokens = tokenizeCommand(seg, { preserveBackslash: true });
+  if (!tokens) return { reason: null, didSwitch: false };
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
+  const { gitDir, subcmd, args } = extractGitDirAndSubcmd(tokens.slice(idx));
+  if (!subcmd) return { reason: null, didSwitch: false };
+
+  const protectedBranches = ctx.protectedBranches instanceof Set
+    ? ctx.protectedBranches
+    : new Set(ctx.protectedBranches || DEFAULT_PROTECTED_BRANCHES);
+  const protectedRefs = new Set([...protectedBranches].map((b) => `refs/heads/${b}`));
+  const isProtected = (name) => protectedBranches.has(name) || protectedRefs.has(name);
+
+  if (subcmd === 'push') {
+    return {
+      reason: 'Tier 3 action blocked by Pilot: git push requires explicit human approval.',
+      didSwitch: false,
+    };
+  }
+  if (subcmd === 'branch') {
+    const hasMut = args.some((a) => ['-D', '-d', '-f', '-M', '-m', '--delete', '--force', '--move'].includes(a) || /^-[dDfMm]+$/.test(a));
+    const targetsDefault = args.some((a) => isProtected(a));
+    if (hasMut && targetsDefault) {
+      return {
+        reason: 'Tier 3 action blocked by Pilot: modifying/deleting a protected branch requires human approval.',
+        didSwitch: false,
+      };
+    }
+  }
+  if (subcmd === 'checkout') {
+    const targetsDefault = args.some((a) => protectedBranches.has(a));
+    if (args.some((a) => a === '-B' || a === '--force') && targetsDefault) {
+      return {
+        reason: 'Tier 3 action blocked by Pilot: force-resetting a protected branch requires human approval.',
+        didSwitch: false,
+      };
+    }
+    return { reason: null, didSwitch: targetsDefault };
+  }
+  if (subcmd === 'switch') {
+    const targetsDefault = args.some((a) => protectedBranches.has(a));
+    if (args.some((a) => a === '-C' || a === '--force-create') && targetsDefault) {
+      return {
+        reason: 'Tier 3 action blocked by Pilot: force-resetting a protected branch requires human approval.',
+        didSwitch: false,
+      };
+    }
+    return { reason: null, didSwitch: targetsDefault };
+  }
+  if (subcmd === 'update-ref') {
+    if (args.some((a) => protectedRefs.has(a))) {
+      return {
+        reason: 'Tier 3 action blocked by Pilot: updating a protected branch ref requires human approval.',
+        didSwitch: false,
+      };
+    }
+  }
+  if (subcmd === 'merge' || subcmd === 'rebase') {
+    if (args.includes('--abort')) return { reason: null, didSwitch: false };
+    let effectiveBranch = ctx.branch;
+    if (gitDir) {
+      if (DYNAMIC_PATH_CHARS_RE.test(gitDir)) {
+        return {
+          reason: `Tier 3 action blocked by Pilot: unresolvable git -C target for ${subcmd} requires human approval.`,
+          didSwitch: false,
+        };
+      }
+      const eff = path.isAbsolute(gitDir) || /^[A-Za-z]:[/\\]/.test(gitDir)
+        ? gitDir
+        : path.resolve(ctx.cwd, gitDir);
+      const queried = gitQuery(eff, ['branch', '--show-current']);
+      if (!queried) {
+        return {
+          reason: `Tier 3 action blocked by Pilot: unable to verify branch for git -C ${gitDir} ${subcmd}; requires human approval.`,
+          didSwitch: false,
+        };
+      }
+      effectiveBranch = queried;
+    }
+    if (protectedBranches.has(effectiveBranch)) {
+      return {
+        reason: `Tier 3 action blocked by Pilot: merging or rebasing on ${effectiveBranch} requires human approval.`,
+        didSwitch: false,
+      };
+    }
+  }
+  if (subcmd === 'reset' && args.includes('--hard')) {
+    const wtRoot = ctx.primaryRoot ? path.join(ctx.primaryRoot, '.worktrees') : null;
+    const rawTarget = gitDir ?? ctx.cwd;
+    const effDir = DYNAMIC_PATH_CHARS_RE.test(rawTarget)
+      ? null
+      : (path.isAbsolute(rawTarget) || /^[A-Za-z]:[/\\]/.test(rawTarget)
+          ? rawTarget
+          : path.resolve(ctx.cwd, rawTarget));
+    if (!effDir || !wtRoot || !isStrictlyInside(effDir, wtRoot)) {
+      return {
+        reason: 'Tier 3 action blocked by Pilot: git reset --hard outside .worktrees/ requires human approval.',
+        didSwitch: false,
+      };
+    }
+  }
+  if (subcmd === 'clean') {
+    const hasForce = args.some(
+      (a) => a === '--force' || (a.startsWith('-') && !a.startsWith('--') && a.slice(1).includes('f'))
+    );
+    if (hasForce) {
+      const wtRoot = ctx.primaryRoot ? path.join(ctx.primaryRoot, '.worktrees') : null;
+      const rawTarget = gitDir ?? ctx.cwd;
+      const effDir = DYNAMIC_PATH_CHARS_RE.test(rawTarget)
+        ? null
+        : (path.isAbsolute(rawTarget) || /^[A-Za-z]:[/\\]/.test(rawTarget)
+            ? rawTarget
+            : path.resolve(ctx.cwd, rawTarget));
+      if (!effDir || !wtRoot || !isStrictlyInside(effDir, wtRoot)) {
+        return {
+          reason: 'Tier 3 action blocked by Pilot: git clean -f outside .worktrees/ requires human approval.',
+          didSwitch: false,
+        };
+      }
+    }
+  }
+  return { reason: null, didSwitch: false };
+}
+
+function getTier3Reason(cmd, ctx) {
+  const segments = splitShellSegments(String(cmd || '').trim());
+  let switchedToDefault = false;
+  for (const seg of segments) {
+    if (/clean-workspace\.(?:sh|ps1)/i.test(seg) && /(?:--reset-root|-ResetRoot)\b/i.test(seg)) {
+      return 'Tier 3 action blocked by Pilot: clean-workspace --reset-root / -ResetRoot requires explicit human approval.';
+    }
+    const { reason: gitReason, didSwitch } = checkGitSegment(seg, ctx);
+    if (gitReason) return gitReason;
+    if (switchedToDefault) {
+      const tokens = tokenizeCommand(seg, { preserveBackslash: true });
+      const { subcmd, args } = extractGitDirAndSubcmd(tokens);
+      if ((subcmd === 'merge' || subcmd === 'rebase') && !args.includes('--abort')) {
+        return 'Tier 3 action blocked by Pilot: merging or rebasing into main or master requires human approval.';
+      }
+    }
+    if (didSwitch) switchedToDefault = true;
+
+    const rmReason = checkRmSegment(seg, ctx);
+    if (rmReason) return rmReason;
+
+    const psReason = checkPowerShellRmSegment(seg, ctx);
+    if (psReason) return psReason;
+  }
+  return null;
+}
+
+function checkSingleGate1(raw, ctx) {
+  const allowed = loadAllowedFiles(ctx);
+  const normRoot = canonicalizePath(ctx.repoRoot);
+  const absCandidate = path.isAbsolute(raw) ? raw : path.resolve(ctx.cwd, raw);
+  const abs = canonicalizePath(absCandidate);
+  const rel = normPosix(path.relative(normRoot, abs));
+  if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+    return {
+      effect: 'deny',
+      message: `Gate 1 boundary violation: '${raw}' escapes the active feature worktree.`,
+    };
+  }
+  if (rel === '.agent_harness' || rel.startsWith('.agent_harness/')) {
+    return {
+      effect: 'deny',
+      message: `Gate 1 harness-integrity violation: editing '${rel}' inside a workflow/feature/* worktree is blocked.`,
+    };
+  }
+  if (TEST_FILE_PATTERNS.some((p) => p.test(rel))) {
+    return {
+      effect: 'deny',
+      message: `Gate 1 test-integrity violation: editing existing test file '${rel}' is blocked.`,
+    };
+  }
+  if (allowed !== null && !allowed.has(rel)) {
+    return {
+      effect: 'deny',
+      message: `Gate 1 boundary violation: '${rel}' is not listed in the unit's allowed_files.json.`,
+    };
+  }
+  if (allowed === null && BUILD_CONFIG_PATTERNS.some((p) => p.test(rel))) {
+    return {
+      effect: 'deny',
+      message: `Gate 1 build-config violation: editing '${rel}' requires explicit Tier 2 authorization.`,
+    };
+  }
+  return null;
+}
+
+function targetFeatureContext(raw, ctx) {
+  if (!ctx.primaryRoot) return null;
+  const wtRoot = canonicalizePath(path.join(ctx.primaryRoot, '.worktrees'));
+  const absCandidate = path.isAbsolute(raw) ? raw : path.resolve(ctx.cwd, raw);
+  const abs = canonicalizePath(absCandidate);
+  const relWt = normPosix(path.relative(wtRoot, abs));
+  if (!relWt || relWt === '..' || relWt.startsWith('../') || path.isAbsolute(relWt)) {
+    return null;
+  }
+  const m = relWt.match(/^feature-([^/]+)\//i);
+  if (!m) return null;
+  const wtDirName = relWt.split('/')[0];
+  const unitId = m[1].trim();
+  if (!unitId || unitId.includes('..')) return null;
+  return {
+    primaryRoot: ctx.primaryRoot,
+    repoRoot: path.join(wtRoot, wtDirName),
+    unitId,
+    featureActive: true,
+    cwd: ctx.cwd,
+  };
 }
 
 export function evaluatePermissionGuard(event, overrideCtx) {
@@ -255,86 +804,51 @@ export function evaluatePermissionGuard(event, overrideCtx) {
   const resources = Array.isArray(event.resources) ? event.resources.map(String) : [];
   const cwd = event.metadata?.cwd || process.cwd();
   const ctx = getPilotContext(cwd, overrideCtx);
-  if (!ctx.active) return null;
-
   const action = String(event.action).toLowerCase();
-  const tier3Effect = isNonInteractive() ? 'deny' : 'ask';
+  const agent = String(event.agent || '').toLowerCase();
 
-  if (action === 'shell' || action === 'bash') {
+  if ((action === 'shell' || action === 'bash') && agent === 'auditor') {
     for (const cmd of resources) {
-      if (/\bgit\s+(?:-[^\n]*?\s+)*push\b/i.test(cmd)) {
+      if (AUDITOR_UNSAFE_SHELL_RE.test(String(cmd || ''))) {
         return {
-          effect: tier3Effect,
-          message: 'Tier 3 action blocked by Pilot: git push requires explicit human approval.',
+          effect: 'deny',
+          message: 'Auditor read-only boundary violation: shell chaining, redirection, or write/exec flags are denied.',
         };
       }
-      if (/\bgit\s+(?:-[^\n]*?\s+)*branch\s+-(?:D|d|f|M|m)\s+(?:refs\/heads\/)?(?:main|master)\b/.test(cmd)) {
-        return {
-          effect: tier3Effect,
-          message: 'Tier 3 action blocked by Pilot: modifying/deleting main or master requires human approval.',
-        };
-      }
-      if (
-        (ctx.branch === 'main' || ctx.branch === 'master') &&
-        /\bgit\s+(?:-[^\n]*?\s+)*(?:merge|rebase)\b(?!\s+--abort\b)/i.test(cmd)
-      ) {
-        return {
-          effect: tier3Effect,
-          message: `Tier 3 action blocked by Pilot: merging or rebasing on ${ctx.branch} requires human approval.`,
-        };
-      }
-      if (!ctx.inWorktree && /\bgit\s+(?:-[^\n]*?\s+)*reset\s+--hard\b/i.test(cmd)) {
-        return {
-          effect: tier3Effect,
-          message: 'Tier 3 action blocked by Pilot: git reset --hard outside .worktrees/ requires human approval.',
-        };
-      }
-      if (
-        !ctx.inWorktree &&
-        /\brm\s+-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)\b/.test(cmd) &&
-        !normPosix(cmd).includes('.worktrees/')
-      ) {
-        return {
-          effect: tier3Effect,
-          message: 'Tier 3 action blocked by Pilot: rm -rf outside .worktrees/ requires human approval.',
-        };
+    }
+  }
+
+  if (!ctx.active) {
+    if (['edit', 'write', 'patch'].includes(action)) {
+      for (const raw of resources) {
+        const targetCtx = targetFeatureContext(raw, ctx);
+        if (targetCtx) {
+          const verdict = checkSingleGate1(raw, targetCtx);
+          if (verdict) return verdict;
+        }
       }
     }
     return null;
   }
 
-  if (ctx.featureActive && ['edit', 'write', 'patch'].includes(action)) {
-    const allowed = loadAllowedFiles(ctx.repoRoot);
-    const normRoot = path.resolve(ctx.repoRoot);
+  const tier3Effect = isNonInteractive() ? 'deny' : 'ask';
+
+  if (action === 'shell' || action === 'bash') {
+    for (const cmd of resources) {
+      const message = getTier3Reason(cmd, ctx);
+      if (message) {
+        return { effect: tier3Effect, message };
+      }
+    }
+    return null;
+  }
+
+  if (['edit', 'write', 'patch'].includes(action)) {
     for (const raw of resources) {
-      const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(ctx.cwd, raw);
-      const rel = normPosix(path.relative(normRoot, abs));
-      if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
-        return {
-          effect: 'deny',
-          message: `Gate 1 boundary violation: '${raw}' escapes the active feature worktree.`,
-        };
-      }
-      if (rel === '.agent_harness' || rel.startsWith('.agent_harness/')) continue;
-      if (allowed !== null && !allowed.has(rel)) {
-        return {
-          effect: 'deny',
-          message: `Gate 1 boundary violation: '${rel}' is not listed in .agent_harness/allowed_files.json.`,
-        };
-      }
-      if (allowed === null) {
-        if (TEST_FILE_PATTERNS.some((p) => p.test(rel))) {
-          return {
-            effect: 'deny',
-            message: `Gate 1 test-integrity violation: editing existing test file '${rel}' is blocked.`,
-          };
-        }
-        if (BUILD_CONFIG_PATTERNS.some((p) => p.test(rel))) {
-          return {
-            effect: 'deny',
-            message: `Gate 1 build-config violation: editing '${rel}' requires explicit Tier 2 authorization.`,
-          };
-        }
+      const targetCtx = ctx.featureActive ? ctx : targetFeatureContext(raw, ctx);
+      if (targetCtx) {
+        const verdict = checkSingleGate1(raw, targetCtx);
+        if (verdict) return verdict;
       }
     }
   }
@@ -362,6 +876,7 @@ export async function setup(ctx) {
           target.description = agent.description;
           target.mode = agent.mode;
           target.system = agent.system;
+          if (agent.steps) target.steps = agent.steps;
           if (agent.permissions) target.permissions = agent.permissions;
         });
       }
@@ -372,6 +887,8 @@ export async function setup(ctx) {
     await ctx.session.hook('context', (event) => {
       if (!event || !Array.isArray(event.system)) return;
       if (event.agent && WORKER_AGENT_IDS.has(String(event.agent))) return;
+      const cwd = event.cwd || event.metadata?.cwd || process.cwd();
+      if (!getPilotContext(cwd).active) return;
       event.system.push({ type: 'text', text: OPENCODE_CONTEXT_BLOCK });
     });
   }

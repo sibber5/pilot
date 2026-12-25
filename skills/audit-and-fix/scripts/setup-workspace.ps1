@@ -77,6 +77,49 @@ if (-not $AllowDirty) {
     }
 }
 
+# Detect repository default branch
+$defaultBranch = ""
+$originHead = git -C $repoRoot symbolic-ref --short refs/remotes/origin/HEAD 2>$null
+if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($originHead)) {
+    $defaultBranch = ($originHead.Trim() -replace '^origin/', '')
+}
+if ([string]::IsNullOrWhiteSpace($defaultBranch)) {
+    $currentBr = git -C $repoRoot branch --show-current 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($currentBr) -and -not $currentBr.Trim().StartsWith("workflow/")) {
+        $defaultBranch = $currentBr.Trim()
+    } else {
+        $defaultBranch = "main"
+    }
+}
+
+# Locally exclude Pilot runtime artifacts without modifying tracked .gitignore
+$excludePathRaw = git -C $repoRoot rev-parse --git-path info/exclude 2>$null
+if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($excludePathRaw)) {
+    $excludeFile = $excludePathRaw.Trim()
+    if (-not [System.IO.Path]::IsPathRooted($excludeFile)) {
+        $excludeFile = Join-Path $repoRoot $excludeFile
+    }
+    $excludeDir = [System.IO.Path]::GetDirectoryName($excludeFile)
+    if (-not (Test-Path -LiteralPath $excludeDir)) {
+        New-Item -ItemType Directory -Path $excludeDir -Force | Out-Null
+    }
+    $existingLines = @()
+    if (Test-Path -LiteralPath $excludeFile) {
+        $existingLines = @(Get-Content -LiteralPath $excludeFile -Encoding UTF8)
+    }
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $toAdd = @()
+    foreach ($entry in @(".worktrees/", ".agent_harness/", ".workflow_state.json")) {
+        if ($existingLines -notcontains $entry) {
+            $toAdd += $entry
+        }
+    }
+    if ($toAdd.Count -gt 0) {
+        $newContent = ($existingLines + $toAdd) -join "`n"
+        [System.IO.File]::WriteAllText($excludeFile, $newContent + "`n", $utf8NoBom)
+    }
+}
+
 # Ensure integration branch exists without checking it out
 git -C $repoRoot show-ref --verify --quiet "refs/heads/$IntegrationBranch"
 if ($LASTEXITCODE -ne 0) {
@@ -94,7 +137,26 @@ if (-not $SkipHarnessDir) {
 }
 
 $statePath = Join-Path $repoRoot ".workflow_state.json"
-$shouldWriteFresh = $Fresh -or -not (Test-Path -LiteralPath $statePath) -or -not $Resume
+$shouldWriteFresh = $false
+if ($Fresh -or -not (Test-Path -LiteralPath $statePath)) {
+    $shouldWriteFresh = $true
+} elseif (-not $Resume) {
+    $existingPhase = ""
+    try {
+        $existingObj = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $existingObj -and $null -ne $existingObj.working_state -and $null -ne $existingObj.working_state.active_phase) {
+            $existingPhase = ([string]$existingObj.working_state.active_phase).Trim().ToUpperInvariant()
+        }
+    } catch {
+        $existingPhase = "INVALID"
+    }
+    if ($existingPhase -in @("COMPLETED", "ABORTED")) {
+        $shouldWriteFresh = $true
+    } else {
+        Write-Stderr "ERROR: Active .workflow_state.json already exists (phase: $(if ($existingPhase) { $existingPhase } else { 'UNKNOWN' })). Pass -Resume to continue or -Fresh to overwrite."
+        exit 1
+    }
+}
 
 if ($shouldWriteFresh) {
     $state = [ordered]@{
@@ -103,6 +165,7 @@ if ($shouldWriteFresh) {
         active_git_head      = $integrationSha
         iteration_start_head = $integrationSha
         integration_branch   = $IntegrationBranch
+        default_branch       = $defaultBranch
         semantic_memory      = [ordered]@{
             scope_mode   = "full"
             target_scope = "."

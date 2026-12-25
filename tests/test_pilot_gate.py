@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -7,6 +9,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PILOT_GATE = REPO_ROOT / "skills" / "audit-and-fix" / "scripts" / "pilot_gate.py"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "audit-and-fix" / "scripts"
+GUARD = REPO_ROOT / "scripts" / "guard_tool.py"
 
 
 def run_gate(*args: str) -> subprocess.CompletedProcess[str]:
@@ -110,13 +114,34 @@ class TestPilotGate(unittest.TestCase):
             d = Path(tmp) / "cand.diff"
             d.write_text(
                 "diff --git a/src/app.py b/src/app.py\n"
-                "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x=1\n+x=2\n"
-                "diff --git a/.agent_harness/reproduce_1.py b/.agent_harness/reproduce_1.py\n"
-                "--- /dev/null\n+++ b/.agent_harness/reproduce_1.py\n@@ -0,0 +1 @@\n+assert True\n",
+                "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x=1\n+x=2\n",
                 encoding="utf-8",
             )
             ok = run_gate("check-boundary", "--diff-file", str(d), "--allowed-files", "src/app.py")
             self.assertEqual(ok.returncode, 0, ok.stdout)
+
+            # Harness scripts rejected by default, allowed only with --allow-harness-files
+            d.write_text(
+                "diff --git a/.agent_harness/reproduce_1.py b/.agent_harness/reproduce_1.py\n"
+                "--- /dev/null\n+++ b/.agent_harness/reproduce_1.py\n@@ -0,0 +1 @@\n+assert True\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_gate("check-boundary", "--diff-file", str(d)).returncode, 1)
+            self.assertEqual(
+                run_gate("check-boundary", "--diff-file", str(d), "--allow-harness-files").returncode,
+                0,
+            )
+
+            # Harness policy files always rejected even with --allow-harness-files
+            for policy_path in (".agent_harness/allowed_files.json", ".agent_harness/units/u1/allowed_files.json"):
+                d.write_text(
+                    f"diff --git a/{policy_path} b/{policy_path}\n"
+                    f"--- /dev/null\n+++ b/{policy_path}\n@@ -0,0 +1 @@\n+[]\n",
+                    encoding="utf-8",
+                )
+                res = run_gate("check-boundary", "--diff-file", str(d), "--allow-harness-files")
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(json.loads(res.stdout)["violations"][0]["rule"], "HARNESS_POLICY_PROTECTED")
 
             # Test tampering rejected
             d.write_text(
@@ -179,6 +204,13 @@ class TestPilotGate(unittest.TestCase):
             tdir.mkdir()
             tf = tdir / "test_sample.py"
             tf.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+            src_dir = repo / "src"
+            src_dir.mkdir()
+            inspector = src_dir / "inspector.py"
+            latest = src_dir / "latest.py"
+            specification = src_dir / "specification.py"
+            for f in (inspector, latest, specification):
+                f.write_text("VALUE = 1\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
 
             snap = run_gate("test-integrity", "--repo-dir", str(repo))
@@ -186,6 +218,9 @@ class TestPilotGate(unittest.TestCase):
             snap_file = repo / "baseline.json"
             snap_file.write_text(snap.stdout, encoding="utf-8")
 
+            # Modifying non-test source files containing 'test'/'spec' substrings must pass
+            for f in (inspector, latest, specification):
+                f.write_text("VALUE = 2\n", encoding="utf-8")
             self.assertEqual(run_gate("test-integrity", "--repo-dir", str(repo), "--baseline", str(snap_file)).returncode, 0)
 
             tf.write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
@@ -277,6 +312,25 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(crash.returncode, 2)
             self.assertEqual(json.loads(crash.stdout)["status"], "TEST_HARNESS_ERROR")
 
+            # Output > 8 KB without --save-log must still parse early failures
+            large_base = Path(tmp) / "large_base.json"
+            large_rec = run_gate(
+                "delta-test-gate",
+                "--repo-dir",
+                tmp,
+                "--record-baseline",
+                str(large_base),
+                "--cmd",
+                f'"{sys.executable}" -c "print(\'FAILED tests/test_early.py::test_one - boom\'); print(\'x\' * 12000)"',
+                "--test-framework",
+                "pytest",
+            )
+            self.assertEqual(large_rec.returncode, 0, large_rec.stderr)
+            self.assertEqual(
+                json.loads(large_base.read_text(encoding="utf-8"))["failed_tests"],
+                ["tests/test_early.py::test_one"],
+            )
+
     def test_tombstone_hash_diff_hash_and_compact_state(self) -> None:
         t1 = json.loads(run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "Foo", "--category", "bug", "--ast-kind", "ClassDef").stdout)
         t1_same = json.loads(run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "Foo", "--category", "bug", "--ast-kind", "classdef").stdout)
@@ -322,6 +376,406 @@ class TestPilotGate(unittest.TestCase):
             # Oscillation check sees h1 inside last 3 hashes
             osc = json.loads(run_gate("diff-hash", "--diff-file", str(diff_file), "--history-file", str(state_file)).stdout)
             self.assertTrue(osc["is_oscillating"])
+
+            # Empty diff returns NO_CHANGES instead of hashing empty string
+            empty_diff = Path(tmp) / "empty.diff"
+            empty_diff.write_text("", encoding="utf-8")
+            empty_res = json.loads(run_gate("diff-hash", "--diff-file", str(empty_diff), "--history-file", str(state_file)).stdout)
+            self.assertEqual(empty_res["status"], "NO_CHANGES")
+            self.assertIsNone(empty_res["current_hash"])
+            self.assertFalse(empty_res["is_oscillating"])
+
+    def test_tc_ambiguity_alias(self) -> None:
+        r1 = json.loads(run_gate("tc", "--files", "1", "--symbols", "1", "--depth", "0", "--coupling", "0.5").stdout)
+        r2 = json.loads(run_gate("tc", "--files", "1", "--symbols", "1", "--depth", "0", "--ambiguity", "0.5").stdout)
+        self.assertEqual(r1["tc"], r2["tc"])
+
+    def test_cmd_tier3_trampoline_blocked_and_save_log_uses_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            caller = Path(tmp) / "primary"
+            repo = Path(tmp) / "wt"
+            caller.mkdir()
+            repo.mkdir()
+            blocked = run_gate("run-test-cmd", "--repo-dir", str(repo), "--cmd", "git push origin main", "--timeout", "10")
+            self.assertEqual(blocked.returncode, 2)
+            self.assertEqual(json.loads(blocked.stdout)["status"], "TIER3_COMMAND_BLOCKED")
+
+            base = caller / "base.json"
+            base.write_text(json.dumps({"framework": "pytest", "exit_code": 0, "failed_tests": []}), encoding="utf-8")
+            blocked_dg = run_gate(
+                "delta-test-gate",
+                "--repo-dir", str(repo),
+                "--baseline-failures", str(base),
+                "--cmd", "rm src/app.py",
+            )
+            self.assertEqual(blocked_dg.returncode, 2)
+            self.assertEqual(json.loads(blocked_dg.stdout)["status"], "TIER3_COMMAND_BLOCKED")
+
+            # Relative --save-log writes relative to caller cwd, NOT --repo-dir
+            proc = subprocess.run(
+                [
+                    sys.executable, str(PILOT_GATE), "run-test-cmd",
+                    "--repo-dir", str(repo),
+                    "--cmd", f'"{sys.executable}" -c "print(\'hello-log\')"',
+                    "--save-log", ".agent_harness/unit_f2p.log",
+                ],
+                cwd=str(caller),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue((caller / ".agent_harness" / "unit_f2p.log").is_file())
+            self.assertFalse((repo / ".agent_harness" / "unit_f2p.log").exists())
+
+    def test_harness_integrity_snapshot_and_tamper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hdir = Path(tmp) / ".agent_harness"
+            (hdir / "units" / "u1").mkdir(parents=True)
+            repro = hdir / "reproduce_F1.py"
+            repro.write_text("assert True\n", encoding="utf-8")
+            (hdir / "test_baseline_checksums.json").write_text("{}", encoding="utf-8")
+            (hdir / "units" / "u1" / "allowed_files.json").write_text('["src/a.py"]\n', encoding="utf-8")
+
+            snap = run_gate("harness-integrity", "--harness-dir", str(hdir))
+            self.assertEqual(snap.returncode, 0, snap.stderr)
+            digest = json.loads(snap.stdout)["digest"]
+
+            ok = run_gate("harness-integrity", "--harness-dir", str(hdir), "--expected-digest", digest)
+            self.assertEqual(ok.returncode, 0, ok.stdout)
+
+            repro.write_text("# tampered\n", encoding="utf-8")
+            bad = run_gate("harness-integrity", "--harness-dir", str(hdir), "--expected-digest", digest)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(json.loads(bad.stdout)["status"], "HARNESS_INTEGRITY_TAMPERED")
+
+    def test_validate_report_all_roles(self) -> None:
+        valid_cases = [
+            ("auditor", {"lens": "correctness", "scope": ".", "findings": [{"finding_id": "F1", "category": "bug", "severity": "high", "file_path": "a.py", "symbol_name": "f", "ast_kind": None, "summary": "s", "evidence": "e"}]}),
+            ("verifier", {"finding_id": "F1", "status": "CONFIRMED", "runs_attempted": 3, "runs_failed_unpatched": 3, "reproduction_command": "python r.py", "harness_file": ".agent_harness/reproduce_F1.py", "evidence": "fail", "blocker_reason": None}),
+            ("implementer", {"unit_id": "U1", "finding_id": "F1", "status": "PATCHED", "modified_files": ["a.py"], "f2p_command": "python r.py", "f2p_exit_code": 0, "summary": "fixed", "counter_proof": None}),
+            ("reviewer", {"unit_id": "U1", "verdict": "APPROVED", "findings": [], "summary": "ok"}),
+        ]
+        invalid_cases = [
+            ("auditor", {"lens": "c", "scope": ".", "findings": [], "extra": 1}),
+            ("verifier", {"finding_id": "F1", "status": "CONFIRMED", "runs_attempted": 2, "runs_failed_unpatched": 2, "reproduction_command": "python r.py", "harness_file": None, "evidence": "e", "blocker_reason": None}),
+            ("implementer", {"unit_id": "U1", "finding_id": "F1", "status": "BAD", "modified_files": [], "f2p_command": "c", "f2p_exit_code": 0, "summary": "s", "counter_proof": None}),
+            ("reviewer", {"unit_id": "U1", "verdict": "CHANGES_REQUESTED", "findings": [], "summary": "missing finding"}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "rep.json"
+            for kind, obj in valid_cases:
+                p.write_text(json.dumps(obj), encoding="utf-8")
+                res = run_gate("validate-report", "--kind", kind, "--file", str(p))
+                self.assertEqual(res.returncode, 0, f"{kind}: {res.stdout}")
+            for kind, obj in invalid_cases:
+                p.write_text(json.dumps(obj), encoding="utf-8")
+                res = run_gate("validate-report", "--kind", kind, "--file", str(p))
+                self.assertEqual(res.returncode, 1, f"{kind}: {res.stdout}")
+
+    def test_update_state_and_build_review_packet_and_node_framework(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / ".workflow_state.json"
+            state_file.write_text(json.dumps({"state_version": "2.0.0", "iteration_index": 0}), encoding="utf-8")
+            upd = run_gate(
+                "update-state",
+                "--state-file", str(state_file),
+                "--phase", "STAGE_5_ITERATION_DONE",
+                "--scope-mode", "path",
+                "--target-scope", "src/",
+                "--increment-iteration",
+                "--add-patch-hash", "h1",
+                "--add-patch-hash", "h2",
+                "--add-patch-hash", "h3",
+                "--add-patch-hash", "h4",
+                "--add-resolved", "F1:abc123",
+                "--add-exhausted", "F2",
+                "--add-tombstone-json", '{"canonical_key":"a::b::bug","signature_hash":"dead"}',
+                "--active-git-head", "abc123",
+                "--iteration-start-head", "abc123",
+            )
+            self.assertEqual(upd.returncode, 0, upd.stdout)
+            st = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(st["iteration_index"], 1)
+            self.assertEqual(st["semantic_memory"]["scope_mode"], "path")
+            self.assertEqual(st["episodic_memory"]["cumulative_patch_hashes"], ["h2", "h3", "h4"])
+            self.assertEqual(st["working_state"]["convergence_metrics"]["total_resolved"], 1)
+            self.assertEqual(st["working_state"]["convergence_metrics"]["total_exhausted"], 1)
+            self.assertEqual(st["working_state"]["convergence_metrics"]["total_unverified_tombstones"], 1)
+
+            # build-review-packet escapes ]]> and preserves raw diff verbatim
+            diff_p = Path(tmp) / "u1.diff"
+            f2p_p = Path(tmp) / "f2p.log"
+            out_p = Path(tmp) / "packet.xml"
+            raw_diff = "+++ b/a.py\n+x = ']]>'\n"
+            diff_p.write_text(raw_diff, encoding="utf-8")
+            f2p_p.write_text("ok ]]> done\n", encoding="utf-8")
+            bp = run_gate(
+                "build-review-packet",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--criteria", "fix it",
+                "--diff-file", str(diff_p),
+                "--f2p-log", str(f2p_p),
+                "--out", str(out_p),
+            )
+            self.assertEqual(bp.returncode, 0, bp.stdout)
+            meta = json.loads(bp.stdout)
+            self.assertEqual(meta["escaped_cdata_count"], 2)
+            pkt = out_p.read_text(encoding="utf-8")
+            self.assertIn("]]]]><![CDATA[>", pkt)
+
+            # node --test parsing & offline --exit-code fail-closed
+            node_base = Path(tmp) / "node_base.json"
+            node_log = Path(tmp) / "node.log"
+            node_log.write_text("✖ parses config (1.23ms)\nnot ok 2 - handles edge case\n", encoding="utf-8")
+            nr = run_gate("delta-test-gate", "--repo-dir", tmp, "--record-baseline", str(node_base), "--current-test-log", str(node_log), "--test-framework", "auto")
+            self.assertEqual(nr.returncode, 0, nr.stdout)
+            nb = json.loads(node_base.read_text(encoding="utf-8"))
+            self.assertEqual(nb["framework"], "node")
+            self.assertIn("parses config", nb["failed_tests"])
+            self.assertIn("handles edge case", nb["failed_tests"])
+
+            crash_log = Path(tmp) / "crash.log"
+            crash_log.write_text("SyntaxError: unexpected token\n", encoding="utf-8")
+            offline_crash = run_gate("delta-test-gate", "--repo-dir", tmp, "--baseline-failures", str(node_base), "--current-test-log", str(crash_log), "--exit-code", "2")
+            self.assertEqual(offline_crash.returncode, 2)
+            self.assertEqual(json.loads(offline_crash.stdout)["status"], "TEST_HARNESS_ERROR")
+
+    def test_end_to_end_worktree_gates_commit_rebase_and_finalize(self) -> None:
+        pwsh = shutil.which("pwsh")
+        bash = shutil.which("bash")
+        if os.name == "nt":
+            if pwsh is None:
+                self.skipTest("pwsh not installed")
+            setup_cmd = [pwsh, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1")]
+            clean_cmd = [pwsh, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), "-Finalize"]
+        else:
+            if bash is None:
+                self.skipTest("bash not installed")
+            setup_cmd = [bash, str(SCRIPTS_DIR / "setup-workspace.sh")]
+            clean_cmd = [bash, str(SCRIPTS_DIR / "clean-workspace.sh"), "--finalize"]
+
+        def run_in(cwd: Path, *cmd: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", check=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Initialize repo with 1 bug, 1 passing test, 1 pre-existing failing test, no Pilot .gitignore
+            subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+            (root / "src").mkdir()
+            (root / "src" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "src" / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_calc.py").write_text(
+                "import unittest\n"
+                "class TestCalc(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertEqual(2 + 2, 4)\n"
+                "    def test_preexisting_broken(self):\n"
+                "        self.assertEqual(1, 2)\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "init"], check=True)
+            init_head = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+
+            # 2. Stage 0 bootstrap & verify local info/exclude keeps primary tree clean
+            setup = run_in(root, *setup_cmd)
+            self.assertEqual(setup.returncode, 0, setup.stderr)
+            self.assertEqual(run_in(root, "git", "status", "--porcelain").stdout.strip(), "")
+
+            # 3. Record Gate 2 baselines
+            snap = run_in(root, sys.executable, str(PILOT_GATE), "test-integrity", "--repo-dir", ".")
+            self.assertEqual(snap.returncode, 0, snap.stderr)
+            (root / ".agent_harness" / "test_baseline_checksums.json").write_text(snap.stdout, encoding="utf-8")
+
+            suite_cmd = f'"{sys.executable}" -B -m unittest discover -s tests'
+            base_rec = run_in(
+                root, sys.executable, str(PILOT_GATE), "delta-test-gate",
+                "--repo-dir", ".",
+                "--record-baseline", ".agent_harness/baseline_failures.json",
+                "--cmd", suite_cmd,
+                "--test-framework", "unittest",
+            )
+            self.assertEqual(base_rec.returncode, 0, base_rec.stdout + base_rec.stderr)
+            self.assertEqual(
+                len(json.loads((root / ".agent_harness" / "baseline_failures.json").read_text(encoding="utf-8"))["failed_tests"]),
+                1,
+            )
+
+            # 4. Stage 2: synthesize cwd-relative F2P script in verify worktree, confirm exit 1 unpatched, copy to primary
+            verify_wt = root / ".worktrees" / "verify-F1"
+            subprocess.run(
+                ["git", "-C", str(root), "worktree", "add", "-q", "-B", "workflow/verify/F1", str(verify_wt), "workflow/candidate-fixes"],
+                check=True,
+            )
+            repro_body = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, str(Path.cwd()))\n"
+                "from src.calc import add\n"
+                "assert add(2, 3) == 5, f'got {add(2, 3)}'\n"
+            )
+            verify_repro = verify_wt / ".agent_harness" / "reproduce_F1.py"
+            verify_repro.parent.mkdir(parents=True, exist_ok=True)
+            verify_repro.write_text(repro_body, encoding="utf-8")
+            unpatched_f2p = run_in(verify_wt, sys.executable, str(verify_repro))
+            self.assertNotEqual(unpatched_f2p.returncode, 0)
+
+            primary_repro = root / ".agent_harness" / "reproduce_F1.py"
+            primary_repro.write_bytes(verify_repro.read_bytes())
+
+            # 5. Stage 4: create feature worktree, write external allowlist, capture harness integrity digest
+            feat_wt = root / ".worktrees" / "feature-U1"
+            subprocess.run(
+                ["git", "-C", str(root), "worktree", "add", "-q", "-B", "workflow/feature/U1", str(feat_wt), "workflow/candidate-fixes"],
+                check=True,
+            )
+            unit_dir = root / ".agent_harness" / "units" / "U1"
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            (unit_dir / "allowed_files.json").write_text(json.dumps(["src/calc.py", "src/helper.py"]), encoding="utf-8")
+
+            hi_snap = run_in(root, sys.executable, str(PILOT_GATE), "harness-integrity", "--harness-dir", ".agent_harness")
+            self.assertEqual(hi_snap.returncode, 0, hi_snap.stderr)
+            digest = json.loads(hi_snap.stdout)["digest"]
+
+            # 6. Edit src/calc.py and add untracked src/helper.py (first with # noqa suppression)
+            (feat_wt / "src" / "helper.py").write_text("def sum_two(a, b):  # noqa: E501\n    return a + b\n", encoding="utf-8")
+            (feat_wt / "src" / "calc.py").write_text("from src.helper import sum_two\n\ndef add(a, b):\n    return sum_two(a, b)\n", encoding="utf-8")
+
+            self.assertEqual(run_in(feat_wt, "git", "add", "-N", "--", ".").returncode, 0)
+            diff_res = run_in(feat_wt, "git", "diff", "workflow/candidate-fixes")
+            self.assertEqual(diff_res.returncode, 0, diff_res.stderr)
+            diff_file = root / ".agent_harness" / "U1.diff"
+            diff_file.write_text(diff_res.stdout, encoding="utf-8")
+
+            # Gate 1 rejects when untracked src/helper.py is omitted from --allowed-files
+            b_fail = run_in(root, sys.executable, str(PILOT_GATE), "check-boundary", "--diff-file", ".agent_harness/U1.diff", "--allowed-files", "src/calc.py")
+            self.assertEqual(b_fail.returncode, 1)
+            # Gate 1 passes when both files are allowed
+            b_ok = run_in(root, sys.executable, str(PILOT_GATE), "check-boundary", "--diff-file", ".agent_harness/U1.diff", "--allowed-files", "src/calc.py", "src/helper.py")
+            self.assertEqual(b_ok.returncode, 0, b_ok.stdout)
+
+            # Gate 3 catches # noqa in the newly created untracked file
+            s_fail = run_in(root, sys.executable, str(PILOT_GATE), "check-suppressions", "--diff-file", ".agent_harness/U1.diff")
+            self.assertEqual(s_fail.returncode, 1)
+
+            # Remove suppression and re-diff
+            (feat_wt / "src" / "helper.py").write_text("def sum_two(a, b):\n    return a + b\n", encoding="utf-8")
+            diff_file.write_text(run_in(feat_wt, "git", "diff", "workflow/candidate-fixes").stdout, encoding="utf-8")
+            self.assertEqual(
+                run_in(root, sys.executable, str(PILOT_GATE), "check-suppressions", "--diff-file", ".agent_harness/U1.diff").returncode,
+                0,
+            )
+
+            # Harness integrity still matches pre-edit digest
+            self.assertEqual(
+                run_in(root, sys.executable, str(PILOT_GATE), "harness-integrity", "--harness-dir", ".agent_harness", "--expected-digest", digest).returncode,
+                0,
+            )
+
+            # Gate 2 F2P runs primary copy with cwd=feature worktree and saves log to primary .agent_harness/
+            f2p_cmd = f'"{sys.executable}" "{primary_repro}"'
+            f2p_ok = run_in(
+                root, sys.executable, str(PILOT_GATE), "run-test-cmd",
+                "--cmd", f2p_cmd,
+                "--repo-dir", str(feat_wt),
+                "--save-log", ".agent_harness/U1_f2p.log",
+            )
+            self.assertEqual(f2p_ok.returncode, 0, f2p_ok.stdout + f2p_ok.stderr)
+            self.assertTrue((root / ".agent_harness" / "U1_f2p.log").is_file())
+            self.assertFalse((feat_wt / ".agent_harness" / "U1_f2p.log").exists())
+
+            # Gate 2 delta P2P passes despite 1 pre-existing failing test
+            dg_ok = run_in(
+                root, sys.executable, str(PILOT_GATE), "delta-test-gate",
+                "--repo-dir", str(feat_wt),
+                "--baseline-failures", ".agent_harness/baseline_failures.json",
+                "--cmd", suite_cmd,
+                "--test-framework", "unittest",
+                "--save-log", ".agent_harness/U1_p2p.log",
+            )
+            self.assertEqual(dg_ok.returncode, 0, dg_ok.stdout + dg_ok.stderr)
+            self.assertEqual(json.loads(dg_ok.stdout)["status"], "STATUS_DELTA_REGRESSION_PASS")
+
+            # Gate 2 test-integrity passes
+            self.assertEqual(
+                run_in(root, sys.executable, str(PILOT_GATE), "test-integrity", "--repo-dir", str(feat_wt), "--baseline", ".agent_harness/test_baseline_checksums.json").returncode,
+                0,
+            )
+
+            # Gate 4 build-review-packet contains both files
+            pkt_path = root / ".agent_harness" / "U1_review.xml"
+            bp = run_in(
+                root, sys.executable, str(PILOT_GATE), "build-review-packet",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--criteria", "add(2,3) == 5",
+                "--diff-file", ".agent_harness/U1.diff",
+                "--f2p-log", ".agent_harness/U1_f2p.log",
+                "--p2p-log", ".agent_harness/U1_p2p.log",
+                "--out", str(pkt_path),
+            )
+            self.assertEqual(bp.returncode, 0, bp.stdout + bp.stderr)
+            pkt_text = pkt_path.read_text(encoding="utf-8")
+            self.assertIn("src/calc.py", pkt_text)
+            self.assertIn("src/helper.py", pkt_text)
+
+            # 7. Commit in feature worktree, rebase, fast-forward candidate-fixes, diff-hash, update-state, finalize
+            self.assertEqual(run_in(feat_wt, "git", "add", "-A").returncode, 0)
+            self.assertEqual(run_in(feat_wt, "git", "commit", "-q", "-m", "fix(U1): add correctly").returncode, 0)
+            fix_sha = run_in(feat_wt, "git", "rev-parse", "HEAD").stdout.strip()
+            self.assertEqual(run_in(feat_wt, "git", "rebase", "workflow/candidate-fixes").returncode, 0)
+            self.assertEqual(run_in(root, "git", "merge-base", "--is-ancestor", "workflow/candidate-fixes", "workflow/feature/U1").returncode, 0)
+            self.assertEqual(run_in(root, "git", "branch", "-f", "workflow/candidate-fixes", "workflow/feature/U1").returncode, 0)
+
+            iter_diff = root / ".agent_harness" / "iteration_delta.diff"
+            iter_diff.write_text(run_in(root, "git", "diff", f"{init_head}..workflow/candidate-fixes").stdout, encoding="utf-8")
+            dh = run_in(root, sys.executable, str(PILOT_GATE), "diff-hash", "--diff-file", str(iter_diff), "--history-file", ".workflow_state.json", "--compact")
+            self.assertEqual(dh.returncode, 0, dh.stdout + dh.stderr)
+            cur_hash = json.loads(dh.stdout)["current_hash"]
+            self.assertTrue(cur_hash)
+
+            us = run_in(
+                root, sys.executable, str(PILOT_GATE), "update-state",
+                "--state-file", ".workflow_state.json",
+                "--phase", "STAGE_5_ITERATION_DONE",
+                "--increment-iteration",
+                "--add-patch-hash", cur_hash,
+                "--add-resolved", f"F1:{fix_sha}",
+                "--active-git-head", fix_sha,
+                "--iteration-start-head", fix_sha,
+            )
+            self.assertEqual(us.returncode, 0, us.stdout + us.stderr)
+
+            clean = run_in(root, *clean_cmd)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertTrue(json.loads(clean.stdout)["finalized"])
+
+            # Verify candidate-fixes has committed fix & helper; main stays clean and unpatched
+            self.assertIn("sum_two", run_in(root, "git", "show", "workflow/candidate-fixes:src/helper.py").stdout)
+            self.assertIn("sum_two", run_in(root, "git", "show", "workflow/candidate-fixes:src/calc.py").stdout)
+            self.assertEqual(run_in(root, "git", "rev-parse", "HEAD").stdout.strip(), init_head)
+            self.assertEqual(run_in(root, "git", "status", "--porcelain").stdout.strip(), "")
+
+            # Verify guard_tool.py is inactive post-finalize
+            guard_env = dict(os.environ)
+            guard_env.pop("CI", None)
+            guard_env.pop("PILOT_NON_INTERACTIVE", None)
+            guard_proc = subprocess.run(
+                [sys.executable, str(GUARD), "--harness", "antigravity"],
+                input=json.dumps({"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin main"}}}),
+                capture_output=True, text=True, encoding="utf-8", env=guard_env, check=False,
+            )
+            self.assertEqual(guard_proc.returncode, 0)
+            self.assertEqual(json.loads(guard_proc.stdout), {})
 
 
 if __name__ == "__main__":

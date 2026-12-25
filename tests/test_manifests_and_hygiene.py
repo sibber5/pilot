@@ -182,6 +182,7 @@ class TestManifestsAndHygiene(unittest.TestCase):
         self.assertEqual(pkg.get("exports", {}).get("."), "./index.js")
         self.assertTrue(pkg.get("homepage"), "package.json must declare homepage")
         self.assertTrue(pkg.get("repository"), "package.json must declare repository")
+        self.assertNotIn("AGENTS.md", pkg.get("files", []), "Contributor-only AGENTS.md must not ship in npm tarball")
 
     def test_antigravity_agents_use_only_verified_tools(self) -> None:
         agent_files = sorted((REPO_ROOT / "agents").glob("*.md"))
@@ -235,6 +236,10 @@ class TestManifestsAndHygiene(unittest.TestCase):
             ("codex", cx_entries, "${PLUGIN_ROOT}/scripts/guard_tool.py"),
         ]
         self.assertTrue((REPO_ROOT / "scripts" / "guard_tool.py").is_file())
+        for entry in cl_entries:
+            self.assertIn("NotebookEdit", entry.get("matcher", ""), "Claude PreToolUse matcher must cover NotebookEdit")
+            for hook in entry.get("hooks", []):
+                self.assertEqual(hook.get("onFailure"), "block", "Claude PreToolUse hook must set onFailure='block'")
         for harness, entries, expected_script_ref in specs:
             self.assertTrue(entries, f"No PreToolUse entries found for {harness}")
             for entry in entries:
@@ -245,6 +250,7 @@ class TestManifestsAndHygiene(unittest.TestCase):
                     self.assertEqual(hook.get("type"), "command", f"{harness} hook must be type=command")
                     cmd = hook.get("command", "")
                     self.assertIn(expected_script_ref, cmd, f"{harness} hook must invoke {expected_script_ref}")
+                    self.assertIn("python3", cmd, f"{harness} hook must include python3 fallback")
                     self.assertIn(f"--harness {harness}", cmd, f"{harness} hook must pass --harness {harness}")
 
     def test_prompt_hygiene_and_markdown_links(self) -> None:

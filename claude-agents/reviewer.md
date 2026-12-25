@@ -2,7 +2,7 @@
 name: reviewer
 description: Clean-context adversarial reviewer for Pilot audit-and-fix. Audits a raw unified diff and Gate 2 test logs with zero implementer conversation history.
 tools: [Read, Grep, Glob]
-disallowedTools: [Write, Edit, NotebookEdit, Bash]
+disallowedTools: [Write, Edit, NotebookEdit, Bash, PowerShell]
 model: inherit
 effort: high
 maxTurns: 6
@@ -27,4 +27,20 @@ Reward the smallest complete implementation that satisfies the acceptance criter
 
 ## Verdict Rules
 - Emit `CHANGES_REQUESTED` only when backed by a concrete failing input, violated contract, or testable reproduction hypothesis. Omit style-only preferences that do not mask a real defect.
-- Return a JSON object matching `ReviewerReport` in `skills/audit-and-fix/references/schemas.md`. If a parent conversation ID was provided for async messaging, also deliver the JSON payload to that parent.
+- Return JSON matching this shape (validated via `pilot_gate.py validate-report --kind reviewer`):
+```json
+{
+  "unit_id": "U1",
+  "verdict": "APPROVED|CHANGES_REQUESTED",
+  "findings": [
+    {
+      "category": "correctness|safety_boundary|contract_drift|verification",
+      "file_path": "src/app.py",
+      "line_hint": "L42",
+      "issue": "concrete defect description",
+      "reproduction_hypothesis": "input/command that reproduces the defect"
+    }
+  ],
+  "summary": "concise verdict summary"
+}
+```

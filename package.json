@@ -40,7 +40,6 @@
     "plugin.json",
     ".antigravity-plugin/",
     ".claude-plugin/",
-    "AGENTS.md",
     "README.md",
     "LICENSE"
   ],

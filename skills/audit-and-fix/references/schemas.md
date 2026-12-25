@@ -1,6 +1,6 @@
 # Pilot JSON Output & State Contracts
 
-All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, `minimum`, `maximum`) on wire payloads; enforce length and numeric bounds in application validation (`pilot_gate.py`). Objects declare `"additionalProperties": false`.
+All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, `minimum`, `maximum`) on wire payloads; enforce length, enum, and numeric bounds via `pilot_gate.py validate-report --kind <auditor|verifier|implementer|reviewer> --file <path>`. Objects declare `"additionalProperties": false`.
 
 ## `AuditorReport`
 ```json
@@ -101,7 +101,7 @@ All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, 
 ```
 
 ## `WorkflowState` (`.workflow_state.json`, `state_version: "2.0.0"`)
-- Top-level anchors: `state_version`, `iteration_index`, `active_git_head`, `iteration_start_head`, `integration_branch`.
+- Top-level anchors: `state_version`, `iteration_index`, `active_git_head`, `iteration_start_head`, `integration_branch`, `default_branch`.
 - `semantic_memory`: `scope_mode`, `target_scope`.
 - `episodic_memory`: `resolved_findings` (`[{finding_id, commit_hash}]`), `unverified_tombstones`, `exhausted_implementation_findings`, `cumulative_patch_hashes` (last 3 retained), `active_regression_test_matrix`, `regression_test_matrix_checksum`, `historical_execution_digests`.
 - `working_state`: `active_phase`, optional `active_domain`, optional `token_spend`, `convergence_metrics`.

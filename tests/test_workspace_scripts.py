@@ -42,6 +42,32 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertEqual(info["status"], "OK")
             self.assertTrue((root / ".workflow_state.json").is_file())
             self.assertTrue((root / ".agent_harness").is_dir())
+            state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_data["default_branch"], "main")
+            exclude_text = (root / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+            for entry in (".worktrees/", ".agent_harness/", ".workflow_state.json"):
+                self.assertIn(entry, exclude_text)
+
+            # Re-running setup without -Resume or -Fresh on active state MUST fail
+            refuse = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(refuse.returncode, 0)
+
+            # Re-running with -Resume succeeds and preserves state
+            resumed = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1"), "-Resume"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertTrue(json.loads(resumed.stdout)["resumed"])
 
             # Create verify & feature worktrees
             wt_v = root / ".worktrees" / "verify-F1"
@@ -59,15 +85,19 @@ class TestWorkspaceScripts(unittest.TestCase):
             )
             self.assertNotEqual(bad.returncode, 0)
 
-            # Default cleanup removes worktrees & verify/feature branches, keeps .env & candidate-fixes
+            # Cleanup with -Finalize removes worktrees & verify/feature branches, marks COMPLETED
             clean = subprocess.run(
-                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1")],
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), "-Finalize"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertEqual(clean.returncode, 0, clean.stderr)
+            clean_info = json.loads(clean.stdout)
+            self.assertTrue(clean_info["finalized"])
+            final_state = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(final_state["working_state"]["active_phase"], "COMPLETED")
             self.assertFalse(wt_v.exists())
             self.assertFalse(wt_f.exists())
             self.assertTrue(env_file.is_file())
@@ -78,6 +108,17 @@ class TestWorkspaceScripts(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(br.returncode, 0)
+
+            # After COMPLETED, fresh setup without -Fresh succeeds
+            restart = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(restart.returncode, 0, restart.stderr)
+            self.assertFalse(json.loads(restart.stdout)["resumed"])
 
     def test_powershell_ast_parse(self) -> None:
         scripts = sorted(SCRIPTS_DIR.glob("*.ps1"))
@@ -96,6 +137,111 @@ class TestWorkspaceScripts(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, f"{path.name}: {proc.stderr}")
+
+
+@unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "POSIX bash test skipped on Windows or without bash")
+class TestPosixWorkspaceScripts(unittest.TestCase):
+    def test_posix_setup_and_clean_json_and_boundaries(self) -> None:
+        bash = shutil.which("bash")
+        assert bash is not None
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            env_file = root / ".env"
+            env_file.write_text("SECRET=keep-me\n", encoding="utf-8")
+
+            setup = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh"), "--integration-branch", 'workflow/candidate-"fixes"'],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            # Some git versions reject double quotes in branch names; fall back to normal branch
+            if setup.returncode != 0:
+                setup = subprocess.run(
+                    [bash, str(SCRIPTS_DIR / "setup-workspace.sh")],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            self.assertEqual(setup.returncode, 0, setup.stderr)
+            info = json.loads(setup.stdout)
+            self.assertEqual(info["status"], "OK")
+            self.assertTrue((root / ".workflow_state.json").is_file())
+            state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_data["default_branch"], "main")
+            exclude_text = (root / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+            for entry in (".worktrees/", ".agent_harness/", ".workflow_state.json"):
+                self.assertIn(entry, exclude_text)
+
+            # Re-running setup without --resume or --fresh on active state MUST fail
+            refuse = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(refuse.returncode, 0)
+
+            # Re-running with --resume succeeds and preserves state
+            resumed = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh"), "--resume"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertTrue(json.loads(resumed.stdout)["resumed"])
+
+            wt_v = root / ".worktrees" / "verify-F1"
+            subprocess.run(
+                ["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/verify/F1", str(wt_v), info["integration_branch"]],
+                check=True,
+            )
+
+            bad = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "clean-workspace.sh"), str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+
+            clean = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "clean-workspace.sh"), "--finalize"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            clean_info = json.loads(clean.stdout)
+            self.assertEqual(clean_info["status"], "OK")
+            self.assertTrue(clean_info["finalized"])
+            self.assertIn("removed_worktrees", clean_info)
+            self.assertIn("removed_branches", clean_info)
+            self.assertIsInstance(clean_info["removed_worktrees"], list)
+            self.assertIsInstance(clean_info["removed_branches"], list)
+            self.assertFalse(wt_v.exists())
+            self.assertTrue(env_file.is_file())
+            final_state = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(final_state["working_state"]["active_phase"], "COMPLETED")
+
+            # After COMPLETED, fresh setup without --fresh succeeds
+            restart = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(restart.returncode, 0, restart.stderr)
+            self.assertFalse(json.loads(restart.stdout)["resumed"])
 
 
 if __name__ == "__main__":

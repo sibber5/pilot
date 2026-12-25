@@ -5,7 +5,10 @@ param(
     [string]$WorktreePath,
 
     [Parameter(Mandatory = $false)]
-    [switch]$ResetRoot
+    [switch]$ResetRoot,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Finalize
 )
 
 $ErrorActionPreference = "Stop"
@@ -170,10 +173,35 @@ if ($ResetRoot) {
     }
 }
 
+$finalized = $false
+$statePath = Join-Path $repoRoot ".workflow_state.json"
+if ($Finalize -and (Test-Path -LiteralPath $statePath)) {
+    $encoding = [System.Text.UTF8Encoding]::new($false)
+    $rawState = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+    if ($null -eq $rawState) {
+        $rawState = @{}
+    }
+    if (-not $rawState.ContainsKey("working_state") -or $null -eq $rawState["working_state"]) {
+        $rawState["working_state"] = @{}
+    }
+    $rawState["working_state"]["active_phase"] = "COMPLETED"
+    $tmp = Join-Path $repoRoot (".workflow_state_tmp_" + [System.Guid]::NewGuid().ToString("N") + ".json")
+    try {
+        [System.IO.File]::WriteAllText($tmp, (($rawState | ConvertTo-Json -Depth 15) + "`n"), $encoding)
+        [System.IO.File]::Move($tmp, $statePath, $true)
+    } finally {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $finalized = $true
+}
+
 $summary = [ordered]@{
     status            = "OK"
     removed_worktrees = $removedWorktrees
     removed_branches  = $removedBranches
     reset_root        = [bool]$ResetRoot
+    finalized         = $finalized
 }
 Write-Output ($summary | ConvertTo-Json -Compress)

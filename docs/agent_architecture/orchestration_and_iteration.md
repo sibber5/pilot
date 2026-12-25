@@ -21,7 +21,7 @@ Where:
 - $F_{\text{count}}$: Number of files implicated in the verified audit item.
 - $S_{\text{count}}$: Number of distinct AST symbols (classes, functions, interfaces) requiring edits.
 - $D_{\text{depth}}$: Maximum depth of call-graph dependencies between modified symbols and the rest of the codebase.
-- $A_{\text{score}}$: Ambiguity Score ($0.0 \le A \le 1.0$), measuring whether reproduction requires multiple environmental prerequisites.
+- $A_{\text{score}}$: Coupling / Ambiguity Score ($0.0 \le A \le 1.0$; CLI flag `--coupling`, alias `--ambiguity`), measuring interface/cross-cutting coupling (`0.0` isolated, `0.5` shared helper/interface, `1.0` cross-cutting API/schema/env) and environmental prerequisites.
 - Recommended Weights: $w_f = 0.35, w_s = 0.25, w_d = 0.25, w_a = 0.15$.
 
 ```
@@ -37,7 +37,7 @@ Where:
              │                           │
              ▼                           ▼
    [BYPASS PLANNING]             [ENFORCE PLANNING]
-   Direct dispatch to            Dispatch to Planner Agent:
+   Direct dispatch to            Coordinator DAG Phase (pilot_gate.py):
    Implementer Agent             - Construct Task DAG
                                  - Symbol Reservation Mapping
 ```
@@ -46,7 +46,7 @@ Where:
 | Condition / Threshold | Execution Path | Rationale & Evidence |
 | :--- | :--- | :--- |
 | **$T_C < 1.5$** (Single file, $\le 2$ localized symbols, verified reproduction command exists) | **Bypass Planning** $\rightarrow$ Direct Implementation | Eliminates intermediate planning churn, latency, and token overhead when executing directly against a verified reproduction command (consistent with Anthropic's start-simple guidance). |
-| **$T_C \ge 1.5$** (Multi-file, cross-module dependencies, interface/schema changes) | **Enforce Planning** $\rightarrow$ Planner Agent DAG | Complex modifications require dependency sequencing to avoid breaking caller contracts. |
+| **$T_C \ge 1.5$** (Multi-file, cross-module dependencies, interface/schema changes) | **Enforce Planning** $\rightarrow$ Coordinator DAG (`pilot_gate.py partition-units`) | Complex modifications require dependency sequencing to avoid breaking caller contracts. |
 
 ---
 
@@ -121,7 +121,7 @@ Iteration N State
 When passing context from Iteration $N$ to Iteration $N+1$, the orchestrator **must not** forward the raw conversational history of previous agent turns. Instead, it compiles an immutable **State Delta Summary**:
 - Fixed issues and their associated commit hashes.
 - Current active test assertions.
-- Current repository architectural map (refreshed via Tree-sitter).
+- Current repository architectural map (refreshed via Tree-sitter in reference architectures; native search/LSP in Pilot v2).
 - Active Unverified Tombstones to prevent "Verify Again" loops.
 
 To prevent degradation across long-running loops, this workflow distinguishes between **cross-iteration clean context resets** and **intra-turn / mid-session compaction**:
@@ -171,8 +171,8 @@ An iteration loop must terminate deterministically based on formal stopping crit
    $$\text{Hash}(\text{Patch}_{N}) == \text{Hash}(\text{Patch}_{N-2})$$
    If patch oscillation is detected, the loop immediately halts and escalates to human review with an `OSCILLATION_DETECTED` warning.
 3. **Hard Bounds:**
-   - **Max Iterations ($X$):** Defaults to $X=3$; hard ceiling at $X=5$.
-   - **Token / Financial Budget:** Hard execution cutoff.
+   - **Max Iterations ($X$):** Defaults to $X=1$ for narrow scopes (`diff` or single-file `path`) and $X=3$ for broad scopes (`full` or multi-file `path`), with diff-scoped re-audits on `iteration > 1`; hard ceiling at $X=5$ (user-overridable; Gate 4 adversarial review remains mandatory).
+   - **Token / Financial Budget:** Hard execution cutoff *(reference architecture; Pilot v2 enforces iteration bounds `X=3`/`5`, per-agent turn caps, and optional `--remaining-budget-ratio` pool clamping)*.
 
 ---
 
@@ -208,7 +208,7 @@ Decoupling these planes lets a sandbox be discarded and recreated on failure or 
 
 ### 4.2 Standardized Interfaces
 
-1. **Tool Invocation via Model Context Protocol (MCP) & Efficient Tool Access:**
+1. **Tool Invocation via Model Context Protocol (MCP) & Efficient Tool Access:** *(Reference architecture — Pilot v2 ships zero MCP servers and executes via native harness tools plus the zero-dependency `pilot_gate.py` CLI.)*
    All filesystem, search, testing, and git operations are implemented as standard MCP tools aligned with the stable MCP specification ([`2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28)), which defines a stateless request/response protocol, direct server discovery, Streamable HTTP transport, and structured tool outputs. By exposing capabilities through stateless MCP servers, the workflow executes identically across Google Antigravity CLI, Claude Code, Codex CLI, or cloud CI containers without sticky session state.
    To keep large tool catalogs and intermediate payloads from bloating the context window, combine Anthropic's [*Code Execution with MCP*](https://www.anthropic.com/research/code-execution-with-mcp) pattern with on-demand tool discovery and scripted orchestration:
    - **Tool Search Tool:** Defer non-core schemas and discover/load only the tool definitions relevant to the current step instead of injecting every MCP schema up front (see Anthropic's [Tool Search Tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool) guide). Where providers support mid-conversation tool additions without mutating the initial tool list, on-demand loading also preserves the cached prompt prefix.

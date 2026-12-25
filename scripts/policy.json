@@ -1,0 +1,37 @@
+{
+  "test_file_patterns": [
+    {"pattern": "(^|/)tests?/", "ignore_case": true},
+    {"pattern": "(^|/)__tests__/", "ignore_case": true},
+    {"pattern": "(^|/)test_[^/]+\\.py$", "ignore_case": true},
+    {"pattern": "_test\\.[^/]+$", "ignore_case": true},
+    {"pattern": "\\.spec\\.[^/]+$", "ignore_case": true},
+    {"pattern": "\\.test\\.[^/]+$", "ignore_case": true},
+    {"pattern": "Tests?\\.[^/]+$", "ignore_case": false}
+  ],
+  "build_config_patterns": [
+    {"pattern": "(^|/)pyproject\\.toml$", "ignore_case": true},
+    {"pattern": "(^|/)package\\.json$", "ignore_case": true},
+    {"pattern": "(^|/)package-lock\\.json$", "ignore_case": true},
+    {"pattern": "(^|/)pnpm-lock\\.yaml$", "ignore_case": true},
+    {"pattern": "(^|/)yarn\\.lock$", "ignore_case": true},
+    {"pattern": "(^|/)Cargo\\.toml$", "ignore_case": true},
+    {"pattern": "(^|/)Cargo\\.lock$", "ignore_case": true},
+    {"pattern": "(^|/)go\\.mod$", "ignore_case": true},
+    {"pattern": "(^|/)go\\.sum$", "ignore_case": true},
+    {"pattern": "(^|/)Makefile$", "ignore_case": true},
+    {"pattern": "(^|/)CMakeLists\\.txt$", "ignore_case": true},
+    {"pattern": "(^|/)conftest\\.py$", "ignore_case": true},
+    {"pattern": "(^|/)tsconfig(\\.[^/]+)?\\.json$", "ignore_case": true},
+    {"pattern": "(^|/)ruff\\.toml$", "ignore_case": true},
+    {"pattern": "(^|/)\\.eslintrc(\\.[^/]+)?$", "ignore_case": true},
+    {"pattern": "(^|/)eslint\\.config\\.[^/]+$", "ignore_case": true},
+    {"pattern": "(^|/)\\.github/workflows/", "ignore_case": true},
+    {"pattern": "(^|/)Dockerfile(\\.[^/]+)?$", "ignore_case": true},
+    {"pattern": "\\.csproj$", "ignore_case": true},
+    {"pattern": "(^|/)Directory\\.Packages\\.props$", "ignore_case": true},
+    {"pattern": "(^|/)Directory\\.Build\\.(props|targets)$", "ignore_case": true}
+  ],
+  "powershell_rm_aliases": ["remove-item", "ri", "del", "erase", "rd", "rmdir"],
+  "default_protected_branches": ["main", "master"],
+  "terminal_workflow_phases": ["COMPLETED", "ABORTED"]
+}

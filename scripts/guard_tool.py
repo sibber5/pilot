@@ -3,9 +3,11 @@
 
 Enforces:
 1. Tier 3 irreversible command gating (git push, main/master merge/rebase/delete,
-   git reset --hard outside .worktrees/, recursive forced deletion outside .worktrees/).
-2. Gate 1 active feature-worktree file boundary protection (whitelisting .agent_harness/**
-   and optional .agent_harness/allowed_files.json; denying existing test/build edits).
+   git reset --hard outside .worktrees/, recursive forced deletion outside .worktrees/,
+   clean-workspace --reset-root / -ResetRoot).
+2. Gate 1 active feature-worktree file boundary protection (denying .agent_harness/**
+   and existing test files; enforcing per-unit allowlists stored outside feature worktrees
+   under <primary_root>/.agent_harness/units/<unit_id>/allowed_files.json).
 
 Activates only when Pilot workflow state is active in the workspace so normal
 non-Pilot sessions experience zero interference.
@@ -18,50 +20,40 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-TEST_FILE_PATTERNS = (
-    re.compile(r"(^|/)tests?/", re.IGNORECASE),
-    re.compile(r"(^|/)__tests__/", re.IGNORECASE),
-    re.compile(r"(^|/)test_[^/]+\.py$", re.IGNORECASE),
-    re.compile(r"_test\.[^/]+$", re.IGNORECASE),
-    re.compile(r"\.spec\.[^/]+$", re.IGNORECASE),
-    re.compile(r"\.test\.[^/]+$", re.IGNORECASE),
-    re.compile(r"Tests?\.[^/]+$"),
-)
+def _load_policy() -> dict[str, Any]:
+    policy_path = Path(__file__).resolve().parent / "policy.json"
+    return json.loads(policy_path.read_text(encoding="utf-8"))
 
-BUILD_CONFIG_PATTERNS = (
-    re.compile(r"(^|/)pyproject\.toml$", re.IGNORECASE),
-    re.compile(r"(^|/)package\.json$", re.IGNORECASE),
-    re.compile(r"(^|/)package-lock\.json$", re.IGNORECASE),
-    re.compile(r"(^|/)pnpm-lock\.yaml$", re.IGNORECASE),
-    re.compile(r"(^|/)yarn\.lock$", re.IGNORECASE),
-    re.compile(r"(^|/)Cargo\.toml$", re.IGNORECASE),
-    re.compile(r"(^|/)Cargo\.lock$", re.IGNORECASE),
-    re.compile(r"(^|/)go\.mod$", re.IGNORECASE),
-    re.compile(r"(^|/)go\.sum$", re.IGNORECASE),
-    re.compile(r"(^|/)Makefile$", re.IGNORECASE),
-    re.compile(r"(^|/)CMakeLists\.txt$", re.IGNORECASE),
-    re.compile(r"(^|/)conftest\.py$", re.IGNORECASE),
-    re.compile(r"(^|/)tsconfig(\.[^/]+)?\.json$", re.IGNORECASE),
-    re.compile(r"(^|/)ruff\.toml$", re.IGNORECASE),
-    re.compile(r"(^|/)\.eslintrc(\.[^/]+)?$", re.IGNORECASE),
-    re.compile(r"(^|/)eslint\.config\.[^/]+$", re.IGNORECASE),
-    re.compile(r"(^|/)\.github/workflows/", re.IGNORECASE),
-    re.compile(r"(^|/)Dockerfile(\.[^/]+)?$", re.IGNORECASE),
-    re.compile(r"\.csproj$", re.IGNORECASE),
-    re.compile(r"(^|/)Directory\.Packages\.props$", re.IGNORECASE),
-    re.compile(r"(^|/)Directory\.Build\.(props|targets)$", re.IGNORECASE),
-)
+
+_POLICY = _load_policy()
+
+
+def _compile_patterns(entries: list[dict[str, Any]]) -> tuple[re.Pattern[str], ...]:
+    return tuple(
+        re.compile(e["pattern"], re.IGNORECASE if e.get("ignore_case") else 0)
+        for e in entries
+    )
+
+
+TEST_FILE_PATTERNS = _compile_patterns(_POLICY["test_file_patterns"])
+BUILD_CONFIG_PATTERNS = _compile_patterns(_POLICY["build_config_patterns"])
 
 PATCH_FILE_RE = re.compile(
     r"^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$"
     r"|^\*\*\*\s+Move\s+to:\s*(.+?)\s*$",
     re.MULTILINE,
 )
+
+POWERSHELL_RM_ALIASES = set(_POLICY["powershell_rm_aliases"])
+DEFAULT_PROTECTED_BRANCHES = set(_POLICY["default_protected_branches"])
+TERMINAL_WORKFLOW_PHASES = set(_POLICY["terminal_workflow_phases"])
+DYNAMIC_PATH_CHARS_RE = re.compile(r"[$`*?\[]")
 
 
 def _is_truthy(value: str | None) -> bool:
@@ -78,6 +70,16 @@ def _norm_posix(path_str: str) -> str:
     return path_str.replace("\\", "/")
 
 
+def _is_strictly_inside(candidate: Path, container: Path) -> bool:
+    try:
+        cand = candidate.resolve()
+        base = container.resolve()
+        rel = cand.relative_to(base)
+        return str(rel) not in ("", ".")
+    except (OSError, ValueError):
+        return False
+
+
 def _is_inside_worktree_dir(cwd: str) -> tuple[bool, str]:
     norm = _norm_posix(os.path.abspath(cwd))
     lower = norm.lower()
@@ -88,6 +90,23 @@ def _is_inside_worktree_dir(cwd: str) -> tuple[bool, str]:
     if "/.worktrees/" in lower:
         return True, "other"
     return False, ""
+
+
+def _extract_unit_id(branch: str, cwd: str, repo_root: Path | None) -> str:
+    if branch.startswith("workflow/feature/"):
+        raw = branch[len("workflow/feature/"):].strip()
+        if raw and ".." not in raw and "/" not in raw and "\\" not in raw:
+            return raw
+    for probe in (cwd, str(repo_root) if repo_root is not None else ""):
+        if not probe:
+            continue
+        norm = _norm_posix(probe)
+        m = re.search(r"/\.worktrees/feature-([^/]+)", norm, re.IGNORECASE)
+        if m:
+            raw = m.group(1).strip()
+            if raw and ".." not in raw:
+                return raw
+    return ""
 
 
 def _git_query(cwd: str, *args: str) -> str | None:
@@ -115,32 +134,73 @@ def _find_repo_root_fallback(cwd: str) -> Path | None:
     return None
 
 
+def _read_workflow_state(root: Path) -> tuple[bool, dict[str, Any] | None]:
+    """Return (exists, parsed_dict_or_None) for <root>/.workflow_state.json."""
+    state_path = root / ".workflow_state.json"
+    if not state_path.is_file():
+        return False, None
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return True, data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return True, None
+
+
+def _is_state_active(state: dict[str, Any] | None) -> bool:
+    if state is None:
+        return True
+    ws = state.get("working_state")
+    if isinstance(ws, dict):
+        phase = str(ws.get("active_phase") or "").strip().upper()
+        if phase in TERMINAL_WORKFLOW_PHASES:
+            return False
+    return True
+
+
 def _get_pilot_context(cwd: str) -> dict[str, Any]:
     effective_cwd = cwd if cwd and os.path.isdir(cwd) else os.getcwd()
     in_wt, wt_kind = _is_inside_worktree_dir(effective_cwd)
     repo_root_str = _git_query(effective_cwd, "rev-parse", "--show-toplevel")
     branch = _git_query(effective_cwd, "branch", "--show-current") or ""
-    repo_root = Path(repo_root_str).resolve() if repo_root_str else _find_repo_root_fallback(effective_cwd)
+    repo_root = (
+        Path(repo_root_str).resolve()
+        if repo_root_str
+        else _find_repo_root_fallback(effective_cwd)
+    )
 
-    has_state_file = False
+    primary_root = repo_root
+    has_active_state = False
+    protected_branches = set(DEFAULT_PROTECTED_BRANCHES)
     if repo_root is not None:
-        if (repo_root / ".workflow_state.json").is_file():
-            has_state_file = True
-        # Also check primary checkout if inside .worktrees/<name>
+        exists, state = _read_workflow_state(repo_root)
+        if exists:
+            if _is_state_active(state):
+                has_active_state = True
+            if isinstance(state, dict):
+                db = state.get("default_branch")
+                if isinstance(db, str) and db.strip() and not db.strip().startswith("workflow/"):
+                    protected_branches.add(db.strip())
         norm_root = _norm_posix(str(repo_root))
         wt_marker = "/.worktrees/"
         if wt_marker in norm_root.lower():
             idx = norm_root.lower().index(wt_marker)
-            primary_root = Path(norm_root[:idx])
-            if (primary_root / ".workflow_state.json").is_file():
-                has_state_file = True
+            primary_root = Path(norm_root[:idx]).resolve()
+            p_exists, p_state = _read_workflow_state(primary_root)
+            if p_exists:
+                if _is_state_active(p_state):
+                    has_active_state = True
+                if isinstance(p_state, dict):
+                    db = p_state.get("default_branch")
+                    if isinstance(db, str) and db.strip() and not db.strip().startswith("workflow/"):
+                        protected_branches.add(db.strip())
 
     active = (
-        has_state_file
+        has_active_state
         or branch.startswith("workflow/")
         or wt_kind in {"verify", "feature"}
     )
     feature_active = branch.startswith("workflow/feature/") or wt_kind == "feature"
+    unit_id = _extract_unit_id(branch, effective_cwd, repo_root) if feature_active else ""
     return {
         "active": active,
         "feature_active": feature_active,
@@ -148,6 +208,9 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
         "wt_kind": wt_kind,
         "branch": branch,
         "repo_root": repo_root,
+        "primary_root": primary_root,
+        "unit_id": unit_id,
+        "protected_branches": protected_branches,
         "cwd": effective_cwd,
     }
 
@@ -221,6 +284,10 @@ def _extract_event(harness: str, payload: dict[str, Any]) -> tuple[str, str, str
         raw = tool_input.get("file_path")
         if isinstance(raw, str) and raw.strip():
             files.append(raw.strip())
+    elif tool_name == "NotebookEdit":
+        raw = tool_input.get("notebook_path") or tool_input.get("file_path")
+        if isinstance(raw, str) and raw.strip():
+            files.append(raw.strip())
     elif tool_name == "apply_patch":
         raw = tool_input.get("command")
         if isinstance(raw, str):
@@ -231,59 +298,407 @@ def _extract_event(harness: str, payload: dict[str, Any]) -> tuple[str, str, str
     return str(cwd), tool_name, cmd, files
 
 
+def _split_shell_segments(cmd: str) -> list[str]:
+    """Split a shell command on unquoted &&, ||, ;, |, and newlines, stripping unquoted comments."""
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            elif quote == '"' and ch == "\\" and i + 1 < n:
+                i += 1
+                buf.append(cmd[i])
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (not buf or buf[-1].isspace()):
+            # Strip unquoted comment until newline
+            while i < n and cmd[i] != "\n":
+                i += 1
+            continue
+        if ch in ("\n", "\r", ";"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            i += 1
+            continue
+        if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            i += 2
+            continue
+        if ch == "|":
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            i += 2 if (i + 1 < n and cmd[i + 1] == "|") else 1
+            continue
+        buf.append(ch)
+        i += 1
+    seg = "".join(buf).strip()
+    if seg:
+        segments.append(seg)
+    return segments
+
+
+def _tokenize_preserve_backslash(seg: str) -> list[str] | None:
+    """Quote-aware tokenizer preserving backslashes for Windows/PowerShell paths."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    in_tok = False
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+            in_tok = True
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            in_tok = True
+            i += 1
+            continue
+        if ch.isspace():
+            if in_tok:
+                tokens.append("".join(buf))
+                buf = []
+                in_tok = False
+            i += 1
+            continue
+        buf.append(ch)
+        in_tok = True
+        i += 1
+    if quote is not None:
+        return None
+    if in_tok:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _worktrees_container(ctx: dict[str, Any]) -> Path | None:
+    primary_root: Path | None = ctx.get("primary_root")
+    if primary_root is None:
+        return None
+    return (primary_root / ".worktrees").resolve()
+
+
+def _resolve_target_path(raw: str, cwd: str) -> Path | None:
+    cleaned = raw.strip()
+    if not cleaned or DYNAMIC_PATH_CHARS_RE.search(cleaned):
+        return None
+    try:
+        if os.path.isabs(cleaned) or re.match(r"^[A-Za-z]:[/\\]", cleaned):
+            return Path(cleaned).resolve()
+        return (Path(cwd) / cleaned).resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _all_targets_inside_worktrees(targets: list[str], ctx: dict[str, Any]) -> bool:
+    wt_root = _worktrees_container(ctx)
+    if wt_root is None or not targets:
+        return False
+    cwd = ctx["cwd"]
+    for raw in targets:
+        resolved = _resolve_target_path(raw, cwd)
+        if resolved is None or not _is_strictly_inside(resolved, wt_root):
+            return False
+    return True
+
+
+def _extract_git_dir_and_subcmd(tokens: list[str]) -> tuple[str | None, str | None, list[str]]:
+    """Parse git [-C <dir>] [global flags...] <subcmd> <args...>."""
+    if not tokens:
+        return None, None, []
+    cmd_base = posixpath.basename(_norm_posix(tokens[0])).lower()
+    if cmd_base not in {"git", "git.exe"}:
+        return None, None, []
+    git_dir: str | None = None
+    i = 1
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok == "-C" and i + 1 < n:
+            git_dir = tokens[i + 1]
+            i += 2
+        elif tok.startswith("-C") and len(tok) > 2:
+            git_dir = tok[2:]
+            i += 1
+        elif tok in {"-c", "--git-dir", "--work-tree", "--namespace"} and i + 1 < n:
+            i += 2
+        elif tok.startswith("-"):
+            i += 1
+        else:
+            return git_dir, tok.lower(), tokens[i + 1:]
+    return git_dir, None, []
+
+
+def _check_rm_segment(seg: str, ctx: dict[str, Any]) -> str | None:
+    try:
+        tokens = shlex.split(seg, posix=True)
+    except ValueError:
+        if re.search(r"\brm\b", seg):
+            return (
+                "Tier 3 action blocked by Pilot: unparseable deletion command "
+                "requires explicit human approval."
+            )
+        return None
+    if not tokens:
+        return None
+    idx = 0
+    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return None
+    cmd_base = posixpath.basename(_norm_posix(tokens[idx])).lower()
+    if cmd_base != "rm":
+        return None
+    after_dd = False
+    targets: list[str] = []
+    for tok in tokens[idx + 1:]:
+        if not after_dd and tok == "--":
+            after_dd = True
+            continue
+        if not after_dd and tok.startswith("-") and len(tok) > 1:
+            continue
+        targets.append(tok)
+    if targets and not _all_targets_inside_worktrees(targets, ctx):
+        return (
+            "Tier 3 action blocked by Pilot: deleting files ('rm') "
+            "outside .worktrees/ requires explicit human approval."
+        )
+    return None
+
+
+def _check_powershell_rm_segment(seg: str, ctx: dict[str, Any]) -> str | None:
+    if not re.search(r"\b(?:Remove-Item|ri|del|erase|rd|rmdir)\b", seg, re.IGNORECASE):
+        return None
+    tokens = _tokenize_preserve_backslash(seg)
+    if tokens is None:
+        return (
+            "Tier 3 action blocked by Pilot: unparseable PowerShell removal command "
+            "requires explicit human approval."
+        )
+    if not tokens:
+        return None
+    cmd_base = tokens[0].lower()
+    if cmd_base not in POWERSHELL_RM_ALIASES:
+        return None
+    targets: list[str] = []
+    i = 1
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        low = tok.lower()
+        if low.startswith("-"):
+            if low in {"-path", "-literalpath"} and i + 1 < n:
+                targets.extend([p.strip() for p in tokens[i + 1].split(",") if p.strip()])
+                i += 2
+                continue
+            if low.startswith("-path:") or low.startswith("-literalpath:"):
+                val = tok.split(":", 1)[1]
+                targets.extend([p.strip() for p in val.split(",") if p.strip()])
+                i += 1
+                continue
+            i += 1
+            continue
+        targets.extend([p.strip() for p in tok.split(",") if p.strip()])
+        i += 1
+    if targets and not _all_targets_inside_worktrees(targets, ctx):
+        return (
+            "Tier 3 action blocked by Pilot: PowerShell deletion "
+            "outside .worktrees/ requires explicit human approval."
+        )
+    return None
+
+
+def _check_git_segment(seg: str, ctx: dict[str, Any]) -> tuple[str | None, bool]:
+    """Return (tier3_reason_or_None, switched_to_protected_branch)."""
+    tokens = _tokenize_preserve_backslash(seg)
+    if tokens is None:
+        return None, False
+    idx = 0
+    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+        idx += 1
+    git_dir, subcmd, args = _extract_git_dir_and_subcmd(tokens[idx:])
+    if not subcmd:
+        return None, False
+
+    protected: set[str] = set(ctx.get("protected_branches") or DEFAULT_PROTECTED_BRANCHES)
+    protected_refs = {f"refs/heads/{b}" for b in protected}
+    protected_all = protected | protected_refs
+
+    if subcmd == "push":
+        return (
+            "Tier 3 action blocked by Pilot: 'git push' publishes changes externally and "
+            "requires explicit human approval.",
+            False,
+        )
+
+    if subcmd == "branch":
+        has_mut_flag = False
+        targets_default = False
+        for a in args:
+            if a in {"-D", "-d", "-f", "-M", "-m", "--delete", "--force", "--move"}:
+                has_mut_flag = True
+            elif a in protected_all:
+                targets_default = True
+            elif re.match(r"^-[dDfMm]+$", a):
+                has_mut_flag = True
+        if has_mut_flag and targets_default:
+            return (
+                "Tier 3 action blocked by Pilot: deleting or force-updating a protected branch "
+                "requires explicit human approval.",
+                False,
+            )
+
+    if subcmd == "checkout":
+        has_force_b = any(a in {"-B", "--force"} for a in args)
+        targets_default = any(a in protected for a in args)
+        if has_force_b and targets_default:
+            return (
+                "Tier 3 action blocked by Pilot: force-resetting a protected branch "
+                "requires explicit human approval.",
+                False,
+            )
+        return None, targets_default
+
+    if subcmd == "switch":
+        has_force_c = any(a in {"-C", "--force-create"} for a in args)
+        targets_default = any(a in protected for a in args)
+        if has_force_c and targets_default:
+            return (
+                "Tier 3 action blocked by Pilot: force-resetting a protected branch "
+                "requires explicit human approval.",
+                False,
+            )
+        return None, targets_default
+
+    if subcmd == "update-ref":
+        if any(a in protected_refs for a in args):
+            return (
+                "Tier 3 action blocked by Pilot: updating a protected branch ref "
+                "requires explicit human approval.",
+                False,
+            )
+
+    if subcmd in {"merge", "rebase"}:
+        if "--abort" in args:
+            return None, False
+        effective_branch = ctx["branch"]
+        if git_dir:
+            eff = _resolve_target_path(git_dir, ctx["cwd"])
+            if eff is None:
+                return (
+                    "Tier 3 action blocked by Pilot: unresolvable 'git -C' target for "
+                    f"{subcmd} requires explicit human approval.",
+                    False,
+                )
+            queried = _git_query(str(eff), "branch", "--show-current")
+            if queried is None:
+                return (
+                    "Tier 3 action blocked by Pilot: unable to verify branch for "
+                    f"'git -C {git_dir} {subcmd}'; requires explicit human approval.",
+                    False,
+                )
+            effective_branch = queried
+        if effective_branch in protected:
+            return (
+                f"Tier 3 action blocked by Pilot: merging or rebasing while on '{effective_branch}' "
+                "requires explicit human approval.",
+                False,
+            )
+
+    if subcmd == "reset" and "--hard" in args:
+        wt_root = _worktrees_container(ctx)
+        eff_dir_raw = git_dir if git_dir is not None else ctx["cwd"]
+        eff_dir = _resolve_target_path(eff_dir_raw, ctx["cwd"])
+        if eff_dir is None or wt_root is None or not _is_strictly_inside(eff_dir, wt_root):
+            return (
+                "Tier 3 action blocked by Pilot: 'git reset --hard' outside an isolated "
+                ".worktrees/ checkout requires explicit human approval.",
+                False,
+            )
+
+    if subcmd == "clean":
+        has_force = any(
+            a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
+            for a in args
+        )
+        if has_force:
+            wt_root = _worktrees_container(ctx)
+            eff_dir_raw = git_dir if git_dir is not None else ctx["cwd"]
+            eff_dir = _resolve_target_path(eff_dir_raw, ctx["cwd"])
+            if eff_dir is None or wt_root is None or not _is_strictly_inside(eff_dir, wt_root):
+                return (
+                    "Tier 3 action blocked by Pilot: 'git clean -f' outside an isolated "
+                    ".worktrees/ checkout requires explicit human approval.",
+                    False,
+                )
+
+    return None, False
+
+
 def _tier3_reason(cmd: str, ctx: dict[str, Any]) -> str | None:
     stripped = cmd.strip()
     if not stripped:
         return None
-    branch = ctx["branch"]
-    in_wt = ctx["in_worktree"]
 
-    if re.search(r"\bgit\s+(?:-[^\n]*?\s+)*push\b", stripped, re.IGNORECASE):
-        return (
-            "Tier 3 action blocked by Pilot: 'git push' publishes changes externally and "
-            "requires explicit human approval."
-        )
+    segments = _split_shell_segments(stripped)
+    switched_to_default = False
 
-    if re.search(r"\bgit\s+(?:-[^\n]*?\s+)*branch\s+-(?:D|d|f|M|m)\s+(?:refs/heads/)?(?:main|master)\b", stripped):
-        return (
-            "Tier 3 action blocked by Pilot: deleting or force-updating 'main'/'master' "
-            "requires explicit human approval."
-        )
-
-    if re.search(r"\bgit\s+(?:checkout|switch)\s+(?:-[^\n]*?\s+)*(?:main|master)\b.*?(?:&&|;|\|\|)\s*git\s+(?:merge|rebase)\b", stripped, re.IGNORECASE):
-        return (
-            "Tier 3 action blocked by Pilot: merging or rebasing into 'main'/'master' "
-            "requires explicit human approval."
-        )
-
-    if branch in {"main", "master"} and re.search(
-        r"\bgit\s+(?:-[^\n]*?\s+)*(?:merge|rebase)\b(?!\s+--abort\b)", stripped, re.IGNORECASE
-    ):
-        return (
-            f"Tier 3 action blocked by Pilot: merging or rebasing while on '{branch}' "
-            "requires explicit human approval."
-        )
-
-    if not in_wt and re.search(r"\bgit\s+(?:-[^\n]*?\s+)*reset\s+--hard\b", stripped, re.IGNORECASE):
-        return (
-            "Tier 3 action blocked by Pilot: 'git reset --hard' outside an isolated "
-            ".worktrees/ checkout requires explicit human approval."
-        )
-
-    if not in_wt and re.search(r"\brm\s+-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)\b", stripped):
-        if ".worktrees/" not in _norm_posix(stripped):
+    for seg in segments:
+        if re.search(r"clean-workspace\.(?:sh|ps1)", seg, re.IGNORECASE) and re.search(
+            r"(?:--reset-root|-ResetRoot)\b", seg, re.IGNORECASE
+        ):
             return (
-                "Tier 3 action blocked by Pilot: recursive forced deletion ('rm -rf') "
-                "outside .worktrees/ requires explicit human approval."
+                "Tier 3 action blocked by Pilot: 'clean-workspace --reset-root' / '-ResetRoot' "
+                "runs 'git reset --hard' and 'git clean -fd' on the primary checkout and requires "
+                "explicit human approval."
             )
 
-    if not in_wt and re.search(r"\bRemove-Item\b", stripped, re.IGNORECASE):
-        if re.search(r"-Recurse\b", stripped, re.IGNORECASE) and re.search(r"-Force\b", stripped, re.IGNORECASE):
-            if ".worktrees" not in _norm_posix(stripped):
-                return (
-                    "Tier 3 action blocked by Pilot: 'Remove-Item -Recurse -Force' "
-                    "outside .worktrees/ requires explicit human approval."
-                )
+        git_reason, did_switch = _check_git_segment(seg, ctx)
+        if git_reason is not None:
+            return git_reason
+        if switched_to_default:
+            tokens = _tokenize_preserve_backslash(seg)
+            if tokens:
+                _, subcmd, args = _extract_git_dir_and_subcmd(tokens)
+                if subcmd in {"merge", "rebase"} and "--abort" not in args:
+                    return (
+                        "Tier 3 action blocked by Pilot: merging or rebasing into 'main'/'master' "
+                        "requires explicit human approval."
+                    )
+        if did_switch:
+            switched_to_default = True
+
+        rm_reason = _check_rm_segment(seg, ctx)
+        if rm_reason is not None:
+            return rm_reason
+
+        ps_rm_reason = _check_powershell_rm_segment(seg, ctx)
+        if ps_rm_reason is not None:
+            return ps_rm_reason
 
     return None
 
@@ -306,7 +721,6 @@ def _rel_repo_path(raw_path: str, ctx: dict[str, Any]) -> tuple[str | None, bool
                 return _norm_posix(abs_path.as_posix()), True
         return _norm_posix(abs_path.as_posix()), False
 
-    # Relative path: normalize via posixpath and detect escaping repo root
     cleaned = posixpath.normpath(norm)
     if cleaned == ".." or cleaned.startswith("../"):
         return cleaned, True
@@ -321,11 +735,19 @@ def _rel_repo_path(raw_path: str, ctx: dict[str, Any]) -> tuple[str | None, bool
     return cleaned, False
 
 
-def _load_allowed_files(repo_root: Path | None) -> set[str] | None:
-    if repo_root is None:
-        return None
-    allowed_path = repo_root / ".agent_harness" / "allowed_files.json"
-    if not allowed_path.is_file():
+def _load_allowed_files(ctx: dict[str, Any]) -> set[str] | None:
+    candidates: list[Path] = []
+    primary_root: Path | None = ctx.get("primary_root")
+    repo_root: Path | None = ctx.get("repo_root")
+    unit_id: str = ctx.get("unit_id") or ""
+
+    if primary_root is not None and unit_id:
+        candidates.append(primary_root / ".agent_harness" / "units" / unit_id / "allowed_files.json")
+    if repo_root is not None:
+        candidates.append(repo_root / ".agent_harness" / "allowed_files.json")
+
+    allowed_path = next((p for p in candidates if p.is_file()), None)
+    if allowed_path is None:
         return None
     try:
         data = json.loads(allowed_path.read_text(encoding="utf-8"))
@@ -352,40 +774,86 @@ def _is_build_config(rel_path: str) -> bool:
     return any(pat.search(rel_path) for pat in BUILD_CONFIG_PATTERNS)
 
 
-def _gate1_reason(files: list[str], ctx: dict[str, Any]) -> str | None:
-    if not files or not ctx["feature_active"]:
+def _check_single_gate1(raw: str, ctx: dict[str, Any]) -> str | None:
+    allowed = _load_allowed_files(ctx)
+    rel, escapes = _rel_repo_path(raw, ctx)
+    if rel is None:
         return None
-    allowed = _load_allowed_files(ctx["repo_root"])
+    if escapes:
+        return (
+            f"Gate 1 boundary violation: '{raw}' escapes the active feature worktree. "
+            "Restrict edits strictly to assigned files inside the worktree."
+        )
+    rel_clean = re.sub(r"^(?:\./)+", "", rel)
+    if rel_clean == ".agent_harness" or rel_clean.startswith(".agent_harness/"):
+        return (
+            f"Gate 1 harness-integrity violation: editing '{rel_clean}' inside a "
+            "workflow/feature/* worktree is blocked. Reproduction scripts and allowlists "
+            "are read-only during implementation."
+        )
+    if _is_test_file(rel_clean):
+        return (
+            f"Gate 1 test-integrity violation: editing existing test file '{rel_clean}' "
+            "is blocked inside workflow/feature/* worktrees. Write synthesized proofs "
+            "during Stage 2 verification instead."
+        )
+    if allowed is not None and rel_clean not in allowed:
+        return (
+            f"Gate 1 boundary violation: '{rel_clean}' is not listed in the unit's "
+            "allowed_files.json allowlist."
+        )
+    if allowed is None and _is_build_config(rel_clean):
+        return (
+            f"Gate 1 build-config violation: editing '{rel_clean}' requires explicit "
+            "Tier 2 authorization in the unit's allowed_files.json."
+        )
+    return None
 
+
+def _target_feature_context(raw: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
+    """Detect edits targeting <primary_root>/.worktrees/feature-<unit_id>/... even from primary cwd."""
+    primary_root: Path | None = ctx.get("primary_root")
+    if primary_root is None:
+        return None
+    wt_root = (primary_root / ".worktrees").resolve()
+    try:
+        if os.path.isabs(raw) or re.match(r"^[A-Za-z]:[/\\]", raw):
+            abs_path = Path(raw).resolve()
+        else:
+            abs_path = (Path(ctx["cwd"]) / raw).resolve()
+        rel_wt = _norm_posix(abs_path.relative_to(wt_root).as_posix())
+    except (OSError, ValueError):
+        return None
+    m = re.match(r"^feature-([^/]+)/", rel_wt, re.IGNORECASE)
+    if not m:
+        return None
+    wt_dir_name = rel_wt.split("/", 1)[0]
+    unit_id = m.group(1).strip()
+    if not unit_id or ".." in unit_id:
+        return None
+    return {
+        "primary_root": primary_root,
+        "repo_root": (wt_root / wt_dir_name).resolve(),
+        "unit_id": unit_id,
+        "feature_active": True,
+        "cwd": ctx["cwd"],
+    }
+
+
+def _gate1_reason(files: list[str], ctx: dict[str, Any]) -> str | None:
+    if not files:
+        return None
     for raw in files:
-        rel, escapes = _rel_repo_path(raw, ctx)
-        if rel is None:
-            continue
-        if escapes:
-            return (
-                f"Gate 1 boundary violation: '{raw}' escapes the active feature worktree. "
-                "Restrict edits strictly to assigned files inside the worktree."
-            )
-        rel_clean = re.sub(r"^(?:\./)+", "", rel)
-        if rel_clean == ".agent_harness" or rel_clean.startswith(".agent_harness/"):
-            continue
-        if allowed is not None and rel_clean not in allowed:
-            return (
-                f"Gate 1 boundary violation: '{rel_clean}' is not listed in "
-                ".agent_harness/allowed_files.json for this work unit."
-            )
-        if allowed is None:
-            if _is_test_file(rel_clean):
-                return (
-                    f"Gate 1 test-integrity violation: editing existing test file '{rel_clean}' "
-                    "is blocked inside workflow/feature/* worktrees. Write synthesized proofs "
-                    "under .agent_harness/ instead."
-                )
-            if _is_build_config(rel_clean):
-                return (
-                    f"Gate 1 build-config violation: editing '{rel_clean}' requires explicit "
-                    "Tier 2 authorization in .agent_harness/allowed_files.json."
-                )
+        if ctx["feature_active"]:
+            reason = _check_single_gate1(raw, ctx)
+            if reason is not None:
+                return reason
+        else:
+            target_ctx = _target_feature_context(raw, ctx)
+            if target_ctx is not None:
+                reason = _check_single_gate1(raw, target_ctx)
+                if reason is not None:
+                    return reason
     return None
 
 
@@ -408,38 +876,42 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("Expected JSON object")
+
+        cwd, _tool_name, cmd, files = _extract_event(harness, payload)
+        ctx = _get_pilot_context(cwd)
+        if not ctx["active"]:
+            g1_inactive = _gate1_reason(files, ctx)
+            if g1_inactive is not None:
+                _emit_decision(harness, "deny", g1_inactive)
+                return 0
+            _emit_no_opinion(harness)
+            return 0
+
+        if cmd is not None:
+            t3 = _tier3_reason(cmd, ctx)
+            if t3 is not None:
+                if harness == "codex" or _is_non_interactive():
+                    _emit_decision(harness, "deny", t3)
+                elif harness == "antigravity":
+                    _emit_decision(harness, "force_ask", t3)
+                else:
+                    _emit_decision(harness, "ask", t3)
+                return 0
+
+        g1 = _gate1_reason(files, ctx)
+        if g1 is not None:
+            _emit_decision(harness, "deny", g1)
+            return 0
+
+        _emit_no_opinion(harness)
+        return 0
     except Exception as exc:
         _emit_decision(
             harness,
             "deny",
-            f"Pilot safety guard failed to parse hook payload (fail-closed): {exc}",
+            f"Pilot safety guard error (fail-closed): {exc}",
         )
         return 0
-
-    cwd, _tool_name, cmd, files = _extract_event(harness, payload)
-    ctx = _get_pilot_context(cwd)
-    if not ctx["active"]:
-        _emit_no_opinion(harness)
-        return 0
-
-    if cmd is not None:
-        t3 = _tier3_reason(cmd, ctx)
-        if t3 is not None:
-            if harness == "codex" or _is_non_interactive():
-                _emit_decision(harness, "deny", t3)
-            elif harness == "antigravity":
-                _emit_decision(harness, "force_ask", t3)
-            else:
-                _emit_decision(harness, "ask", t3)
-            return 0
-
-    g1 = _gate1_reason(files, ctx)
-    if g1 is not None:
-        _emit_decision(harness, "deny", g1)
-        return 0
-
-    _emit_no_opinion(harness)
-    return 0
 
 
 if __name__ == "__main__":

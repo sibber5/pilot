@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python ./scripts/guard_tool.py --harness antigravity",
+            "command": "python ./scripts/guard_tool.py --harness antigravity || python3 ./scripts/guard_tool.py --harness antigravity",
             "timeout": 10
           }
         ]

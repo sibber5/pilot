@@ -113,7 +113,30 @@ class TestGuardTool(unittest.TestCase):
                 "antigravity",
                 {"cwd": str(wt), "toolCall": {"name": "write_file", "args": {"Path": str(wt / ".agent_harness" / "reproduce_1.py")}}},
             )
+            self.assertEqual(json.loads(out)["decision"], "deny")
+
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "write_file", "args": {"Path": str(wt / ".agent_harness" / "allowed_files.json")}}},
+            )
+            self.assertEqual(json.loads(out)["decision"], "deny")
+
+            # Verifier worktree still allows authoring .agent_harness/reproduce_*
+            wt_v = root / ".worktrees" / "verify-f1"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/verify/f1", str(wt_v), "HEAD"], check=True)
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt_v), "toolCall": {"name": "write_file", "args": {"Path": str(wt_v / ".agent_harness" / "reproduce_1.py")}}},
+            )
             self.assertEqual(json.loads(out), {})
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt_v)], check=True)
+
+            # Claude NotebookEdit is intercepted by Gate 1
+            _, out = invoke_guard(
+                "claude",
+                {"cwd": str(wt), "tool_name": "NotebookEdit", "tool_input": {"notebook_path": "tests/check.ipynb"}},
+            )
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
             # Codex apply_patch parsing
             patch = "*** Begin Patch\n*** Update File: tests/test_app.py\n@@\n-assert True\n+assert 1\n*** End Patch"
@@ -123,10 +146,13 @@ class TestGuardTool(unittest.TestCase):
             )
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
-            # allowed_files.json restricts exact paths
-            harness = wt / ".agent_harness"
-            harness.mkdir(exist_ok=True)
-            (harness / "allowed_files.json").write_text(json.dumps(["src/app.py"]), encoding="utf-8")
+            # Per-unit allowlist stored outside feature worktree restricts exact paths
+            # and still denies existing test files even if mistakenly listed.
+            unit_dir = root / ".agent_harness" / "units" / "u1"
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            (unit_dir / "allowed_files.json").write_text(
+                json.dumps(["src/app.py", "tests/test_app.py"]), encoding="utf-8"
+            )
 
             _, out = invoke_guard(
                 "antigravity",
@@ -136,9 +162,70 @@ class TestGuardTool(unittest.TestCase):
 
             _, out = invoke_guard(
                 "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "edit_file", "args": {"Path": "tests/test_app.py"}}},
+            )
+            self.assertEqual(json.loads(out)["decision"], "deny")
+
+            _, out = invoke_guard(
+                "antigravity",
                 {"cwd": str(wt), "toolCall": {"name": "edit_file", "args": {"Path": "src/other.py"}}},
             )
             self.assertEqual(json.loads(out)["decision"], "deny")
+
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
+
+    def test_tier3_shell_bypasses_blocked_and_safe_worktree_ops_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / ".workflow_state.json").write_text("{}", encoding="utf-8")
+            wt = root / ".worktrees" / "feature-u1"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/u1", str(wt), "HEAD"], check=True)
+
+            blocked_from_root = [
+                "rm -rf / # .worktrees/",
+                "rm -r -f src/",
+                "rm --recursive --force src/",
+                "rm -rf src .worktrees/verify-f1",
+                "bash skills/audit-and-fix/scripts/clean-workspace.sh --reset-root",
+                "pwsh -File skills/audit-and-fix/scripts/clean-workspace.ps1 -ResetRoot",
+                "Remove-Item -Recurse -Force src",
+                "ri -Rec -Fo src",
+                "git branch --delete --force main",
+                "git checkout -B main",
+                "git switch -C master",
+            ]
+            for cmd in blocked_from_root:
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "force_ask", f"Expected block for: {cmd}")
+
+            blocked_from_wt = [
+                "rm -rf ../../src",
+                "git -C ../.. reset --hard",
+                "rm -rf ../../src .worktrees/verify-f1",
+            ]
+            for cmd in blocked_from_wt:
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(wt), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "force_ask", f"Expected block from wt for: {cmd}")
+
+            # Safe scoped worktree operations remain allowed
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf .worktrees/verify-F1"}}},
+            )
+            self.assertEqual(json.loads(out), {})
+
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard"}}},
+            )
+            self.assertEqual(json.loads(out), {})
 
             subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
 
@@ -147,6 +234,100 @@ class TestGuardTool(unittest.TestCase):
         self.assertEqual(json.loads(out)["decision"], "deny")
         _, out = invoke_guard("codex", "")
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_gate1_inherited_primary_cwd_blocks_feature_worktree_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_4_IMPLEMENT"}}),
+                encoding="utf-8",
+            )
+            wt = root / ".worktrees" / "feature-u1"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/u1", str(wt), "HEAD"], check=True)
+            unit_dir = root / ".agent_harness" / "units" / "u1"
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            (unit_dir / "allowed_files.json").write_text(json.dumps(["src/app.py"]), encoding="utf-8")
+
+            # Editing tests, harness files, and non-allowlisted files from primary cwd MUST be denied
+            for bad_path in (
+                str(wt / "tests" / "test_app.py"),
+                str(wt / ".agent_harness" / "reproduce_1.py"),
+                str(wt / "src" / "other.py"),
+                ".worktrees/feature-u1/tests/test_app.py",
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "edit_file", "args": {"Path": bad_path}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected deny for: {bad_path}")
+
+            # Allowlisted target inside feature worktree remains permitted
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "edit_file", "args": {"Path": str(wt / "src" / "app.py")}}},
+            )
+            self.assertEqual(json.loads(out), {})
+
+            # Primary repo harness authoring (coordinator) remains permitted when not inside feature-*
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": str(root / ".agent_harness" / "work_units.json")}}},
+            )
+            self.assertEqual(json.loads(out), {})
+
+            # Also works even if .workflow_state.json is absent/completed
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "COMPLETED"}}),
+                encoding="utf-8",
+            )
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "edit_file", "args": {"Path": str(wt / "tests" / "test_app.py")}}},
+            )
+            self.assertEqual(json.loads(out).get("decision"), "deny")
+
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
+
+    def test_terminal_state_deactivates_and_tier3_expanded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root, branch="develop")
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"default_branch": "develop", "working_state": {"active_phase": "COMPLETED"}}),
+                encoding="utf-8",
+            )
+            # COMPLETED state deactivates guard on normal branch
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin develop"}}},
+            )
+            self.assertEqual(json.loads(out), {})
+
+            # Active state protects dynamic default_branch, git clean -f, and non-worktree rm/Remove-Item
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"default_branch": "develop", "working_state": {"active_phase": "STAGE_4_IMPLEMENT"}}),
+                encoding="utf-8",
+            )
+            for cmd in (
+                "git merge workflow/candidate-fixes",
+                "git branch -D develop",
+                "git checkout -B develop",
+                "git checkout develop && git merge workflow/candidate-fixes",
+                "git update-ref refs/heads/develop HEAD",
+                "git -C /nonexistent/dir merge workflow/candidate-fixes",
+                "git clean -fd",
+                "git clean -fdx",
+                "rm src/app.py",
+                "rm -- src/app.py",
+                "rm -r src/",
+                "Remove-Item src/app.py",
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "force_ask", f"Expected force_ask for: {cmd}")
 
 
 if __name__ == "__main__":

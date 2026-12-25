@@ -56,8 +56,8 @@ Modern systems decouple the **organizational management hierarchy** (who allocat
                                        │ Individual Reports
                                        ▼
                   ┌─────────────────────────────────────────┐
-                  │        Auditor Synthesizer Agent        │
-                  │      (Deduplication & Triage)           │
+                  │        Auditor Synthesizer Phase        │
+                  │  (Deduplication; coordinator in v2)   │
                   └────────────────────┬────────────────────┘
                                        │ Canonical Findings
                                        ▼
@@ -69,7 +69,7 @@ Modern systems decouple the **organizational management hierarchy** (who allocat
                                        ▼
                   ┌─────────────────────────────────────────┐
                   │     Dynamic Complexity Gate (Tc)        │
-                  │  Tc >= 1.5: Planner (DAG Generation)    │
+                  │  Tc >= 1.5: Planner Phase (DAG sizing)  │
                   │  Tc <  1.5: Direct Dispatch Manifest    │
                   └────────────────────┬────────────────────┘
                                        │ Work Units
@@ -118,7 +118,7 @@ Separating responsibilities across specialized agents is the single most effecti
   - **Senior Engineering Heuristics:** Evaluates high-impact, low-effort optimization candidates and architectural inconsistencies without diving into premature micro-optimizations.
 - **Tool Access:** Just-in-time retrieval (`glob`, `ripgrep`, targeted file reads, native LSP) and read-only static analysis linters. Enforced via read-only tool allowlists/sandboxing, explicit permission boundaries, and harness-enforced turn ceilings where supported. Max 15 tool turns ceiling.
 
-### 2.2 Auditor Synthesizer (Fan-In Reduction Engine)
+### 2.2 Auditor Synthesizer (Fan-In Reduction Engine — Coordinator Phase in Pilot v2)
 - **Role Objective:** Act as the consolidation and deduplication engine of the Audit phase. Ingests individual audit streams from parallel auditors, correlates candidate findings by file path and AST symbol intersection, merges overlapping issues, resolves cross-auditor contradictions, filters known false-positive tombstones, and compiles a canonical `RawAuditReport`.
 - **Strict Invariants:**
   - **Exclusively Passive Synthesis:** No code modifications, patch generation, or speculative implementation authoring.
@@ -135,7 +135,7 @@ Separating responsibilities across specialized agents is the single most effecti
   - If an issue cannot be triggered or demonstrated with concrete evidence (reproduction command, stack trace, failed assertion), it must be marked `UNVERIFIED` and blocked from downstream implementation.
   - Must evaluate candidate performance improvements to verify that the bottleneck is reproducible under benchmarking and that proposed optimizations yield measurable speedups or memory reductions. Max 10 tool turns per finding.
 
-### 2.4 Planner (Dynamic Dependency Graph Generator)
+### 2.4 Planner (Dynamic Dependency Graph Generator — Coordinator Phase in Pilot v2)
 - **Role Objective:** Translate verified audit findings into a Directed Acyclic Graph (DAG) of discrete implementation work units.
 - **Dynamic Planning Decision ($T_C$ Metric):**
   Simple, localized bug fixes suffer when forced through heavy planning cycles. The Planner evaluates whether planning is beneficial or should be bypassed:
@@ -250,6 +250,8 @@ Tool Call Request
 3. **Stacked Retries:** Outer agent loops, SDK middleware, and tool wrappers all attempt independent retries, causing an exponential explosion of identical calls.
 
 ### 5.2 Deterministic Countermeasures & Loop Breakers
+
+> **Pilot v2 Status:** Pilot v2 actively enforces worktree isolation, `diff-hash` oscillation detection, per-role turn ceilings (`maxTurns` in Claude Code, `steps` in OpenCode), and `PreToolUse` / permission guards (`scripts/guard_tool.py`, `.opencode/plugins/pilot.js`). Subsections 1–3 below (rolling 8-turn action hashing, progress scoring, and `retryable: false` tool payloads) describe reference harness patterns not implemented in Pilot v2.
 
 #### 1. Multi-Cycle Rolling Loop Detection (1, 2, and 3-cycle Action Hashing)
 The agent harness computes a cryptographic hash of the tool name and serialized parameters for every action:

@@ -82,6 +82,7 @@ test('loadPluginSkills resolves <PLUGIN_ROOT> placeholder for loaded skills', ()
     assert.ok(skill.name);
     assert.ok(skill.content);
     assert.ok(!skill.content.includes('<PLUGIN_ROOT>'));
+    assert.ok(skill.content.includes('Pilot OpenCode Tool Mapping'));
   }
 });
 
@@ -146,13 +147,21 @@ test('loadPluginAgents loads shared agents with role-appropriate OpenCode V2 per
   }
 
   if (byId.auditor) {
+    assert.equal(byId.auditor.steps, 15);
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'edit' && p.effect === 'deny'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === '*' && p.effect === 'deny'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git diff *' && p.effect === 'allow'));
+  }
+  if (byId.verifier) {
+    assert.equal(byId.verifier.steps, 10);
   }
   if (byId.reviewer) {
+    assert.equal(byId.reviewer.steps, 6);
     assert.ok(byId.reviewer.permissions?.some((p) => p.action === 'edit' && p.effect === 'deny'));
     assert.ok(byId.reviewer.permissions?.some((p) => p.action === 'shell' && p.effect === 'deny'));
   }
   if (byId.implementer) {
+    assert.equal(byId.implementer.steps, 8);
     assert.ok(
       !(byId.implementer.permissions ?? []).some(
         (p) => ['edit', 'write', 'patch'].includes(p.action) && p.effect === 'deny'
@@ -207,14 +216,28 @@ test('setup registers skills, agents, context hook, and permission hook', async 
     expectedAgents.map((a) => a.id).sort()
   );
 
-  const rootEvent = { system: [] };
-  hooks['session:context'](rootEvent);
-  assert.ok(rootEvent.system.length >= 1);
-  assert.ok(rootEvent.system.every((block) => block.type === 'text' && Boolean(block.text)));
+  const inactiveRootEvent = { system: [], cwd: os.tmpdir() };
+  hooks['session:context'](inactiveRootEvent);
+  assert.equal(inactiveRootEvent.system.length, 0);
 
-  const workerEvent = { system: [], agent: 'reviewer' };
-  hooks['session:context'](workerEvent);
-  assert.equal(workerEvent.system.length, 0);
+  const tmpActive = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-ctx-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpActive, '.workflow_state.json'),
+      JSON.stringify({ working_state: { active_phase: 'STAGE_1_AUDIT' } }),
+      'utf8'
+    );
+    const activeRootEvent = { system: [], cwd: tmpActive };
+    hooks['session:context'](activeRootEvent);
+    assert.ok(activeRootEvent.system.length >= 1);
+    assert.ok(activeRootEvent.system.every((block) => block.type === 'text' && Boolean(block.text)));
+
+    const workerEvent = { system: [], agent: 'reviewer', cwd: tmpActive };
+    hooks['session:context'](workerEvent);
+    assert.equal(workerEvent.system.length, 0);
+  } finally {
+    fs.rmSync(tmpActive, { recursive: true, force: true });
+  }
   assert.equal(typeof hooks['permission:evaluate'], 'function');
 });
 
@@ -250,7 +273,100 @@ test('evaluatePermissionGuard enforces Tier 3 and Gate 1 rules when active', () 
       { action: 'write', resources: ['.agent_harness/reproduce_1.py'] },
       activeCtx
     );
-    assert.equal(harnessEdit, null);
+    assert.equal(harnessEdit.effect, 'deny');
+
+    const policyEdit = evaluatePermissionGuard(
+      { action: 'write', resources: ['.agent_harness/allowed_files.json'] },
+      activeCtx
+    );
+    assert.equal(policyEdit.effect, 'deny');
+
+    const verifyHarnessEdit = evaluatePermissionGuard(
+      { action: 'write', resources: ['.agent_harness/reproduce_1.py'] },
+      { ...activeCtx, featureActive: false, branch: 'workflow/verify/f1' }
+    );
+    assert.equal(verifyHarnessEdit, null);
+
+    // Primary-repo unit allowlist enforced and cannot override test protection
+    const unitDir = path.join(tmpRepo, '.agent_harness', 'units', 'u1');
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(unitDir, 'allowed_files.json'),
+      JSON.stringify(['src/app.py', 'tests/test_sample.py']),
+      'utf8'
+    );
+    assert.equal(
+      evaluatePermissionGuard({ action: 'edit', resources: ['src/app.py'] }, { ...activeCtx, unitId: 'u1' }),
+      null
+    );
+    assert.equal(
+      evaluatePermissionGuard({ action: 'edit', resources: ['src/other.py'] }, { ...activeCtx, unitId: 'u1' }).effect,
+      'deny'
+    );
+    assert.equal(
+      evaluatePermissionGuard({ action: 'edit', resources: ['tests/test_sample.py'] }, { ...activeCtx, unitId: 'u1' }).effect,
+      'deny'
+    );
+
+    // Tier 3 bypass checks
+    for (const cmd of [
+      'rm -rf / # .worktrees/',
+      'bash skills/audit-and-fix/scripts/clean-workspace.sh --reset-root',
+      'Remove-Item -Recurse -Force src',
+    ]) {
+      assert.equal(
+        evaluatePermissionGuard({ action: 'shell', resources: [cmd] }, activeCtx).effect,
+        'ask',
+        `Expected ask for: ${cmd}`
+      );
+    }
+
+    // Symlink escape detection
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-outside-'));
+    try {
+      const linkPath = path.join(tmpRepo, 'escape-link');
+      try {
+        fs.symlinkSync(outsideDir, linkPath, 'junction');
+        const escaped = evaluatePermissionGuard(
+          { action: 'write', resources: [path.join(linkPath, 'evil.txt')] },
+          activeCtx
+        );
+        assert.equal(escaped.effect, 'deny');
+      } catch {
+        // Skip symlink assertion only if OS denies symlink creation
+      }
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    // Auditor shell chaining/redirection blocked
+    const auditorChain = evaluatePermissionGuard(
+      { action: 'shell', agent: 'auditor', resources: ['git diff HEAD; rm -rf src'] },
+      activeCtx
+    );
+    assert.equal(auditorChain.effect, 'deny');
+
+    // Target-path Gate 1 enforcement from primary cwd
+    const primaryCtx = { ...activeCtx, featureActive: false, branch: 'main', primaryRoot: tmpRepo };
+    const wtTestPath = path.join(tmpRepo, '.worktrees', 'feature-u1', 'tests', 'test_sample.py');
+    assert.equal(
+      evaluatePermissionGuard({ action: 'edit', resources: [wtTestPath] }, primaryCtx).effect,
+      'deny'
+    );
+
+    // Dynamic protected branch + git clean -fd + plain rm blocked
+    const devCtx = { ...activeCtx, branch: 'develop', protectedBranches: new Set(['main', 'master', 'develop']) };
+    for (const cmd of [
+      'git merge workflow/candidate-fixes',
+      'git clean -fd',
+      'rm src/app.py',
+    ]) {
+      assert.equal(
+        evaluatePermissionGuard({ action: 'shell', resources: [cmd] }, devCtx).effect,
+        'ask',
+        `Expected ask for: ${cmd}`
+      );
+    }
 
     const inactive = evaluatePermissionGuard(
       { action: 'shell', resources: ['git push origin main'] },
