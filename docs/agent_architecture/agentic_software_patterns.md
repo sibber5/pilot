@@ -119,7 +119,7 @@ Separating responsibilities across specialized agents is the single most effecti
 - **Tool Access:** Just-in-time retrieval (`glob`, `ripgrep`, targeted file reads, native LSP) and read-only static analysis linters. Enforced via read-only tool allowlists/sandboxing, explicit permission boundaries, and harness-enforced turn ceilings where supported. Max 15 tool turns ceiling.
 
 ### 2.2 Auditor Synthesizer (Fan-In Reduction Engine — Coordinator Phase in Pilot v2)
-- **Role Objective:** Act as the consolidation and deduplication engine of the Audit phase. Ingests individual audit streams from parallel auditors, correlates candidate findings by file path and AST symbol intersection, merges overlapping issues, resolves cross-auditor contradictions, filters known false-positive tombstones, and compiles a canonical `RawAuditReport`.
+- **Role Objective:** Act as the consolidation and deduplication engine of the Audit phase. Ingests individual audit streams from parallel auditors, correlates candidate findings by file path and AST symbol intersection, merges overlapping issues, resolves cross-auditor contradictions, filters known false-positive tombstones, and compiles a canonical `RawAuditReport` *(conceptual name; Pilot v2 emits `AuditorReport` JSON per [`../../skills/audit-and-fix/references/schemas.md`](../../skills/audit-and-fix/references/schemas.md))*.
 - **Strict Invariants:**
   - **Exclusively Passive Synthesis:** No code modifications, patch generation, or speculative implementation authoring.
   - **Zero Loss of Unique Findings:** Preserves all distinct, non-overlapping candidate defects across reporting auditors.
@@ -139,7 +139,7 @@ Separating responsibilities across specialized agents is the single most effecti
 - **Role Objective:** Translate verified audit findings into a Directed Acyclic Graph (DAG) of discrete implementation work units.
 - **Dynamic Planning Decision ($T_C$ Metric):**
   Simple, localized bug fixes suffer when forced through heavy planning cycles. The Planner evaluates whether planning is beneficial or should be bypassed:
-  - *Bypass Planning ($T_C < 1.5$):* Single-symbol fixes, isolated typos, self-contained unit test updates, localized bug fixes within a single function. Direct dispatch via `DirectImplementationManifest`.
+  - *Bypass Planning ($T_C < 1.5$):* Single-symbol fixes, isolated typos, self-contained unit test updates, localized bug fixes within a single function. Direct dispatch via `DirectImplementationManifest` *(conceptual name; Pilot v2 routes via `DIRECT_IMPLEMENTATION` from `pilot_gate.py tc`)*.
   - *Enforce Planning ($T_C \ge 1.5$):* Multi-file refactors, cross-module API changes, schema alterations, or tasks involving intersecting dependencies.
 - **Work Unit Sizing Cap:** Strictly bounded to $\le 3$ files and $\le 5$ symbols per work unit, formulating units so that each touches a disjoint set of files or AST symbols to enable clean parallel execution.
 

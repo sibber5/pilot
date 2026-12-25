@@ -160,26 +160,25 @@ if ($Fresh -or -not (Test-Path -LiteralPath $statePath)) {
 
 if ($shouldWriteFresh) {
     $state = [ordered]@{
-        state_version        = "2.0.0"
-        iteration_index      = 0
-        active_git_head      = $integrationSha
-        iteration_start_head = $integrationSha
-        integration_branch   = $IntegrationBranch
-        default_branch       = $defaultBranch
-        semantic_memory      = [ordered]@{
+        state_version           = "2.0.0"
+        iteration_index         = 0
+        run_baseline_head       = $integrationSha
+        previous_iteration_head = ""
+        active_git_head         = $integrationSha
+        iteration_start_head    = $integrationSha
+        integration_branch      = $IntegrationBranch
+        default_branch          = $defaultBranch
+        semantic_memory         = [ordered]@{
             scope_mode   = "full"
             target_scope = "."
         }
-        episodic_memory      = [ordered]@{
+        episodic_memory         = [ordered]@{
             resolved_findings                 = @()
             unverified_tombstones             = @()
             exhausted_implementation_findings = @()
             cumulative_patch_hashes           = @()
-            active_regression_test_matrix     = @()
-            regression_test_matrix_checksum   = ""
-            historical_execution_digests      = @()
         }
-        working_state        = [ordered]@{
+        working_state           = [ordered]@{
             active_phase        = "STAGE_0_BOOTSTRAP"
             convergence_metrics = [ordered]@{
                 iterations_completed        = 0

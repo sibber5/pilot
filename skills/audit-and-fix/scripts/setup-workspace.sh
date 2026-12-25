@@ -137,6 +137,8 @@ integration_sha, integration_branch, default_branch, out_path = sys.argv[1:5]
 state = {
     "state_version": "2.0.0",
     "iteration_index": 0,
+    "run_baseline_head": integration_sha,
+    "previous_iteration_head": "",
     "active_git_head": integration_sha,
     "iteration_start_head": integration_sha,
     "integration_branch": integration_branch,
@@ -150,9 +152,6 @@ state = {
         "unverified_tombstones": [],
         "exhausted_implementation_findings": [],
         "cumulative_patch_hashes": [],
-        "active_regression_test_matrix": [],
-        "regression_test_matrix_checksum": "",
-        "historical_execution_digests": [],
     },
     "working_state": {
         "active_phase": "STAGE_0_BOOTSTRAP",

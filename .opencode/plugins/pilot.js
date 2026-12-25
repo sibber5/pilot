@@ -75,14 +75,12 @@ const DEFAULT_PROTECTED_BRANCHES = new Set(POLICY.default_protected_branches);
 const TERMINAL_WORKFLOW_PHASES = new Set(POLICY.terminal_workflow_phases);
 const DYNAMIC_PATH_CHARS_RE = /[$`*?\[]/;
 const AUDITOR_UNSAFE_SHELL_RE = /[;&|><`\r\n]|\$\(|(?:^|\s)(?:--output(?:=|\s)|-o(?:\s|$)|--pre(?:=|\s)|--exec(?:=|\s))/i;
+const STALE_STATE_HINT =
+  ' If no Pilot workflow is active, run clean-workspace --finalize or set working_state.active_phase to COMPLETED in .workflow_state.json.';
 
 export const OPENCODE_CONTEXT_BLOCK = [
-  '**Pilot OpenCode Tool Mapping:**',
-  `- Plugin root: \`${pluginRootDir}\``,
-  `- Skill script root (\`<PLUGIN_ROOT>\`): \`${skillRootDir}\``,
-  '- Delegate specialist roles with `subagent` (`auditor`, `verifier`, `implementer`, `reviewer`).',
-  '- Run `pilot_gate.py` via `shell`/`bash` for deterministic routing and Gates 1-3.',
-  '- Active workflow state enforces Tier 3 and Gate 1 rules via `permission.hook("evaluate")`.',
+  `Pilot active workflow detected; skill script root: \`${skillRootDir}\`.`,
+  'Delegate roles with `subagent` and run `pilot_gate.py` via `shell`/`bash`.',
 ].join('\n');
 
 export function parseFrontmatter(raw) {
@@ -328,11 +326,15 @@ function getPilotContext(cwd, overrideCtx) {
 
   let primaryRoot = repoRoot;
   let hasActiveState = false;
+  let activePhase = '';
   const protectedBranches = new Set(DEFAULT_PROTECTED_BRANCHES);
 
   const localState = readWorkflowState(repoRoot);
   if (localState.exists) {
-    if (isStateActive(localState.state)) hasActiveState = true;
+    if (isStateActive(localState.state)) {
+      hasActiveState = true;
+      activePhase = String(localState.state?.working_state?.active_phase || '').trim().toUpperCase();
+    }
     const db = localState.state?.default_branch;
     if (typeof db === 'string' && db.trim() && !db.trim().startsWith('workflow/')) {
       protectedBranches.add(db.trim());
@@ -345,7 +347,11 @@ function getPilotContext(cwd, overrideCtx) {
     primaryRoot = normRoot.slice(0, wtIdx);
     const primaryState = readWorkflowState(primaryRoot);
     if (primaryState.exists) {
-      if (isStateActive(primaryState.state)) hasActiveState = true;
+      if (isStateActive(primaryState.state)) {
+        hasActiveState = true;
+        const pPhase = String(primaryState.state?.working_state?.active_phase || '').trim().toUpperCase();
+        if (pPhase) activePhase = pPhase;
+      }
       const db = primaryState.state?.default_branch;
       if (typeof db === 'string' && db.trim() && !db.trim().startsWith('workflow/')) {
         protectedBranches.add(db.trim());
@@ -359,7 +365,9 @@ function getPilotContext(cwd, overrideCtx) {
   return {
     active: hasActiveState || branch.startsWith('workflow/') || wtKind === 'verify' || wtKind === 'feature',
     featureActive,
+    activePhase,
     inWorktree,
+    wtKind,
     branch,
     repoRoot,
     primaryRoot,
@@ -378,17 +386,20 @@ function loadAllowedFiles(ctx) {
     candidates.push(path.join(ctx.repoRoot, '.agent_harness', 'allowed_files.json'));
   }
   const allowedPath = candidates.find((p) => fs.existsSync(p));
-  if (!allowedPath) return null;
+  if (!allowedPath) return { allowed: null, allowBuildFiles: false };
   try {
     const data = JSON.parse(fs.readFileSync(allowedPath, 'utf8'));
-    const list = Array.isArray(data) ? data : Array.isArray(data?.allowed_files) ? data.allowed_files : [];
-    return new Set(
+    const isObj = data && typeof data === 'object' && !Array.isArray(data);
+    const list = Array.isArray(data) ? data : (isObj && Array.isArray(data.allowed_files) ? data.allowed_files : []);
+    const allowBuildFiles = Boolean(isObj && data.allow_build_files === true);
+    const allowed = new Set(
       list
         .filter((x) => typeof x === 'string' && x.trim())
         .map((x) => path.posix.normalize(normPosix(x.trim())).replace(/^(?:\.\/)+/, ''))
     );
+    return { allowed, allowBuildFiles };
   } catch {
-    return new Set();
+    return { allowed: new Set(), allowBuildFiles: false };
   }
 }
 
@@ -616,6 +627,21 @@ function checkGitSegment(seg, ctx) {
     }
   }
   if (subcmd === 'checkout') {
+    if (args.includes('--')) {
+      const wtRoot = ctx.primaryRoot ? path.join(ctx.primaryRoot, '.worktrees') : null;
+      const rawTarget = gitDir ?? ctx.cwd;
+      const effDir = DYNAMIC_PATH_CHARS_RE.test(rawTarget)
+        ? null
+        : (path.isAbsolute(rawTarget) || /^[A-Za-z]:[/\\]/.test(rawTarget)
+            ? rawTarget
+            : path.resolve(ctx.cwd, rawTarget));
+      if (!effDir || !wtRoot || !isStrictlyInside(effDir, wtRoot)) {
+        return {
+          reason: 'Tier 3 action blocked by Pilot: git checkout -- discards uncommitted changes outside .worktrees/ and requires human approval.',
+          didSwitch: false,
+        };
+      }
+    }
     const targetsDefault = args.some((a) => protectedBranches.has(a));
     if (args.some((a) => a === '-B' || a === '--force') && targetsDefault) {
       return {
@@ -624,6 +650,25 @@ function checkGitSegment(seg, ctx) {
       };
     }
     return { reason: null, didSwitch: targetsDefault };
+  }
+  if (subcmd === 'restore') {
+    const hasStaged = args.some((a) => a === '--staged' || (a.startsWith('-') && !a.startsWith('--') && a.slice(1).includes('S')));
+    const hasWorktree = args.some((a) => a === '--worktree' || (a.startsWith('-') && !a.startsWith('--') && a.slice(1).includes('W')));
+    if (!(hasStaged && !hasWorktree)) {
+      const wtRoot = ctx.primaryRoot ? path.join(ctx.primaryRoot, '.worktrees') : null;
+      const rawTarget = gitDir ?? ctx.cwd;
+      const effDir = DYNAMIC_PATH_CHARS_RE.test(rawTarget)
+        ? null
+        : (path.isAbsolute(rawTarget) || /^[A-Za-z]:[/\\]/.test(rawTarget)
+            ? rawTarget
+            : path.resolve(ctx.cwd, rawTarget));
+      if (!effDir || !wtRoot || !isStrictlyInside(effDir, wtRoot)) {
+        return {
+          reason: 'Tier 3 action blocked by Pilot: git restore discards working-tree changes outside .worktrees/ and requires human approval.',
+          didSwitch: false,
+        };
+      }
+    }
   }
   if (subcmd === 'switch') {
     const targetsDefault = args.some((a) => protectedBranches.has(a));
@@ -738,7 +783,7 @@ function getTier3Reason(cmd, ctx) {
 }
 
 function checkSingleGate1(raw, ctx) {
-  const allowed = loadAllowedFiles(ctx);
+  const { allowed, allowBuildFiles } = loadAllowedFiles(ctx);
   const normRoot = canonicalizePath(ctx.repoRoot);
   const absCandidate = path.isAbsolute(raw) ? raw : path.resolve(ctx.cwd, raw);
   const abs = canonicalizePath(absCandidate);
@@ -767,13 +812,46 @@ function checkSingleGate1(raw, ctx) {
       message: `Gate 1 boundary violation: '${rel}' is not listed in the unit's allowed_files.json.`,
     };
   }
-  if (allowed === null && BUILD_CONFIG_PATTERNS.some((p) => p.test(rel))) {
-    return {
-      effect: 'deny',
-      message: `Gate 1 build-config violation: editing '${rel}' requires explicit Tier 2 authorization.`,
-    };
+  if (BUILD_CONFIG_PATTERNS.some((p) => p.test(rel))) {
+    if (!(allowed !== null && allowed.has(rel) && allowBuildFiles)) {
+      return {
+        effect: 'deny',
+        message: `Gate 1 build-config violation: editing '${rel}' requires explicit Tier 2 authorization ('allow_build_files': true).`,
+      };
+    }
   }
   return null;
+}
+
+function isVerifyHarnessPath(raw, ctx) {
+  if (!ctx.primaryRoot) return false;
+  const wtRoot = canonicalizePath(path.join(ctx.primaryRoot, '.worktrees'));
+  const absCandidate = path.isAbsolute(raw) ? raw : path.resolve(ctx.cwd, raw);
+  const abs = canonicalizePath(absCandidate);
+  const relWt = normPosix(path.relative(wtRoot, abs));
+  if (!relWt || relWt === '..' || relWt.startsWith('../') || path.isAbsolute(relWt)) {
+    return false;
+  }
+  return /^verify-[^/]+\/\.agent_harness\/.+$/i.test(relWt);
+}
+
+function primaryPhaseGuardReason(raw, ctx) {
+  if (!ctx.active || ctx.featureActive || ctx.wtKind === 'verify') return null;
+  const phase = String(ctx.activePhase || '');
+  if (!phase.startsWith('STAGE_1') && !phase.startsWith('STAGE_4')) return null;
+  if (!ctx.primaryRoot) return null;
+  const primary = canonicalizePath(ctx.primaryRoot);
+  const absCandidate = path.isAbsolute(raw) ? raw : path.resolve(ctx.cwd, raw);
+  const abs = canonicalizePath(absCandidate);
+  const rel = normPosix(path.relative(primary, abs));
+  if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+  if (rel === '.agent_harness' || rel.startsWith('.agent_harness/') || rel === '.workflow_state.json') {
+    return null;
+  }
+  return {
+    effect: 'deny',
+    message: `Gate 1 boundary violation: editing primary-checkout path '${rel}' is blocked during ${phase}. Implementers must target assigned files inside .worktrees/feature-<unit_id>/.${STALE_STATE_HINT}`,
+  };
 }
 
 function targetFeatureContext(raw, ctx) {
@@ -837,7 +915,7 @@ export function evaluatePermissionGuard(event, overrideCtx) {
     for (const cmd of resources) {
       const message = getTier3Reason(cmd, ctx);
       if (message) {
-        return { effect: tier3Effect, message };
+        return { effect: tier3Effect, message: `${message}${STALE_STATE_HINT}` };
       }
     }
     return null;
@@ -845,10 +923,34 @@ export function evaluatePermissionGuard(event, overrideCtx) {
 
   if (['edit', 'write', 'patch'].includes(action)) {
     for (const raw of resources) {
+      if (agent === 'implementer') {
+        const targetCtx = ctx.featureActive ? ctx : targetFeatureContext(raw, ctx);
+        if (!targetCtx) {
+          return {
+            effect: 'deny',
+            message: `Gate 1 boundary violation: implementer may only edit assigned files inside .worktrees/feature-<unit_id>/.${STALE_STATE_HINT}`,
+          };
+        }
+        const verdict = checkSingleGate1(raw, targetCtx);
+        if (verdict) return verdict;
+        continue;
+      }
+      if (agent === 'verifier') {
+        if (!isVerifyHarnessPath(raw, ctx)) {
+          return {
+            effect: 'deny',
+            message: `Gate 1 verifier boundary violation: verifier may only write reproduction scripts under .worktrees/verify-<finding_id>/.agent_harness/.${STALE_STATE_HINT}`,
+          };
+        }
+        continue;
+      }
       const targetCtx = ctx.featureActive ? ctx : targetFeatureContext(raw, ctx);
       if (targetCtx) {
         const verdict = checkSingleGate1(raw, targetCtx);
         if (verdict) return verdict;
+      } else {
+        const primaryVerdict = primaryPhaseGuardReason(raw, ctx);
+        if (primaryVerdict) return primaryVerdict;
       }
     }
   }

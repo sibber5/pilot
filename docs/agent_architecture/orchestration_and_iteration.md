@@ -83,7 +83,7 @@ To achieve safe parallel implementation, the orchestrator constructs a **Directe
 1. **Disjoint Workspaces (Git Worktrees):**
    Every concurrent Implementer agent operates in an isolated physical directory created via Git worktrees following the repository branch contract (`workflow/feature/<unit_id>` in `AGENTS.md`):
    ```powershell
-   git worktree add -B workflow/feature/AUD-001 .worktrees/feature-aud-001 HEAD
+   git worktree add -B workflow/feature/AUD-001 .worktrees/feature-aud-001 workflow/candidate-fixes
    ```
    This aligns with native Git worktree isolation—running each parallel session or subagent inside its own disposable working-tree checkout—paired with harness-enforced execution bounds such as per-subagent turn ceilings or concurrency limits where supported (see general usage guidelines in Anthropic's [Best Practices](https://code.claude.com/docs/en/best-practices) and [Sub-Agents](https://code.claude.com/docs/en/sub-agents), and OpenAI's [Git Worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees) guide).
 2. **Symbol Reservation Lock:**

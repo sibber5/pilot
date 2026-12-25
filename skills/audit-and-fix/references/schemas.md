@@ -70,6 +70,7 @@ All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, 
   }
 }
 ```
+*Contract note:* When returning a counter-proof without code edits, `counter_proof` must hold **only the exact executable command** (run via `pilot_gate.py run-test-cmd`); record the raw output summary in `summary`.
 
 ## `ReviewerReport`
 ```json
@@ -101,7 +102,7 @@ All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, 
 ```
 
 ## `WorkflowState` (`.workflow_state.json`, `state_version: "2.0.0"`)
-- Top-level anchors: `state_version`, `iteration_index`, `active_git_head`, `iteration_start_head`, `integration_branch`, `default_branch`.
+- Top-level anchors: `state_version`, `iteration_index`, `run_baseline_head`, `previous_iteration_head`, `active_git_head`, `iteration_start_head`, `integration_branch`, `default_branch`.
 - `semantic_memory`: `scope_mode`, `target_scope`.
-- `episodic_memory`: `resolved_findings` (`[{finding_id, commit_hash}]`), `unverified_tombstones`, `exhausted_implementation_findings`, `cumulative_patch_hashes` (last 3 retained), `active_regression_test_matrix`, `regression_test_matrix_checksum`, `historical_execution_digests`.
-- `working_state`: `active_phase`, optional `active_domain`, optional `token_spend`, `convergence_metrics`.
+- `episodic_memory`: `resolved_findings` (`[{finding_id, commit_hash}]`), `unverified_tombstones`, `exhausted_implementation_findings`, `cumulative_patch_hashes` (last 3 retained).
+- `working_state`: `active_phase`, `convergence_metrics`.

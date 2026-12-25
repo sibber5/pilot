@@ -376,6 +376,14 @@ class TestPilotGate(unittest.TestCase):
             # Oscillation check sees h1 inside last 3 hashes
             osc = json.loads(run_gate("diff-hash", "--diff-file", str(diff_file), "--history-file", str(state_file)).stdout)
             self.assertTrue(osc["is_oscillating"])
+            self.assertEqual(osc["oscillation_type"], "REPEAT_CYCLE")
+
+            # Immediate A->B->A revert is caught on Iteration 2 via inverse hash
+            rev_diff = Path(tmp) / "rev.diff"
+            rev_diff.write_text("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a = 2\n+a = 1\n", encoding="utf-8")
+            rev_osc = json.loads(run_gate("diff-hash", "--diff-file", str(rev_diff), "--history-file", str(state_file)).stdout)
+            self.assertTrue(rev_osc["is_oscillating"])
+            self.assertEqual(rev_osc["oscillation_type"], "REVERT_CYCLE")
 
             # Empty diff returns NO_CHANGES instead of hashing empty string
             empty_diff = Path(tmp) / "empty.diff"
@@ -445,6 +453,22 @@ class TestPilotGate(unittest.TestCase):
             ok = run_gate("harness-integrity", "--harness-dir", str(hdir), "--expected-digest", digest)
             self.assertEqual(ok.returncode, 0, ok.stdout)
 
+            # Unit-scoped digest stays stable when sibling unit allowlist is added
+            u1_snap = run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "u1")
+            self.assertEqual(u1_snap.returncode, 0, u1_snap.stderr)
+            u1_digest = json.loads(u1_snap.stdout)["digest"]
+            (hdir / "units" / "u2").mkdir(parents=True)
+            (hdir / "units" / "u2" / "allowed_files.json").write_text('["src/b.py"]\n', encoding="utf-8")
+            self.assertEqual(
+                run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "u1", "--expected-digest", u1_digest).returncode,
+                0,
+            )
+            # Global (unscoped) digest still detects the added sibling allowlist
+            self.assertEqual(
+                run_gate("harness-integrity", "--harness-dir", str(hdir), "--expected-digest", digest).returncode,
+                2,
+            )
+
             repro.write_text("# tampered\n", encoding="utf-8")
             bad = run_gate("harness-integrity", "--harness-dir", str(hdir), "--expected-digest", digest)
             self.assertEqual(bad.returncode, 2)
@@ -460,8 +484,12 @@ class TestPilotGate(unittest.TestCase):
         invalid_cases = [
             ("auditor", {"lens": "c", "scope": ".", "findings": [], "extra": 1}),
             ("verifier", {"finding_id": "F1", "status": "CONFIRMED", "runs_attempted": 2, "runs_failed_unpatched": 2, "reproduction_command": "python r.py", "harness_file": None, "evidence": "e", "blocker_reason": None}),
+            ("verifier", {"finding_id": "F1", "status": "BLOCKED", "runs_attempted": 0, "runs_failed_unpatched": 0, "reproduction_command": None, "harness_file": None, "evidence": "e", "blocker_reason": None}),
             ("implementer", {"unit_id": "U1", "finding_id": "F1", "status": "BAD", "modified_files": [], "f2p_command": "c", "f2p_exit_code": 0, "summary": "s", "counter_proof": None}),
+            ("implementer", {"unit_id": "U1", "finding_id": "F1", "status": "PATCHED", "modified_files": ["a.py"], "f2p_command": "c", "f2p_exit_code": 1, "summary": "s", "counter_proof": None}),
+            ("implementer", {"unit_id": "U1", "finding_id": "F1", "status": "PATCHED", "modified_files": [], "f2p_command": "c", "f2p_exit_code": 0, "summary": "s", "counter_proof": None}),
             ("reviewer", {"unit_id": "U1", "verdict": "CHANGES_REQUESTED", "findings": [], "summary": "missing finding"}),
+            ("reviewer", {"unit_id": "U1", "verdict": "APPROVED", "findings": [{"category": "correctness", "file_path": "a.py", "line_hint": "L1", "issue": "bug", "reproduction_hypothesis": "run"}], "summary": "bad approve"}),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "rep.json"
@@ -498,31 +526,47 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(upd.returncode, 0, upd.stdout)
             st = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertEqual(st["iteration_index"], 1)
+            self.assertEqual(st["iteration_start_head"], "abc123")
             self.assertEqual(st["semantic_memory"]["scope_mode"], "path")
             self.assertEqual(st["episodic_memory"]["cumulative_patch_hashes"], ["h2", "h3", "h4"])
             self.assertEqual(st["working_state"]["convergence_metrics"]["total_resolved"], 1)
             self.assertEqual(st["working_state"]["convergence_metrics"]["total_exhausted"], 1)
             self.assertEqual(st["working_state"]["convergence_metrics"]["total_unverified_tombstones"], 1)
 
-            # build-review-packet escapes ]]> and preserves raw diff verbatim
+            # Second increment automatically captures previous_iteration_head
+            upd2 = run_gate(
+                "update-state",
+                "--state-file", str(state_file),
+                "--increment-iteration",
+                "--active-git-head", "def456",
+                "--iteration-start-head", "def456",
+            )
+            self.assertEqual(upd2.returncode, 0, upd2.stdout)
+            st2 = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(st2["previous_iteration_head"], "abc123")
+            self.assertEqual(st2["iteration_start_head"], "def456")
+
+            # build-review-packet escapes ]]> and supports --criteria-file
             diff_p = Path(tmp) / "u1.diff"
             f2p_p = Path(tmp) / "f2p.log"
+            crit_p = Path(tmp) / "crit.txt"
             out_p = Path(tmp) / "packet.xml"
             raw_diff = "+++ b/a.py\n+x = ']]>'\n"
             diff_p.write_text(raw_diff, encoding="utf-8")
             f2p_p.write_text("ok ]]> done\n", encoding="utf-8")
+            crit_p.write_text("fix it safely ]]> please\n", encoding="utf-8")
             bp = run_gate(
                 "build-review-packet",
                 "--unit-id", "U1",
                 "--finding-id", "F1",
-                "--criteria", "fix it",
+                "--criteria-file", str(crit_p),
                 "--diff-file", str(diff_p),
                 "--f2p-log", str(f2p_p),
                 "--out", str(out_p),
             )
             self.assertEqual(bp.returncode, 0, bp.stdout)
             meta = json.loads(bp.stdout)
-            self.assertEqual(meta["escaped_cdata_count"], 2)
+            self.assertEqual(meta["escaped_cdata_count"], 3)
             pkt = out_p.read_text(encoding="utf-8")
             self.assertIn("]]]]><![CDATA[>", pkt)
 
@@ -682,7 +726,7 @@ class TestPilotGate(unittest.TestCase):
             )
 
             # Gate 2 F2P runs primary copy with cwd=feature worktree and saves log to primary .agent_harness/
-            f2p_cmd = f'"{sys.executable}" "{primary_repro}"'
+            f2p_cmd = f'"{sys.executable}" -B "{primary_repro}"'
             f2p_ok = run_in(
                 root, sys.executable, str(PILOT_GATE), "run-test-cmd",
                 "--cmd", f2p_cmd,
@@ -728,8 +772,53 @@ class TestPilotGate(unittest.TestCase):
             self.assertIn("src/calc.py", pkt_text)
             self.assertIn("src/helper.py", pkt_text)
 
-            # 7. Commit in feature worktree, rebase, fast-forward candidate-fixes, diff-hash, update-state, finalize
-            self.assertEqual(run_in(feat_wt, "git", "add", "-A").returncode, 0)
+            # Composite verify-unit runner (fail-fast on suppression, then pass)
+            crit_file = root / ".agent_harness" / "U1_criteria.txt"
+            crit_file.write_text("add(2,3) == 5", encoding="utf-8")
+            vu_hi = json.loads(
+                run_in(root, sys.executable, str(PILOT_GATE), "harness-integrity", "--harness-dir", ".agent_harness", "--unit-id", "U1").stdout
+            )["digest"]
+            (feat_wt / "src" / "helper.py").write_text("def sum_two(a, b):  # noqa: E501\n    return a + b\n", encoding="utf-8")
+            vu_fail = run_in(
+                root, sys.executable, str(PILOT_GATE), "verify-unit",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--worktree", str(feat_wt),
+                "--allowed-files", "src/calc.py", "src/helper.py",
+                "--expected-digest", vu_hi,
+                "--f2p-cmd", f2p_cmd,
+                "--p2p-cmd", suite_cmd,
+                "--baseline-failures", ".agent_harness/baseline_failures.json",
+                "--test-baseline", ".agent_harness/test_baseline_checksums.json",
+                "--test-framework", "unittest",
+                "--criteria-file", str(crit_file),
+            )
+            self.assertEqual(vu_fail.returncode, 1)
+            self.assertEqual(json.loads(vu_fail.stdout)["failed_gate"], "check-suppressions")
+
+            (feat_wt / "src" / "helper.py").write_text("def sum_two(a, b):\n    return a + b\n", encoding="utf-8")
+            vu_ok = run_in(
+                root, sys.executable, str(PILOT_GATE), "verify-unit",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--worktree", str(feat_wt),
+                "--allowed-files", "src/calc.py", "src/helper.py",
+                "--expected-digest", vu_hi,
+                "--f2p-cmd", f2p_cmd,
+                "--p2p-cmd", suite_cmd,
+                "--baseline-failures", ".agent_harness/baseline_failures.json",
+                "--test-baseline", ".agent_harness/test_baseline_checksums.json",
+                "--test-framework", "unittest",
+                "--criteria-file", str(crit_file),
+            )
+            self.assertEqual(vu_ok.returncode, 0, vu_ok.stdout + vu_ok.stderr)
+            vu_data = json.loads(vu_ok.stdout)
+            self.assertEqual(vu_data["status"], "PASSED")
+            self.assertEqual(sorted(vu_data["touched_files"]), ["src/calc.py", "src/helper.py"])
+            self.assertTrue(Path(vu_data["artifacts"]["review_packet"]).is_file())
+
+            # 7. Commit in feature worktree (explicitly staging touched_files), rebase, fast-forward candidate-fixes, diff-hash, update-state, finalize
+            self.assertEqual(run_in(feat_wt, "git", "add", "--", *vu_data["touched_files"]).returncode, 0)
             self.assertEqual(run_in(feat_wt, "git", "commit", "-q", "-m", "fix(U1): add correctly").returncode, 0)
             fix_sha = run_in(feat_wt, "git", "rev-parse", "HEAD").stdout.strip()
             self.assertEqual(run_in(feat_wt, "git", "rebase", "workflow/candidate-fixes").returncode, 0)

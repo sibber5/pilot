@@ -44,6 +44,14 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertTrue((root / ".agent_harness").is_dir())
             state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
             self.assertEqual(state_data["default_branch"], "main")
+            self.assertEqual(state_data["run_baseline_head"], info["integration_sha"])
+            self.assertEqual(state_data["previous_iteration_head"], "")
+            for dead_key in (
+                "active_regression_test_matrix",
+                "regression_test_matrix_checksum",
+                "historical_execution_digests",
+            ):
+                self.assertNotIn(dead_key, state_data["episodic_memory"])
             exclude_text = (root / ".git" / "info" / "exclude").read_text(encoding="utf-8")
             for entry in (".worktrees/", ".agent_harness/", ".workflow_state.json"):
                 self.assertIn(entry, exclude_text)
@@ -172,6 +180,14 @@ class TestPosixWorkspaceScripts(unittest.TestCase):
             self.assertTrue((root / ".workflow_state.json").is_file())
             state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
             self.assertEqual(state_data["default_branch"], "main")
+            self.assertEqual(state_data["run_baseline_head"], info["integration_sha"])
+            self.assertEqual(state_data["previous_iteration_head"], "")
+            for dead_key in (
+                "active_regression_test_matrix",
+                "regression_test_matrix_checksum",
+                "historical_execution_digests",
+            ):
+                self.assertNotIn(dead_key, state_data["episodic_memory"])
             exclude_text = (root / ".git" / "info" / "exclude").read_text(encoding="utf-8")
             for entry in (".worktrees/", ".agent_harness/", ".workflow_state.json"):
                 self.assertIn(entry, exclude_text)

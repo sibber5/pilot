@@ -197,7 +197,9 @@ Legacy prompting patterns frequently pre-populated an `assistant` message (e.g.,
 
 For communication between pipeline stages (e.g., from Auditor to Verifier, or from Verifier to Planner), schemas must be strictly defined to prevent missing data.
 
-#### Production JSON Schema Contract (Pydantic Specification)
+#### Illustrative Reference JSON Schema Contract (Pydantic Specification)
+> **Illustrative reference only:** This example models a full multi-section handoff contract; Pilot v2's actual runtime wire schema is `VerifierReport` in [`../../skills/audit-and-fix/references/schemas.md`](../../skills/audit-and-fix/references/schemas.md).
+
 ```python
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field

@@ -1,6 +1,8 @@
 # Multi-Agent Workflow Documentation Library & Agent Navigation Hub
 
-This directory is the central technical documentation library for the **Automated Code Audit & Remediation Workflow** and its underlying **Harness Architecture**. It is structured specifically for autonomous AI coding agents to discover, navigate, and retrieve operational specifications and empirical research relevant to their current task.
+> **Reference Documentation (non-runtime):** This `docs/` library captures design specifications and empirical research dossiers for contributors and maintainers. It is not loaded at plugin runtime and includes reference-architecture patterns beyond what Pilot v2 implements. The runtime source of truth is [`../skills/audit-and-fix/SKILL.md`](../skills/audit-and-fix/SKILL.md) and [`../skills/audit-and-fix/references/schemas.md`](../skills/audit-and-fix/references/schemas.md).
+
+This directory is the central technical documentation library for the **Automated Code Audit & Remediation Workflow** and its underlying **Harness Architecture**.
 
 ---
 

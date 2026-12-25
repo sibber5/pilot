@@ -83,10 +83,10 @@ Autonomous execution of untrusted reproduction code presents security and enviro
   Verifiers and Implementers operate exclusively inside repository-local Git worktrees under `.worktrees/` (per `AGENTS.md`):
   ```bash
   # Verifier worktree
-  git worktree add .worktrees/verify-<finding_id> -b workflow/verify/<finding_id>
+  git worktree add -B workflow/verify/<finding_id> .worktrees/verify-<finding_id> workflow/candidate-fixes
 
   # Implementer worktree
-  git worktree add .worktrees/feature-<unit_id> -b workflow/feature/<unit_id>
+  git worktree add -B workflow/feature/<unit_id> .worktrees/feature-<unit_id> workflow/candidate-fixes
   ```
   Before and after every ephemeral verification/implementation run inside a worktree, the harness guarantees a clean working tree:
   ```powershell
@@ -169,7 +169,7 @@ Automated linters (Ruff, ESLint, Semgrep, mypy/tsc), custom linters, and structu
 #### Gate 4: Adversarial Reviewer Agent (Opera Framework, [arXiv:2609.33987](https://arxiv.org/abs/2609.33987))
 An independent Reviewer Agent is initialized with a completely blank context window:
 - **Generator-Evaluator Separation:** Directly implements the generator-evaluator split documented in Anthropic's [*Harness Design for Long-Running Apps*](https://www.anthropic.com/research/harness-design-long-running-apps) and serves as the **model-based grader** in the three-grader architecture (periodically calibrated via human spot-checks), preventing self-evaluation bias from the Implementer.
-- Receives strictly: (1) Verified issue report, (2) Git unified diff, (3) Static analysis report, and (4) Raw Gate 2 execution transcript.
+- Receives strictly: (1) Task definition & acceptance criteria (`<task_definition>`), (2) Raw unified git diff (`<git_diff>`), (3) Raw Gate 2 execution transcripts (`<f2p_execution_log>`, optional `<p2p_execution_log>`, and optional `<counter_proof_log>`). *(No separate static analysis report is attached by `pilot_gate.py build-review-packet`.)*
 - Audits raw unified diffs semantically for logic regressions, trivial stubs, hardcoded constants, bypassed production logic, test tampering, and unhandled edge cases.
 - Enforces anti-verbosity guidelines: does not penalize concise solutions in favor of bloated scaffolding (targeted safeguard to counter verbosity bias).
 

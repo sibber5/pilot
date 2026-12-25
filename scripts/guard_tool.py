@@ -54,6 +54,10 @@ POWERSHELL_RM_ALIASES = set(_POLICY["powershell_rm_aliases"])
 DEFAULT_PROTECTED_BRANCHES = set(_POLICY["default_protected_branches"])
 TERMINAL_WORKFLOW_PHASES = set(_POLICY["terminal_workflow_phases"])
 DYNAMIC_PATH_CHARS_RE = re.compile(r"[$`*?\[]")
+STALE_STATE_HINT = (
+    " If no Pilot workflow is active, run clean-workspace --finalize "
+    "or set working_state.active_phase to COMPLETED in .workflow_state.json."
+)
 
 
 def _is_truthy(value: str | None) -> bool:
@@ -170,12 +174,15 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
 
     primary_root = repo_root
     has_active_state = False
+    active_phase = ""
     protected_branches = set(DEFAULT_PROTECTED_BRANCHES)
     if repo_root is not None:
         exists, state = _read_workflow_state(repo_root)
         if exists:
             if _is_state_active(state):
                 has_active_state = True
+                if isinstance(state, dict) and isinstance(state.get("working_state"), dict):
+                    active_phase = str(state["working_state"].get("active_phase") or "").strip().upper()
             if isinstance(state, dict):
                 db = state.get("default_branch")
                 if isinstance(db, str) and db.strip() and not db.strip().startswith("workflow/"):
@@ -189,6 +196,10 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
             if p_exists:
                 if _is_state_active(p_state):
                     has_active_state = True
+                    if isinstance(p_state, dict) and isinstance(p_state.get("working_state"), dict):
+                        p_phase = str(p_state["working_state"].get("active_phase") or "").strip().upper()
+                        if p_phase:
+                            active_phase = p_phase
                 if isinstance(p_state, dict):
                     db = p_state.get("default_branch")
                     if isinstance(db, str) and db.strip() and not db.strip().startswith("workflow/"):
@@ -204,6 +215,7 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
     return {
         "active": active,
         "feature_active": feature_active,
+        "active_phase": active_phase,
         "in_worktree": in_wt,
         "wt_kind": wt_kind,
         "branch": branch,
@@ -573,6 +585,16 @@ def _check_git_segment(seg: str, ctx: dict[str, Any]) -> tuple[str | None, bool]
             )
 
     if subcmd == "checkout":
+        if "--" in args:
+            wt_root = _worktrees_container(ctx)
+            eff_dir_raw = git_dir if git_dir is not None else ctx["cwd"]
+            eff_dir = _resolve_target_path(eff_dir_raw, ctx["cwd"])
+            if eff_dir is None or wt_root is None or not _is_strictly_inside(eff_dir, wt_root):
+                return (
+                    "Tier 3 action blocked by Pilot: 'git checkout --' discards uncommitted "
+                    "changes outside an isolated .worktrees/ checkout and requires explicit human approval.",
+                    False,
+                )
         has_force_b = any(a in {"-B", "--force"} for a in args)
         targets_default = any(a in protected for a in args)
         if has_force_b and targets_default:
@@ -582,6 +604,26 @@ def _check_git_segment(seg: str, ctx: dict[str, Any]) -> tuple[str | None, bool]
                 False,
             )
         return None, targets_default
+
+    if subcmd == "restore":
+        has_staged = any(
+            a == "--staged" or (a.startswith("-") and not a.startswith("--") and "S" in a[1:])
+            for a in args
+        )
+        has_worktree = any(
+            a == "--worktree" or (a.startswith("-") and not a.startswith("--") and "W" in a[1:])
+            for a in args
+        )
+        if not (has_staged and not has_worktree):
+            wt_root = _worktrees_container(ctx)
+            eff_dir_raw = git_dir if git_dir is not None else ctx["cwd"]
+            eff_dir = _resolve_target_path(eff_dir_raw, ctx["cwd"])
+            if eff_dir is None or wt_root is None or not _is_strictly_inside(eff_dir, wt_root):
+                return (
+                    "Tier 3 action blocked by Pilot: 'git restore' discards working-tree "
+                    "changes outside an isolated .worktrees/ checkout and requires explicit human approval.",
+                    False,
+                )
 
     if subcmd == "switch":
         has_force_c = any(a in {"-C", "--force-create"} for a in args)
@@ -615,7 +657,7 @@ def _check_git_segment(seg: str, ctx: dict[str, Any]) -> tuple[str | None, bool]
                     False,
                 )
             queried = _git_query(str(eff), "branch", "--show-current")
-            if queried is None:
+            if not queried:
                 return (
                     "Tier 3 action blocked by Pilot: unable to verify branch for "
                     f"'git -C {git_dir} {subcmd}'; requires explicit human approval.",
@@ -735,7 +777,7 @@ def _rel_repo_path(raw_path: str, ctx: dict[str, Any]) -> tuple[str | None, bool
     return cleaned, False
 
 
-def _load_allowed_files(ctx: dict[str, Any]) -> set[str] | None:
+def _load_allowed_files(ctx: dict[str, Any]) -> tuple[set[str] | None, bool]:
     candidates: list[Path] = []
     primary_root: Path | None = ctx.get("primary_root")
     repo_root: Path | None = ctx.get("repo_root")
@@ -748,22 +790,24 @@ def _load_allowed_files(ctx: dict[str, Any]) -> set[str] | None:
 
     allowed_path = next((p for p in candidates if p.is_file()), None)
     if allowed_path is None:
-        return None
+        return None, False
     try:
         data = json.loads(allowed_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
+        return set(), False
+    allow_build_files = False
     if isinstance(data, dict) and isinstance(data.get("allowed_files"), list):
         items = data["allowed_files"]
+        allow_build_files = data.get("allow_build_files") is True
     elif isinstance(data, list):
         items = data
     else:
-        return set()
+        return set(), False
     result: set[str] = set()
     for item in items:
         if isinstance(item, str) and item.strip():
             result.add(re.sub(r"^(?:\./)+", "", posixpath.normpath(_norm_posix(item.strip()))))
-    return result
+    return result, allow_build_files
 
 
 def _is_test_file(rel_path: str) -> bool:
@@ -775,7 +819,7 @@ def _is_build_config(rel_path: str) -> bool:
 
 
 def _check_single_gate1(raw: str, ctx: dict[str, Any]) -> str | None:
-    allowed = _load_allowed_files(ctx)
+    allowed, allow_build_files = _load_allowed_files(ctx)
     rel, escapes = _rel_repo_path(raw, ctx)
     if rel is None:
         return None
@@ -802,11 +846,12 @@ def _check_single_gate1(raw: str, ctx: dict[str, Any]) -> str | None:
             f"Gate 1 boundary violation: '{rel_clean}' is not listed in the unit's "
             "allowed_files.json allowlist."
         )
-    if allowed is None and _is_build_config(rel_clean):
-        return (
-            f"Gate 1 build-config violation: editing '{rel_clean}' requires explicit "
-            "Tier 2 authorization in the unit's allowed_files.json."
-        )
+    if _is_build_config(rel_clean):
+        if not (allowed is not None and rel_clean in allowed and allow_build_files):
+            return (
+                f"Gate 1 build-config violation: editing '{rel_clean}' requires explicit "
+                "Tier 2 authorization ('allow_build_files': true) in the unit's allowed_files.json."
+            )
     return None
 
 
@@ -840,6 +885,38 @@ def _target_feature_context(raw: str, ctx: dict[str, Any]) -> dict[str, Any] | N
     }
 
 
+def _primary_phase_guard_reason(raw: str, ctx: dict[str, Any]) -> str | None:
+    """During STAGE_1/STAGE_4, keep primary-checkout edits restricted to Pilot state/harness files."""
+    if not ctx.get("active") or ctx.get("feature_active") or ctx.get("wt_kind") == "verify":
+        return None
+    phase = str(ctx.get("active_phase") or "")
+    if not phase.startswith(("STAGE_1", "STAGE_4")):
+        return None
+    primary_root: Path | None = ctx.get("primary_root")
+    if primary_root is None:
+        return None
+    try:
+        if os.path.isabs(raw) or re.match(r"^[A-Za-z]:[/\\]", raw):
+            abs_path = Path(raw).resolve()
+        else:
+            abs_path = (Path(ctx["cwd"]) / raw).resolve()
+        rel = _norm_posix(abs_path.relative_to(primary_root.resolve()).as_posix())
+    except (OSError, ValueError):
+        return None
+    rel_clean = re.sub(r"^(?:\./)+", "", rel)
+    if (
+        rel_clean == ".agent_harness"
+        or rel_clean.startswith(".agent_harness/")
+        or rel_clean == ".workflow_state.json"
+    ):
+        return None
+    return (
+        f"Gate 1 boundary violation: editing primary-checkout path '{rel_clean}' is blocked "
+        f"during {phase}. Implementers must target assigned files inside .worktrees/feature-<unit_id>/."
+        f"{STALE_STATE_HINT}"
+    )
+
+
 def _gate1_reason(files: list[str], ctx: dict[str, Any]) -> str | None:
     if not files:
         return None
@@ -854,6 +931,10 @@ def _gate1_reason(files: list[str], ctx: dict[str, Any]) -> str | None:
                 reason = _check_single_gate1(raw, target_ctx)
                 if reason is not None:
                     return reason
+            else:
+                primary_reason = _primary_phase_guard_reason(raw, ctx)
+                if primary_reason is not None:
+                    return primary_reason
     return None
 
 
@@ -890,12 +971,13 @@ def main(argv: list[str] | None = None) -> int:
         if cmd is not None:
             t3 = _tier3_reason(cmd, ctx)
             if t3 is not None:
+                msg = f"{t3}{STALE_STATE_HINT}"
                 if harness == "codex" or _is_non_interactive():
-                    _emit_decision(harness, "deny", t3)
+                    _emit_decision(harness, "deny", msg)
                 elif harness == "antigravity":
-                    _emit_decision(harness, "force_ask", t3)
+                    _emit_decision(harness, "force_ask", msg)
                 else:
-                    _emit_decision(harness, "ask", t3)
+                    _emit_decision(harness, "ask", msg)
                 return 0
 
         g1 = _gate1_reason(files, ctx)

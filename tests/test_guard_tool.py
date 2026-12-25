@@ -318,6 +318,9 @@ class TestGuardTool(unittest.TestCase):
                 "git -C /nonexistent/dir merge workflow/candidate-fixes",
                 "git clean -fd",
                 "git clean -fdx",
+                "git checkout -- src/app.py",
+                "git restore src/app.py",
+                "git restore -SW src/app.py",
                 "rm src/app.py",
                 "rm -- src/app.py",
                 "rm -r src/",
@@ -327,7 +330,82 @@ class TestGuardTool(unittest.TestCase):
                     "antigravity",
                     {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
                 )
-                self.assertEqual(json.loads(out).get("decision"), "force_ask", f"Expected force_ask for: {cmd}")
+                parsed = json.loads(out)
+                self.assertEqual(parsed.get("decision"), "force_ask", f"Expected force_ask for: {cmd}")
+                self.assertIn("clean-workspace --finalize", parsed.get("reason", ""))
+
+            # Staged-only git restore remains permitted
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "git restore --staged src/app.py"}}},
+            )
+            self.assertEqual(json.loads(out), {})
+
+    def test_primary_phase_guard_tier2_build_flag_and_detached_head(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_4_IMPLEMENT"}}),
+                encoding="utf-8",
+            )
+            wt = root / ".worktrees" / "feature-u1"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/u1", str(wt), "HEAD"], check=True)
+            unit_dir = root / ".agent_harness" / "units" / "u1"
+            unit_dir.mkdir(parents=True, exist_ok=True)
+
+            # During STAGE_4_IMPLEMENT, primary checkout src/ and tests/ edits are blocked
+            for bad in ("src/app.py", "tests/test_app.py"):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "edit_file", "args": {"Path": str(root / bad)}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected primary deny for: {bad}")
+
+            # Coordinator state & harness files remain permitted on primary checkout
+            for ok_path in (".agent_harness/work_units.json", ".workflow_state.json"):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": str(root / ok_path)}}},
+                )
+                self.assertEqual(json.loads(out), {}, f"Expected primary allow for: {ok_path}")
+
+            # Tier 2 build config requires explicit allow_build_files: true
+            (unit_dir / "allowed_files.json").write_text(json.dumps(["pyproject.toml"]), encoding="utf-8")
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "edit_file", "args": {"Path": "pyproject.toml"}}},
+            )
+            self.assertEqual(json.loads(out).get("decision"), "deny")
+
+            (unit_dir / "allowed_files.json").write_text(
+                json.dumps({"allowed_files": ["pyproject.toml"], "allow_build_files": True}),
+                encoding="utf-8",
+            )
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "edit_file", "args": {"Path": "pyproject.toml"}}},
+            )
+            self.assertEqual(json.loads(out), {})
+
+            # git restore inside .worktrees/feature-u1 is allowed
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "run_command", "args": {"CommandLine": "git restore src/app.py"}}},
+            )
+            self.assertEqual(json.loads(out), {})
+
+            # Detached HEAD git -C merge fails closed (parity with pilot.js)
+            det = root / ".worktrees" / "audit-det"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "--detach", str(det), "HEAD"], check=True)
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": f"git -C \"{det}\" merge workflow/candidate-fixes"}}},
+            )
+            self.assertEqual(json.loads(out).get("decision"), "force_ask")
+
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(det)], check=True)
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
 
 
 if __name__ == "__main__":

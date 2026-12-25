@@ -354,19 +354,67 @@ test('evaluatePermissionGuard enforces Tier 3 and Gate 1 rules when active', () 
       'deny'
     );
 
-    // Dynamic protected branch + git clean -fd + plain rm blocked
+    // Dynamic protected branch + git clean -fd + plain rm + checkout -- + restore blocked
     const devCtx = { ...activeCtx, branch: 'develop', protectedBranches: new Set(['main', 'master', 'develop']) };
     for (const cmd of [
       'git merge workflow/candidate-fixes',
       'git clean -fd',
+      'git checkout -- src/app.py',
+      'git restore src/app.py',
       'rm src/app.py',
     ]) {
-      assert.equal(
-        evaluatePermissionGuard({ action: 'shell', resources: [cmd] }, devCtx).effect,
-        'ask',
-        `Expected ask for: ${cmd}`
-      );
+      const res = evaluatePermissionGuard({ action: 'shell', resources: [cmd] }, devCtx);
+      assert.equal(res.effect, 'ask', `Expected ask for: ${cmd}`);
+      assert.ok(res.message.includes('clean-workspace --finalize'), `Missing recovery hint for: ${cmd}`);
     }
+    assert.equal(
+      evaluatePermissionGuard({ action: 'shell', resources: ['git restore --staged src/app.py'] }, devCtx),
+      null
+    );
+
+    // Agent-scoped edit boundaries for implementer & verifier
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'edit', agent: 'implementer', resources: [path.join(tmpRepo, 'src', 'app.py')] },
+        primaryCtx
+      ).effect,
+      'deny'
+    );
+    const featSrc = path.join(tmpRepo, '.worktrees', 'feature-u1', 'src', 'app.py');
+    assert.equal(
+      evaluatePermissionGuard({ action: 'edit', agent: 'implementer', resources: [featSrc] }, primaryCtx),
+      null
+    );
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'edit', agent: 'verifier', resources: [path.join(tmpRepo, '.worktrees', 'verify-f1', 'src', 'app.py')] },
+        primaryCtx
+      ).effect,
+      'deny'
+    );
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'write', agent: 'verifier', resources: [path.join(tmpRepo, '.worktrees', 'verify-f1', '.agent_harness', 'reproduce_f1.py')] },
+        primaryCtx
+      ),
+      null
+    );
+
+    // Tier 2 build config requires explicit allow_build_files: true
+    fs.writeFileSync(path.join(unitDir, 'allowed_files.json'), JSON.stringify(['pyproject.toml']), 'utf8');
+    assert.equal(
+      evaluatePermissionGuard({ action: 'edit', resources: ['pyproject.toml'] }, { ...activeCtx, unitId: 'u1' }).effect,
+      'deny'
+    );
+    fs.writeFileSync(
+      path.join(unitDir, 'allowed_files.json'),
+      JSON.stringify({ allowed_files: ['pyproject.toml'], allow_build_files: true }),
+      'utf8'
+    );
+    assert.equal(
+      evaluatePermissionGuard({ action: 'edit', resources: ['pyproject.toml'] }, { ...activeCtx, unitId: 'u1' }),
+      null
+    );
 
     const inactive = evaluatePermissionGuard(
       { action: 'shell', resources: ['git push origin main'] },
