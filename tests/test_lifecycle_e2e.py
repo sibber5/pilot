@@ -235,12 +235,12 @@ class TestLifecycleE2E(unittest.TestCase):
             )
             self.assertEqual(json.loads(g_prim)["decision"], "deny")
 
-            # Patch & verify U1
+            # Patch, verify, review-approve & commit-unit U1
+            (root / ".agent_harness" / "U1_criteria.txt").write_text("compute(2,3) == 5", encoding="utf-8")
             d1 = json.loads(
                 _run_in(root, sys.executable, str(PILOT_GATE), "harness-integrity", "--harness-dir", ".agent_harness", "--unit-id", "U1").stdout
             )["digest"]
             (wt_u1 / "src" / "app.py").write_text("def compute(a, b):\n    return a + b\n", encoding="utf-8")
-            (root / ".agent_harness" / "U1_criteria.txt").write_text("compute(2,3) == 5", encoding="utf-8")
             f2p1 = f'"{sys.executable}" "{repro1}"'
             vu1 = _run_in(
                 root, sys.executable, str(PILOT_GATE), "verify-unit",
@@ -252,17 +252,34 @@ class TestLifecycleE2E(unittest.TestCase):
                 "--test-framework", "unittest", "--criteria-file", ".agent_harness/U1_criteria.txt",
             )
             self.assertEqual(vu1.returncode, 0, vu1.stdout + vu1.stderr)
-            self.assertEqual(_run_in(wt_u1, "git", "add", "--", "src/app.py").returncode, 0)
-            self.assertEqual(_run_in(wt_u1, "git", "commit", "-q", "-m", "fix U1").returncode, 0)
+            (root / ".agent_harness" / "U1_review.json").write_text(
+                json.dumps({"unit_id": "U1", "verdict": "APPROVED", "findings": [], "summary": "ok"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _run_in(
+                    root, sys.executable, str(PILOT_GATE), "validate-report",
+                    "--kind", "reviewer", "--file", ".agent_harness/U1_review.json",
+                    "--record-receipt-dir", ".agent_harness",
+                ).returncode,
+                0,
+            )
+            (root / ".agent_harness" / "U1_msg.txt").write_text("fix U1\n", encoding="utf-8")
+            cu1 = _run_in(
+                root, sys.executable, str(PILOT_GATE), "commit-unit",
+                "--unit-id", "U1", "--worktree", str(wt_u1),
+                "--allowed-files", "src/app.py", "--msg-file", ".agent_harness/U1_msg.txt",
+            )
+            self.assertEqual(cu1.returncode, 0, cu1.stdout + cu1.stderr)
 
-            # Patch & verify U2 (conflicting line in src/app.py)
+            # Patch, verify, review-approve & commit-unit U2 (conflicting line in src/app.py)
+            (root / ".agent_harness" / "U2_criteria.txt").write_text("compute(2,None) == 2", encoding="utf-8")
             d2 = json.loads(
                 _run_in(root, sys.executable, str(PILOT_GATE), "harness-integrity", "--harness-dir", ".agent_harness", "--unit-id", "U2").stdout
             )["digest"]
             (wt_u2 / "src" / "app.py").write_text(
                 "def compute(a, b):\n    return a if b is None else a - b\n", encoding="utf-8"
             )
-            (root / ".agent_harness" / "U2_criteria.txt").write_text("compute(2,None) == 2", encoding="utf-8")
             f2p2 = f'"{sys.executable}" "{repro2}"'
             vu2 = _run_in(
                 root, sys.executable, str(PILOT_GATE), "verify-unit",
@@ -274,8 +291,25 @@ class TestLifecycleE2E(unittest.TestCase):
                 "--test-framework", "unittest", "--criteria-file", ".agent_harness/U2_criteria.txt",
             )
             self.assertEqual(vu2.returncode, 0, vu2.stdout + vu2.stderr)
-            self.assertEqual(_run_in(wt_u2, "git", "add", "--", "src/app.py").returncode, 0)
-            self.assertEqual(_run_in(wt_u2, "git", "commit", "-q", "-m", "fix U2").returncode, 0)
+            (root / ".agent_harness" / "U2_review.json").write_text(
+                json.dumps({"unit_id": "U2", "verdict": "APPROVED", "findings": [], "summary": "ok"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _run_in(
+                    root, sys.executable, str(PILOT_GATE), "validate-report",
+                    "--kind", "reviewer", "--file", ".agent_harness/U2_review.json",
+                    "--record-receipt-dir", ".agent_harness",
+                ).returncode,
+                0,
+            )
+            (root / ".agent_harness" / "U2_msg.txt").write_text("fix U2\n", encoding="utf-8")
+            cu2 = _run_in(
+                root, sys.executable, str(PILOT_GATE), "commit-unit",
+                "--unit-id", "U2", "--worktree", str(wt_u2),
+                "--allowed-files", "src/app.py", "--msg-file", ".agent_harness/U2_msg.txt",
+            )
+            self.assertEqual(cu2.returncode, 0, cu2.stdout + cu2.stderr)
 
             # Stage 5: integrate-unit fast-forwards U1, hits REBASE_CONFLICT on U2, then succeeds on clean retry
             i1 = _run_in(
@@ -321,8 +355,21 @@ class TestLifecycleE2E(unittest.TestCase):
                 "--test-framework", "unittest", "--criteria-file", ".agent_harness/U2_criteria.txt",
             )
             self.assertEqual(vu2_retry.returncode, 0, vu2_retry.stdout + vu2_retry.stderr)
-            self.assertEqual(_run_in(wt_u2, "git", "add", "--", "src/app.py").returncode, 0)
-            self.assertEqual(_run_in(wt_u2, "git", "commit", "-q", "-m", "fix U2 on top of U1").returncode, 0)
+            self.assertEqual(
+                _run_in(
+                    root, sys.executable, str(PILOT_GATE), "validate-report",
+                    "--kind", "reviewer", "--file", ".agent_harness/U2_review.json",
+                    "--record-receipt-dir", ".agent_harness",
+                ).returncode,
+                0,
+            )
+            (root / ".agent_harness" / "U2_msg.txt").write_text("fix U2 on top of U1\n", encoding="utf-8")
+            cu2_retry = _run_in(
+                root, sys.executable, str(PILOT_GATE), "commit-unit",
+                "--unit-id", "U2", "--worktree", str(wt_u2),
+                "--allowed-files", "src/app.py", "--msg-file", ".agent_harness/U2_msg.txt",
+            )
+            self.assertEqual(cu2_retry.returncode, 0, cu2_retry.stdout + cu2_retry.stderr)
 
             i2_ok = _run_in(
                 root, sys.executable, str(PILOT_GATE), "integrate-unit",

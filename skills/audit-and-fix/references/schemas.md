@@ -136,7 +136,7 @@ Exact JSON object produced by `pilot_gate.py tombstone-hash --file <path> --symb
 ```
 
 ## `WorkflowState` (`.workflow_state.json`, `state_version: "2.0.0"`)
-- Top-level anchors: `state_version`, `iteration_index` (**0-based count of completed iterations**: `0` during Pass 1, `1` during Pass 2, etc.; mirrored in `convergence_metrics.iterations_completed` and `update-state` output `next_iteration`), `run_baseline_head`, `previous_iteration_head`, `active_git_head`, `iteration_start_head`, `integration_branch`, `default_branch`.
+- Top-level anchors: `state_version`, `iterations_completed` (**0-based count of completed iterations**: `0` during Pass 1, `1` during Pass 2, etc.; `update-state` also outputs `next_iteration`), `run_baseline_head`, `previous_iteration_head`, `active_git_head`, `iteration_start_head`, `integration_branch`, `default_branch`.
 - `semantic_memory`: `scope_mode`, `target_scope`, `allow_dirty` (boolean; when `false`, `verify-unit` fails closed if `<primary_repo>` becomes dirty).
 - `episodic_memory`: `resolved_findings` (`[{finding_id, commit_hash, canonical_key?, signature_hash?}]` via `--add-resolved-json` or `--add-resolved`), `unverified_tombstones` (`[TombstoneEntry]`), `exhausted_implementation_findings` (`[{finding_id?, canonical_key, signature_hash, ast_kind?}]` via `--add-exhausted-json`, or legacy ID string via `--add-exhausted`), `cumulative_patch_hashes` (last 3 retained).
 - `working_state`: `active_phase`, `convergence_metrics`.

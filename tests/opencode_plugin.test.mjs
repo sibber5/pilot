@@ -156,6 +156,7 @@ test('loadPluginAgents loads shared agents with role-appropriate OpenCode V2 per
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'diff *' && p.effect === 'allow'));
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'jq *' && p.effect === 'allow'));
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git check-ignore *' && p.effect === 'allow'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git -C *' && p.effect === 'allow'));
     assert.ok(!byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'rg*' && p.effect === 'allow'));
   }
   if (byId.verifier) {
@@ -346,13 +347,34 @@ test('evaluatePermissionGuard enforces Tier 3 and Gate 1 rules when active', () 
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
 
-    // Auditor read-only pipes/quoted regexes allowed; unsafe chaining/mutations blocked
+    // Auditor read-only pipes/quoted regexes/git -C allowed; unsafe chaining/mutations and reviewer shell blocked
     assert.equal(
       evaluatePermissionGuard(
         { action: 'shell', agent: 'auditor', resources: ['rg -o "foo|bar" src/ | head -n 20'] },
         activeCtx
       ),
       null
+    );
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'shell', agent: 'auditor', resources: [`git -C "${tmpRepo}" diff HEAD`] },
+        activeCtx
+      ),
+      null
+    );
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'shell', agent: 'auditor', resources: [`git -C "${tmpRepo}" -c core.pager=evil log`] },
+        activeCtx
+      ).effect,
+      'deny'
+    );
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'shell', agent: 'reviewer', resources: ['git status'] },
+        activeCtx
+      ).effect,
+      'deny'
     );
     const auditorChain = evaluatePermissionGuard(
       { action: 'shell', agent: 'auditor', resources: ['git diff HEAD; rm -rf src'] },

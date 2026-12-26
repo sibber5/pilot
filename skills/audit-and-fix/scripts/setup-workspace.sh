@@ -172,7 +172,7 @@ import json, sys
 integration_sha, integration_branch, default_branch, allow_dirty, out_path = sys.argv[1:6]
 state = {
     "state_version": "2.0.0",
-    "iteration_index": 0,
+    "iterations_completed": 0,
     "run_baseline_head": integration_sha,
     "previous_iteration_head": "",
     "active_git_head": integration_sha,
@@ -193,7 +193,6 @@ state = {
     "working_state": {
         "active_phase": "STAGE_0_BOOTSTRAP",
         "convergence_metrics": {
-            "iterations_completed": 0,
             "total_resolved": 0,
             "total_unverified_tombstones": 0,
             "total_exhausted": 0,

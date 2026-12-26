@@ -57,7 +57,7 @@ A major vulnerability in multi-agent pipelines is conversational sycophancy: chi
 Pilot v2.0.0 applies BOAD's empirical insights selectively while following Anthropic's *Harness Design* ("Lean on the Model, Strip the Harness") and *Prompting Claude Fable 5.2* guidance to prune unnecessary wrapper hops on frontier models:
 
 1. **Validation of Direct Implementation Routing:**
-   The $T_C < 1.5$ bypass rule (`pilot_gate.py tc`) is corroborated by inference scaling studies demonstrating that imposing intermediate multi-agent planning on localized fixes introduces planning churn and unnecessary token overhead compared to direct repair.
+   Bypassing DAG planning for localized single-finding fixes (implemented as Stage 3 direct 1-unit synthesis in `SKILL.md`) is corroborated by inference scaling studies demonstrating that imposing intermediate multi-agent planning on localized fixes introduces planning churn and unnecessary token overhead compared to direct repair.
 2. **Pruning Tactical Wrapper Roles on Frontier Models:**
    BOAD's 3-tier hierarchy demonstrated large gains on a 36B model (`Seed-OSS-36B-Instruct`). On modern frontier models with native parallel subagent spawning, Pilot v2 collapses the legacy `orchestrator`, `sub-orchestrator`, `auditor-synthesizer`, and `planner` wrapper roles directly into the `/audit-and-fix` skill coordinator while retaining the 4 empirically essential isolated worker roles (`auditor`, `verifier`, `implementer`, `reviewer`).
 3. **Single-Unit Ephemeral Workers:**

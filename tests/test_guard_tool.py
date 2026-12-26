@@ -102,12 +102,18 @@ class TestGuardTool(unittest.TestCase):
             wt = root / ".worktrees" / "feature-u1"
             subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/u1", str(wt), "HEAD"], check=True)
 
-            # Without allowed_files.json: test edits denied, .agent_harness allowed
+            # Without allowed_files.json: test edits, .agent_harness, AND source edits fail closed
             _, out = invoke_guard(
                 "claude",
                 {"cwd": str(wt), "tool_name": "Edit", "tool_input": {"file_path": "tests/test_app.py"}},
             )
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "edit_file", "args": {"Path": "src/app.py"}}},
+            )
+            self.assertEqual(json.loads(out)["decision"], "deny")
 
             _, out = invoke_guard(
                 "antigravity",
@@ -612,6 +618,17 @@ class TestGuardTool(unittest.TestCase):
                     "agent_type": "pilot:reviewer",
                     "tool_name": "Edit",
                     "tool_input": {"file_path": str(root / ".agent_harness" / "notes.txt")},
+                },
+            )
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            _, out = invoke_guard(
+                "claude",
+                {
+                    "cwd": str(root),
+                    "agent_type": "pilot:reviewer",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "git status"},
                 },
             )
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")

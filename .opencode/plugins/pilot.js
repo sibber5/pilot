@@ -42,6 +42,8 @@ function buildAuditorReadonlyShellResources(policy) {
   addCommand('git branch');
   addCommand('git tag');
   addCommand('git worktree list');
+  // Allow git -C <dir> <readonly-subcmd>; permission.hook("evaluate") -> guard_tool.py enforces subcommand & flag safety.
+  resources.push('git -C *');
   for (const cmd of policy.readonly_shell_commands || []) {
     addCommand(cmd);
   }

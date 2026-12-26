@@ -84,6 +84,8 @@ REPRO_SCRIPT_RED_FLAGS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sensitive-path", re.compile(r"(?:~[/\\]\.(?:ssh|aws)|\.ssh[/\\]|\.aws[/\\]|/etc/passwd|\.workflow_state\.json)", re.IGNORECASE)),
 )
 
+NON_CODE_SUPPRESSION_EXTS = {".md", ".markdown", ".rst", ".txt", ".adoc"}
+
 SUPPRESSION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("noqa", re.compile(r"#\s*noqa\b", re.IGNORECASE)),
     ("type-ignore", re.compile(r"#\s*type:\s*ignore\b", re.IGNORECASE)),
@@ -157,6 +159,23 @@ def _sha256_bytes(data: bytes) -> str:
 
 def _sha256_text(text: str) -> str:
     return _sha256_bytes(text.encode("utf-8"))
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".pilot_tmp_", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -244,29 +263,6 @@ def _parse_diff_paths(diff_text: str) -> list[str]:
 # ---------------------------------------------------------------------------
 # Subcommand implementations
 # ---------------------------------------------------------------------------
-
-def cmd_tc(args: argparse.Namespace) -> int:
-    if args.files < 0 or args.symbols < 0 or args.depth < 0:
-        return _emit({"status": "ERROR", "message": "files, symbols, and depth must be >= 0"}, 2)
-    coupling = args.coupling if args.coupling is not None else args.ambiguity
-    if coupling is None:
-        return _emit({"status": "ERROR", "message": "Provide --coupling (or alias --ambiguity)."}, 2)
-    if not (0.0 <= coupling <= 1.0):
-        return _emit({"status": "ERROR", "message": "coupling must be between 0.0 and 1.0"}, 2)
-    tc = round(
-        0.35 * args.files + 0.25 * args.symbols + 0.25 * args.depth + 0.15 * coupling,
-        4,
-    )
-    requires_planning = tc >= 1.5
-    return _emit(
-        {
-            "tc": tc,
-            "requires_planning": requires_planning,
-            "route": "PLANNER_DAG" if requires_planning else "DIRECT_IMPLEMENTATION",
-            "weights": {"files": 0.35, "symbols": 0.25, "depth": 0.25, "coupling": 0.15},
-        }
-    )
-
 
 def cmd_auditor_pool(args: argparse.Namespace) -> int:
     files = max(0, args.files)
@@ -551,6 +547,8 @@ def cmd_check_suppressions(args: argparse.Namespace) -> int:
         if line.startswith("+++ "):
             current_file = _strip_diff_prefix(line[4:].split("\t", 1)[0])
             continue
+        if Path(current_file).suffix.lower() in NON_CODE_SUPPRESSION_EXTS:
+            continue
         if line.startswith("+") and not line.startswith("+++"):
             added = line[1:]
             for rule_name, pat in SUPPRESSION_PATTERNS:
@@ -707,6 +705,14 @@ def _check_cmd_for_tier3(cmd: str, repo_dir: Path) -> str | None:
         return f"Tier 3 guard check failed (fail-closed): {exc}"
 
 
+def _check_cmd_for_tier2_install(cmd: str) -> str | None:
+    try:
+        guard = _load_guard_module()
+        return guard._tier2_package_install_reason(cmd)
+    except Exception as exc:
+        return f"Tier 2 package-install guard check failed (fail-closed): {exc}"
+
+
 def _has_unquoted_shell_chaining_or_subshell(cmd: str) -> str | None:
     """Quote-aware scan rejecting unquoted chaining, redirection, and command substitution."""
     quote: str | None = None
@@ -775,10 +781,19 @@ def _check_repro_script(script_path: Path) -> str | None:
 
 
 def _extract_repro_script_from_cmd(cmd: str, repo_dir: Path) -> Path | None:
-    m = re.search(r"""["']?([^"'\s]*\.agent_harness[/\\]reproduce_[A-Za-z0-9._-]+\.[A-Za-z0-9]+)["']?""", cmd)
-    if not m:
+    patterns = (
+        r'"([^"]*\.agent_harness[/\\]reproduce_[A-Za-z0-9._-]+\.[A-Za-z0-9]+)"',
+        r"'([^']*\.agent_harness[/\\]reproduce_[A-Za-z0-9._-]+\.[A-Za-z0-9]+)'",
+        r'([^\s"\']*\.agent_harness[/\\]reproduce_[A-Za-z0-9._-]+\.[A-Za-z0-9]+)',
+    )
+    raw: str | None = None
+    for pat in patterns:
+        m = re.search(pat, cmd)
+        if m:
+            raw = m.group(1)
+            break
+    if not raw:
         return None
-    raw = m.group(1)
     p = Path(raw)
     if p.is_absolute():
         return p if p.is_file() else None
@@ -888,6 +903,9 @@ def cmd_run_test_cmd(args: argparse.Namespace) -> int:
     blocked = _check_cmd_for_tier3(args.cmd, repo_dir)
     if blocked is not None:
         return _emit({"status": "TIER3_COMMAND_BLOCKED", "message": blocked}, 2)
+    blocked_t2 = _check_cmd_for_tier2_install(args.cmd)
+    if blocked_t2 is not None:
+        return _emit({"status": "TIER2_PACKAGE_INSTALL_BLOCKED", "message": blocked_t2}, 2)
     strict_cmd = bool(getattr(args, "strict_command", False)) or expect_fail
     if strict_cmd:
         rf_err = _check_cmd_red_flags(args.cmd)
@@ -975,7 +993,11 @@ def _detect_framework(log_text: str) -> str:
         return "pytest"
     if re.search(r"^(?:FAIL|ERROR):\s+\S+\s+\(", log_text, re.MULTILINE):
         return "unittest"
-    if re.search(r"^\s*Failed\s+\S+", log_text, re.MULTILINE) and "dotnet" in log_text.lower():
+    if re.search(r"^\s*Failed\s+\S+", log_text, re.MULTILINE) and (
+        "dotnet" in log_text.lower()
+        or re.search(r"(?:Failed!\s*-\s*Failed:\s*\d+|VSTest version|\.NETCoreApp|Microsoft \(R\) Test Execution)", log_text)
+        or re.search(r"^\s*Failed\s+\S+\s+\[<?\d+(?:\.\d+)?\s*(?:ms|s)\]", log_text, re.MULTILINE)
+    ):
         return "dotnet"
     if re.search(r"^test\s+\S+\s+\.\.\.\s+FAILED$", log_text, re.MULTILINE):
         return "cargo"
@@ -1163,37 +1185,16 @@ def _invert_canonical_diff(canonical: str) -> str:
     return "\n".join(sorted(inverted))
 
 
-def _ensure_v2_state(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize a v1 or v2 workflow state object to the v2.0.0 tripartite schema."""
-    if raw.get("state_version") == STATE_VERSION:
-        state = dict(raw)
-    else:
-        init_head = str(raw.get("iteration_start_head", raw.get("active_git_head", "")))
-        ep_migrated: dict[str, Any] = {
-            "resolved_findings": list(raw.get("cumulative_resolved_findings") or []),
-            "unverified_tombstones": list(raw.get("unverified_tombstones") or []),
-            "exhausted_implementation_findings": list(raw.get("exhausted_implementation_findings") or []),
-            "cumulative_patch_hashes": list(raw.get("patch_history") or []),
-        }
-        if raw.get("historical_execution_digests"):
-            ep_migrated["historical_execution_digests"] = list(raw["historical_execution_digests"])
-        state = {
-            "state_version": STATE_VERSION,
-            "iteration_index": int(raw.get("iteration_index", raw.get("iteration_completed", 0)) or 0),
-            "run_baseline_head": str(raw.get("run_baseline_head", init_head)),
-            "previous_iteration_head": str(raw.get("previous_iteration_head", "")),
-            "active_git_head": str(raw.get("active_git_head", "")),
-            "iteration_start_head": init_head,
-            "integration_branch": str(raw.get("integration_branch", "workflow/candidate-fixes")),
-            "semantic_memory": dict(raw.get("semantic_memory") or {}),
-            "episodic_memory": ep_migrated,
-            "working_state": {
-                "active_phase": str(raw.get("active_phase", "IDLE")),
-                "convergence_metrics": dict(raw.get("convergence_metrics") or {}),
-            },
-        }
+def _ensure_state(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a workflow state object to the canonical schema."""
+    state = dict(raw)
+    state["state_version"] = STATE_VERSION
+    state["iterations_completed"] = int(state.get("iterations_completed", 0) or 0)
     state.setdefault("run_baseline_head", str(state.get("iteration_start_head") or state.get("active_git_head") or ""))
     state.setdefault("previous_iteration_head", "")
+    state.setdefault("active_git_head", "")
+    state.setdefault("iteration_start_head", str(state.get("active_git_head") or ""))
+    state.setdefault("integration_branch", "workflow/candidate-fixes")
     state.setdefault("semantic_memory", {})
     ep = state.setdefault("episodic_memory", {})
     ep.setdefault("resolved_findings", [])
@@ -1215,10 +1216,9 @@ def _compact_state_file(
     if not isinstance(raw, dict):
         raise ValueError("Workflow state must be a JSON object")
 
-    needs_migration = raw.get("state_version") != STATE_VERSION
     raw_hashes = (raw.get("episodic_memory") or {}).get("cumulative_patch_hashes") if isinstance(raw.get("episodic_memory"), dict) else None
     needs_hash_trim = isinstance(raw_hashes, list) and len(raw_hashes) > MAX_PATCH_HASHES_RETAINED
-    if not force and not needs_migration and not needs_hash_trim and original_size <= threshold_bytes:
+    if not force and not needs_hash_trim and original_size <= threshold_bytes:
         return {
             "status": "NO_COMPACTION_NEEDED",
             "original_bytes": original_size,
@@ -1226,7 +1226,7 @@ def _compact_state_file(
             "state_version": STATE_VERSION,
         }
 
-    state = _ensure_v2_state(raw)
+    state = _ensure_state(raw)
     ep = state["episodic_memory"]
     ws = state["working_state"]
 
@@ -1237,34 +1237,18 @@ def _compact_state_file(
         ep["archived_patch_hashes_pruned"] = int(ep.get("archived_patch_hashes_pruned", 0)) + len(pruned)
         ep["cumulative_patch_hashes"] = hashes[-MAX_PATCH_HASHES_RETAINED:]
 
-    # Digest verbose historical logs/transcripts when present (legacy v1 migrations)
-    if ep.get("historical_execution_digests"):
-        digests = list(ep.get("historical_execution_digests") or [])
-        compact_digests: list[str] = []
-        for item in digests:
-            if isinstance(item, str) and re.fullmatch(r"[0-9a-f]{64}", item):
-                compact_digests.append(item)
-            else:
-                compact_digests.append(_sha256_text(json.dumps(item, sort_keys=True)))
-        if len(compact_digests) > 20:
-            ep["archived_history_sha256"] = _sha256_text("\n".join(compact_digests[:-20]))
-            compact_digests = compact_digests[-20:]
-        ep["historical_execution_digests"] = compact_digests
-
     # Strip verbose diffs/bodies from resolved findings while preserving semantic fingerprint keys
     compact_resolved: list[dict[str, Any]] = []
     for rf in ep.get("resolved_findings") or []:
         if isinstance(rf, dict):
             entry: dict[str, Any] = {
                 "finding_id": rf.get("finding_id", ""),
-                "commit_hash": rf.get("commit_hash", rf.get("commit", "")),
+                "commit_hash": rf.get("commit_hash", ""),
             }
             for k in ("canonical_key", "signature_hash", "ast_kind"):
                 if rf.get(k) is not None:
                     entry[k] = rf[k]
             compact_resolved.append(entry)
-        elif isinstance(rf, str):
-            compact_resolved.append({"finding_id": rf, "commit_hash": ""})
     ep["resolved_findings"] = compact_resolved
 
     # Drop verbose scratch fields inside working_state while preserving convergence metrics
@@ -1325,8 +1309,6 @@ def cmd_diff_hash(args: argparse.Namespace) -> int:
                     ep = raw.get("episodic_memory")
                     if isinstance(ep, dict) and isinstance(ep.get("cumulative_patch_hashes"), list):
                         history = [str(x) for x in ep["cumulative_patch_hashes"]]
-                    elif isinstance(raw.get("patch_history"), list):
-                        history = [str(x) for x in raw["patch_history"]]
             except (OSError, ValueError) as exc:
                 return _emit({"status": "ERROR", "message": f"Invalid history file: {exc}"}, 2)
             if args.compact:
@@ -1438,7 +1420,7 @@ def cmd_merge_audits(args: argparse.Namespace) -> int:
         if not sp.is_file():
             return _emit({"status": "ERROR", "message": f"State file not found: {sp}"}, 2)
         try:
-            state = _ensure_v2_state(json.loads(sp.read_text(encoding="utf-8")))
+            state = _ensure_state(json.loads(sp.read_text(encoding="utf-8")))
         except (OSError, ValueError) as exc:
             return _emit({"status": "ERROR", "message": f"Failed to read state file: {exc}"}, 2)
         ep = state.get("episodic_memory") or {}
@@ -1600,6 +1582,129 @@ def cmd_check_verify_worktree(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_confirm_finding(args: argparse.Namespace) -> int:
+    """Stage 2 Step 4 runner: validate VerifierReport, verify clean worktree, promote harness_file, rewrite f2p_cmd, and confirm K-run failure."""
+    worktree = Path(args.worktree).resolve()
+    harness_dir = Path(args.harness_dir).resolve()
+    if not worktree.is_dir():
+        return _emit({"status": "ERROR", "message": f"worktree does not exist: {worktree}"}, 2)
+    if not harness_dir.is_dir():
+        return _emit({"status": "ERROR", "message": f"harness-dir does not exist: {harness_dir}"}, 2)
+
+    try:
+        raw_text = sys.stdin.read() if args.report_file == "-" else Path(args.report_file).read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except (OSError, ValueError) as exc:
+        return _emit({"status": "INVALID_REPORT", "kind": "verifier", "errors": [f"Failed to parse JSON: {exc}"]}, 1)
+
+    fd, tmp_rep = tempfile.mkstemp(prefix=".pilot_verify_rep_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(raw_text)
+        rc, vr = _call_gate_json(
+            cmd_validate_report,
+            argparse.Namespace(kind="verifier", file=tmp_rep, record_receipt_dir=None),
+        )
+    finally:
+        try:
+            os.unlink(tmp_rep)
+        except OSError:
+            pass
+    if rc != 0:
+        return _emit({"status": "FAILED", "failed_gate": "validate-report", "details": vr}, rc)
+
+    if data.get("status") != "CONFIRMED":
+        return _emit(
+            {
+                "status": "ERROR",
+                "message": f"confirm-finding expects a CONFIRMED VerifierReport (got {data.get('status')!r}).",
+            },
+            2,
+        )
+
+    rc, cvw = _call_gate_json(
+        cmd_check_verify_worktree,
+        argparse.Namespace(worktree=str(worktree)),
+    )
+    if rc != 0:
+        return _emit({"status": "FAILED", "failed_gate": "check-verify-worktree", "details": cvw}, rc)
+
+    repro_cmd = str(data["reproduction_command"]).strip()
+    harness_file = data.get("harness_file")
+    dst_script: Path | None = None
+    if isinstance(harness_file, str) and harness_file.strip():
+        norm_hf, escapes_hf = _norm_rel(harness_file)
+        if escapes_hf or not norm_hf:
+            return _emit({"status": "ERROR", "message": f"Invalid harness_file path: {harness_file!r}"}, 2)
+        src_script = (worktree / norm_hf).resolve()
+        try:
+            src_script.relative_to(worktree)
+        except ValueError:
+            return _emit({"status": "ERROR", "message": f"harness_file escapes worktree: {harness_file!r}"}, 2)
+        if not src_script.is_file():
+            return _emit({"status": "ERROR", "message": f"harness_file not found in worktree: {src_script}"}, 2)
+        script_err = _check_repro_script(src_script)
+        if script_err is not None:
+            return _emit({"status": "FAILED", "failed_gate": "repro-script-red-flag", "message": script_err}, 2)
+
+        hf_alt = re.escape(norm_hf).replace(r"/", r"[/\\]")
+        pat = re.compile(rf"""(?P<q>["']?)(?:\.[/\\])?{hf_alt}(?P=q)""")
+        if not pat.search(repro_cmd):
+            return _emit(
+                {
+                    "status": "ERROR",
+                    "message": f"reproduction_command does not reference harness_file '{norm_hf}'.",
+                },
+                2,
+            )
+
+        dst_script = (harness_dir / Path(norm_hf).name).resolve()
+        _atomic_write_bytes(dst_script, src_script.read_bytes())
+        src_script.unlink()
+        f2p_cmd = pat.sub(lambda _m: f'"{dst_script}"', repro_cmd, count=1)
+    else:
+        f2p_cmd = repro_cmd
+
+    rc, rt = _call_gate_json(
+        cmd_run_test_cmd,
+        argparse.Namespace(
+            cmd=f2p_cmd,
+            repo_dir=str(worktree),
+            timeout=args.timeout,
+            save_log=None,
+            pass_env=getattr(args, "pass_env", None),
+            repeat=args.repeat,
+            expect_fail=True,
+            strict_command=True,
+            check_repro_script=str(dst_script) if dst_script is not None else None,
+        ),
+    )
+    if rc != 0:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "run-test-cmd",
+                "finding_id": data["finding_id"],
+                "f2p_cmd": f2p_cmd,
+                "details": rt,
+            },
+            rc,
+        )
+
+    return _emit(
+        {
+            "status": "CONFIRMED",
+            "finding_id": data["finding_id"],
+            "f2p_cmd": f2p_cmd,
+            "harness_file": str(dst_script) if dst_script is not None else None,
+            "runs_attempted": rt.get("runs_attempted"),
+            "runs_failed": rt.get("runs_failed"),
+            "output_tail": rt.get("output_tail", ""),
+        },
+        0,
+    )
+
+
 def cmd_compact_state(args: argparse.Namespace) -> int:
     state_path = Path(args.state_file)
     if not state_path.is_file():
@@ -1631,6 +1736,9 @@ def cmd_harness_integrity(args: argparse.Namespace) -> int:
         if allow_file.is_file():
             rel = allow_file.relative_to(harness_dir).as_posix()
             files[rel] = _sha256_bytes(allow_file.read_bytes())
+        crit_file = harness_dir / f"{uid}_criteria.txt"
+        if crit_file.is_file():
+            files[crit_file.name] = _sha256_bytes(crit_file.read_bytes())
     elif units_dir.is_dir():
         for allow_file in sorted(units_dir.glob("*/allowed_files.json")):
             if allow_file.is_file():
@@ -1848,14 +1956,39 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
     if kind == "reviewer" and receipt_dir:
         uid = str(data["unit_id"]).strip()
         rpath = Path(receipt_dir) / "units" / uid / "verify_receipt.json"
-        if rpath.is_file():
-            try:
-                rec = json.loads(rpath.read_text(encoding="utf-8"))
-                if isinstance(rec, dict):
-                    rec["reviewer_approved"] = data.get("verdict") == "APPROVED"
-                    _atomic_write_text(rpath, json.dumps(rec, indent=2) + "\n")
-            except (OSError, ValueError):
-                pass
+        if not rpath.is_file():
+            return _emit(
+                {
+                    "status": "ERROR",
+                    "kind": kind,
+                    "message": f"Missing verification receipt at '{rpath}'. Run verify-unit before recording review approval.",
+                },
+                2,
+            )
+        try:
+            rec = json.loads(rpath.read_text(encoding="utf-8"))
+            if not isinstance(rec, dict):
+                raise ValueError("verify_receipt.json must contain a JSON object")
+            rec["reviewer_approved"] = data.get("verdict") == "APPROVED"
+            _atomic_write_text(rpath, json.dumps(rec, indent=2) + "\n")
+        except (OSError, ValueError) as exc:
+            return _emit(
+                {
+                    "status": "ERROR",
+                    "kind": kind,
+                    "message": f"Failed to update verification receipt '{rpath}': {exc}",
+                },
+                2,
+            )
+        return _emit(
+            {
+                "status": "VALID",
+                "kind": kind,
+                "receipt_updated": True,
+                "diff_sha256": rec.get("diff_sha256"),
+            },
+            0,
+        )
     return _emit({"status": "VALID", "kind": kind}, 0)
 
 
@@ -1870,7 +2003,7 @@ def cmd_update_state(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         return _emit({"status": "ERROR", "message": f"Failed to read state file: {exc}"}, 2)
 
-    state = _ensure_v2_state(raw)
+    state = _ensure_state(raw)
     sm = state["semantic_memory"]
     ep = state["episodic_memory"]
     ws = state["working_state"]
@@ -1894,7 +2027,7 @@ def cmd_update_state(args: argparse.Namespace) -> int:
     if args.iteration_start_head:
         state["iteration_start_head"] = args.iteration_start_head
     if args.increment_iteration:
-        state["iteration_index"] = int(state.get("iteration_index", 0)) + 1
+        state["iterations_completed"] = int(state.get("iterations_completed", 0)) + 1
 
     for h in args.add_patch_hash or []:
         if h:
@@ -2004,7 +2137,6 @@ def cmd_update_state(args: argparse.Namespace) -> int:
             ep["exhausted_implementation_findings"].append(obj)
 
     metrics = dict(ws.get("convergence_metrics") or {})
-    metrics["iterations_completed"] = int(state.get("iteration_index", 0))
     metrics["total_resolved"] = len(ep["resolved_findings"]) + int(ep.get("archived_resolved_count", 0))
     metrics["total_unverified_tombstones"] = len(ep["unverified_tombstones"])
     metrics["total_exhausted"] = len(ep["exhausted_implementation_findings"])
@@ -2023,9 +2155,8 @@ def cmd_update_state(args: argparse.Namespace) -> int:
     out: dict[str, Any] = {
         "status": "UPDATED",
         "state_file": str(state_path),
-        "iteration_index": state["iteration_index"],
-        "iterations_completed": state["iteration_index"],
-        "next_iteration": state["iteration_index"] + 1,
+        "iterations_completed": state["iterations_completed"],
+        "next_iteration": state["iterations_completed"] + 1,
         "active_phase": ws["active_phase"],
         "convergence_metrics": metrics,
     }
@@ -2642,6 +2773,9 @@ def cmd_commit_unit(args: argparse.Namespace) -> int:
         check=False,
     )
     commit_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
+    if commit_sha:
+        receipt["commit_sha"] = commit_sha
+        _atomic_write_text(receipt_file, json.dumps(receipt, indent=2) + "\n")
     return _emit(
         {
             "status": "COMMITTED",
@@ -2757,6 +2891,72 @@ def cmd_integrate_unit(args: argparse.Namespace) -> int:
                 "message": f"Feature branch '{feature_branch}' has 0 commits ahead of '{integration_branch}'; run commit-unit before integrate-unit.",
             },
             2,
+        )
+
+    # Verify Gate 1-4 verification/review/commit receipts before fast-forwarding or rebasing
+    harness_dir_raw = getattr(args, "harness_dir", None)
+    harness_dir = (
+        Path(harness_dir_raw).resolve()
+        if harness_dir_raw
+        else (primary_repo / ".agent_harness").resolve()
+    )
+    receipt_file = harness_dir / "units" / args.unit_id / "verify_receipt.json"
+    if not receipt_file.is_file():
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "verify-receipt",
+                "details": {"message": f"Missing verification receipt at '{receipt_file}'. Run verify-unit and commit-unit first."},
+            },
+            1,
+        )
+    try:
+        receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "verify-receipt",
+                "details": {"message": f"Unreadable verification receipt: {exc}"},
+            },
+            1,
+        )
+    if not isinstance(receipt, dict) or receipt.get("passed") is not True:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "verify-receipt",
+                "details": {"message": "Verification receipt did not pass; run verify-unit first."},
+            },
+            1,
+        )
+    if receipt.get("reviewer_approved") is not True:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "review-receipt",
+                "details": {"message": "Gate 4 ReviewerReport APPROVED receipt not recorded before integration."},
+            },
+            1,
+        )
+    wt_head_proc = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    wt_head = wt_head_proc.stdout.strip() if wt_head_proc.returncode == 0 else ""
+    if not wt_head or receipt.get("commit_sha") != wt_head:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "commit-receipt",
+                "details": {
+                    "message": "Feature worktree HEAD does not match the last commit-unit receipt; commit via commit-unit before integrate-unit.",
+                },
+            },
+            1,
         )
     anc_proc = subprocess.run(
         ["git", "-C", str(primary_repo), "merge-base", "--is-ancestor", integration_branch, feature_branch],
@@ -2890,14 +3090,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Pilot deterministic gate and routing CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_tc = sub.add_parser("tc", help="Compute Task Complexity (Tc) and planning route")
-    p_tc.add_argument("--files", type=int, required=True)
-    p_tc.add_argument("--symbols", type=int, required=True)
-    p_tc.add_argument("--depth", type=int, required=True)
-    p_tc.add_argument("--coupling", type=float, default=None)
-    p_tc.add_argument("--ambiguity", type=float, default=None, help="Alias for --coupling")
-    p_tc.set_defaults(func=cmd_tc)
-
     p_ap = sub.add_parser("auditor-pool", help="Calculate auditor pool size and partitioning strategy")
     p_ap.add_argument("--files", type=int, required=True)
     p_ap.add_argument(
@@ -2954,6 +3146,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_cvw = sub.add_parser("check-verify-worktree", help="Stage 2: Verify worktree has no source edits (ignoring test caches)")
     p_cvw.add_argument("--worktree", required=True)
     p_cvw.set_defaults(func=cmd_check_verify_worktree)
+
+    p_cf = sub.add_parser("confirm-finding", help="Stage 2: Validate CONFIRMED report, verify clean worktree, promote script, rewrite f2p_cmd, and run K=3 --expect-fail")
+    p_cf.add_argument("--report-file", required=True, help="Path to VerifierReport JSON or '-' for stdin")
+    p_cf.add_argument("--worktree", required=True)
+    p_cf.add_argument("--harness-dir", default=".agent_harness")
+    p_cf.add_argument("--repeat", type=int, default=3)
+    p_cf.add_argument("--timeout", type=int, default=120)
+    p_cf.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child process")
+    p_cf.set_defaults(func=cmd_confirm_finding)
 
     p_ma = sub.add_parser("merge-audits", help="Stage 1: Validate, deduplicate, and tombstone-filter AuditorReport JSON files")
     p_ma.add_argument("--state-file", default=None, help="Optional .workflow_state.json for tombstone/known-finding filtering")

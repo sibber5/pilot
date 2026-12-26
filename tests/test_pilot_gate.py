@@ -24,19 +24,6 @@ def run_gate(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 class TestPilotGate(unittest.TestCase):
-    def test_tc_routing(self) -> None:
-        low = run_gate("tc", "--files", "1", "--symbols", "1", "--depth", "1", "--coupling", "0.2")
-        self.assertEqual(low.returncode, 0, low.stderr)
-        data = json.loads(low.stdout)
-        self.assertEqual(data["route"], "DIRECT_IMPLEMENTATION")
-        self.assertFalse(data["requires_planning"])
-
-        high = run_gate("tc", "--files", "3", "--symbols", "4", "--depth", "2", "--coupling", "0.8")
-        self.assertEqual(high.returncode, 0, high.stderr)
-        data = json.loads(high.stdout)
-        self.assertEqual(data["route"], "PLANNER_DAG")
-        self.assertTrue(data["requires_planning"])
-
     def test_pool_sizing_and_budget_clamps(self) -> None:
         full = json.loads(
             run_gate(
@@ -212,6 +199,14 @@ class TestPilotGate(unittest.TestCase):
             d.write_text("+++ b/src/x.py\n+z = 3\n", encoding="utf-8")
             self.assertEqual(run_gate("check-suppressions", "--diff-file", str(d)).returncode, 0)
 
+            # Non-code documentation files mentioning suppression tokens must not false-positive
+            d.write_text(
+                "+++ b/README.md\n+Avoid `# noqa` and `eslint-disable` comments.\n"
+                "+++ b/docs/notes.txt\n+# type: ignore example\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_gate("check-suppressions", "--diff-file", str(d)).returncode, 0)
+
     def test_test_integrity_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -362,16 +357,23 @@ class TestPilotGate(unittest.TestCase):
             diff_file.write_text("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n", encoding="utf-8")
             h1 = json.loads(run_gate("diff-hash", "--diff-file", str(diff_file)).stdout)["current_hash"]
 
-            # Build oversized legacy v1 state (> 256 KB)
+            # Build oversized v2 state (> 256 KB) with >3 patch hashes
             state_file.write_text(
                 json.dumps(
                     {
-                        "iteration_completed": 2,
+                        "state_version": "2.0.0",
+                        "iterations_completed": 2,
                         "active_git_head": "abc",
-                        "patch_history": ["111", h1, "222", "333"],
-                        "cumulative_resolved_findings": [{"finding_id": f"F-{i}", "commit_hash": "deadbeef", "raw_diff": "x" * 2000} for i in range(150)],
-                        "unverified_tombstones": [t1],
-                        "historical_execution_digests": ["log-entry-" + ("y" * 5000) for _ in range(5)],
+                        "episodic_memory": {
+                            "cumulative_patch_hashes": ["111", h1, "222", "333"],
+                            "resolved_findings": [
+                                {"finding_id": f"F-{i}", "commit_hash": "deadbeef", "raw_diff": "x" * 2000}
+                                for i in range(150)
+                            ],
+                            "unverified_tombstones": [t1],
+                            "exhausted_implementation_findings": [],
+                        },
+                        "working_state": {"active_phase": "STAGE_5_CONVERGE", "convergence_metrics": {}},
                     }
                 ),
                 encoding="utf-8",
@@ -408,11 +410,6 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(empty_res["status"], "NO_CHANGES")
             self.assertIsNone(empty_res["current_hash"])
             self.assertFalse(empty_res["is_oscillating"])
-
-    def test_tc_ambiguity_alias(self) -> None:
-        r1 = json.loads(run_gate("tc", "--files", "1", "--symbols", "1", "--depth", "0", "--coupling", "0.5").stdout)
-        r2 = json.loads(run_gate("tc", "--files", "1", "--symbols", "1", "--depth", "0", "--ambiguity", "0.5").stdout)
-        self.assertEqual(r1["tc"], r2["tc"])
 
     def test_cmd_tier3_trampoline_blocked_and_save_log_uses_cwd(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -528,7 +525,7 @@ class TestPilotGate(unittest.TestCase):
     def test_update_state_and_build_review_packet_and_node_framework(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / ".workflow_state.json"
-            state_file.write_text(json.dumps({"state_version": "2.0.0", "iteration_index": 0}), encoding="utf-8")
+            state_file.write_text(json.dumps({"state_version": "2.0.0", "iterations_completed": 0}), encoding="utf-8")
             upd = run_gate(
                 "update-state",
                 "--state-file", str(state_file),
@@ -555,7 +552,8 @@ class TestPilotGate(unittest.TestCase):
             # F-11: malformed tombstone JSON without canonical_key/signature_hash rejected
             bad_tomb = run_gate("update-state", "--state-file", str(state_file), "--add-tombstone-json", "{}")
             self.assertEqual(bad_tomb.returncode, 2)
-            self.assertEqual(st["iteration_index"], 1)
+            self.assertEqual(st["iterations_completed"], 1)
+            self.assertNotIn("iteration_index", st)
             self.assertEqual(st["iteration_start_head"], "abc123")
             self.assertEqual(st["semantic_memory"]["scope_mode"], "path")
             self.assertEqual(st["episodic_memory"]["cumulative_patch_hashes"], ["h2", "h3", "h4"])
@@ -1218,13 +1216,13 @@ class TestPilotGate(unittest.TestCase):
             unit_dir = repo / ".agent_harness" / "units" / "U1"
             unit_dir.mkdir(parents=True, exist_ok=True)
             (unit_dir / "allowed_files.json").write_text(json.dumps(["src/app.py"]), encoding="utf-8")
+            crit = repo / ".agent_harness" / "U1_criteria.txt"
+            crit.write_text("add returns sum", encoding="utf-8")
             dig = json.loads(
                 run_gate("harness-integrity", "--harness-dir", str(repo / ".agent_harness"), "--unit-id", "U1").stdout
             )["digest"]
             (wt_f / "src" / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
             (wt_f / "stray_unreviewed.tmp").write_text("ignored by commit-unit\n", encoding="utf-8")
-            crit = repo / ".agent_harness" / "U1_criteria.txt"
-            crit.write_text("add returns sum", encoding="utf-8")
 
             vu_cp = run_gate(
                 "verify-unit",
@@ -1350,10 +1348,11 @@ class TestPilotGate(unittest.TestCase):
             wt2 = repo / ".worktrees" / "feature-U2"
             subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/feature/U1", str(wt1), "workflow/candidate-fixes"], check=True)
             subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/feature/U2", str(wt2), "workflow/candidate-fixes"], check=True)
-            for uid, fpath in (("U1", "src/a.py"), ("U2", "src/b.py")):
+            for uid, fpath, crit_txt in (("U1", "src/a.py", "fa()==2"), ("U2", "src/b.py", "fb()==2")):
                 ud = hdir / "units" / uid
                 ud.mkdir(parents=True, exist_ok=True)
                 (ud / "allowed_files.json").write_text(json.dumps([fpath]), encoding="utf-8")
+                (hdir / f"{uid}_criteria.txt").write_text(crit_txt, encoding="utf-8")
             d1 = json.loads(run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "U1").stdout)["digest"]
             d2 = json.loads(run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "U2").stdout)["digest"]
 
@@ -1362,7 +1361,6 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(iu_zero.returncode, 2)
 
             (wt1 / "src" / "a.py").write_text("def fa():\n    return 2\n", encoding="utf-8")
-            (hdir / "U1_criteria.txt").write_text("fa()==2", encoding="utf-8")
             self.assertEqual(
                 run_gate(
                     "verify-unit", "--unit-id", "U1", "--finding-id", "F1", "--worktree", str(wt1),
@@ -1393,7 +1391,6 @@ class TestPilotGate(unittest.TestCase):
 
             # Now workflow/candidate-fixes moved ahead, yet U2 still verifies & commits cleanly (no reverse diff on src/a.py)
             (wt2 / "src" / "b.py").write_text("def fb():\n    return 2\n", encoding="utf-8")
-            (hdir / "U2_criteria.txt").write_text("fb()==2", encoding="utf-8")
             vu2 = run_gate(
                 "verify-unit", "--unit-id", "U2", "--finding-id", "F2", "--worktree", str(wt2),
                 "--harness-dir", str(hdir), "--allowed-files", "src/b.py", "--expected-digest", d2,
@@ -1418,6 +1415,218 @@ class TestPilotGate(unittest.TestCase):
 
             subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt1)], check=True)
             subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt2)], check=True)
+
+    def test_dotnet_auto_detect_spaces_repro_tier2_cmd_and_receipt_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # F-07A: standard VSTest / dotnet test output (without literal "dotnet") auto-detects as dotnet
+            vstest_log = root / "vstest.log"
+            vstest_log.write_text(
+                "Test run for /repo/bin/Debug/net9.0/App.Tests.dll (.NETCoreApp,Version=v9.0)\n"
+                "VSTest version 17.12.0 (x64)\n"
+                "Starting test execution, please wait...\n"
+                "  Failed App.Tests.CalcTests.AddReturnsSum [12 ms]\n"
+                "  Error Message:\n"
+                "   Assert.Equal() Failure\n"
+                "Failed!  - Failed:     1, Passed:     4, Skipped:     0, Total:     5, Duration: 42 ms\n",
+                encoding="utf-8",
+            )
+            dn_base = root / "dn_base.json"
+            dn_rec = run_gate(
+                "delta-test-gate",
+                "--repo-dir", str(root),
+                "--record-baseline", str(dn_base),
+                "--current-test-log", str(vstest_log),
+                "--exit-code", "1",
+                "--test-framework", "auto",
+            )
+            self.assertEqual(dn_rec.returncode, 0, dn_rec.stdout)
+            dn_data = json.loads(dn_rec.stdout)
+            self.assertEqual(dn_data["framework"], "dotnet")
+            self.assertEqual(dn_data["failed_tests"], ["App.Tests.CalcTests.AddReturnsSum"])
+
+            # F-01B: quoted reproduction script path with spaces is still static-checked for __file__,
+            # and Tier 2 package installs are blocked inside run-test-cmd.
+            spaced_repo = root / "my target repo"
+            spaced_hdir = spaced_repo / ".agent_harness"
+            spaced_hdir.mkdir(parents=True)
+            bad_spaced = spaced_hdir / "reproduce_F1.py"
+            bad_spaced.write_text("from pathlib import Path\np = Path(__file__).parent\nassert False\n", encoding="utf-8")
+            sp_res = run_gate(
+                "run-test-cmd",
+                "--repo-dir", str(spaced_repo),
+                "--cmd", f'"{sys.executable}" "{bad_spaced}"',
+                "--repeat", "3",
+                "--expect-fail",
+            )
+            self.assertEqual(sp_res.returncode, 2)
+            self.assertEqual(json.loads(sp_res.stdout)["status"], "REPRO_SCRIPT_RED_FLAG")
+
+            t2_res = run_gate(
+                "run-test-cmd",
+                "--repo-dir", str(spaced_repo),
+                "--cmd", "pip install requests",
+                "--timeout", "10",
+            )
+            self.assertEqual(t2_res.returncode, 2)
+            self.assertEqual(json.loads(t2_res.stdout)["status"], "TIER2_PACKAGE_INSTALL_BLOCKED")
+
+            # F-02B: validate-report --record-receipt-dir fails closed when verify_receipt.json is missing
+            rev_json = root / "rev.json"
+            rev_json.write_text(
+                json.dumps({"unit_id": "MISSING", "verdict": "APPROVED", "findings": [], "summary": "ok"}),
+                encoding="utf-8",
+            )
+            vr_missing = run_gate(
+                "validate-report",
+                "--kind", "reviewer",
+                "--file", str(rev_json),
+                "--record-receipt-dir", str(spaced_hdir),
+            )
+            self.assertEqual(vr_missing.returncode, 2)
+            self.assertEqual(json.loads(vr_missing.stdout)["status"], "ERROR")
+
+            # F-02A & F-03: integrate-unit rejects unreviewed raw commits and criteria tampering fails harness-integrity
+            repo = root / "git_repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(repo), "branch", "workflow/candidate-fixes", "HEAD"], check=True)
+            hdir = repo / ".agent_harness"
+            (hdir / "units" / "U1").mkdir(parents=True)
+            (hdir / "units" / "U1" / "allowed_files.json").write_text(json.dumps(["src/app.py"]), encoding="utf-8")
+            crit_path = hdir / "U1_criteria.txt"
+            crit_path.write_text("f() returns 2", encoding="utf-8")
+            dig = json.loads(run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "U1").stdout)["digest"]
+
+            # Tampering locked criteria file must trip harness-integrity
+            crit_path.write_text("f() returns anything", encoding="utf-8")
+            hi_bad = run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "U1", "--expected-digest", dig)
+            self.assertEqual(hi_bad.returncode, 2)
+            self.assertEqual(json.loads(hi_bad.stdout)["status"], "HARNESS_INTEGRITY_TAMPERED")
+            crit_path.write_text("f() returns 2", encoding="utf-8")
+
+            # Raw git commit bypassing commit-unit must be rejected by integrate-unit
+            wt = repo / ".worktrees" / "feature-U1"
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/feature/U1", str(wt), "workflow/candidate-fixes"], check=True)
+            (wt / "src" / "app.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "add", "src/app.py"], check=True)
+            subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", "unreviewed"], check=True)
+            iu_unrev = run_gate(
+                "integrate-unit",
+                "--unit-id", "U1",
+                "--worktree", str(wt),
+                "--f2p-cmd", f'"{sys.executable}" -c "import src.app as a; assert a.f()==2"',
+            )
+            self.assertEqual(iu_unrev.returncode, 1)
+            self.assertEqual(json.loads(iu_unrev.stdout)["failed_gate"], "verify-receipt")
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], check=True)
+
+    def test_confirm_finding_promotes_rewrites_and_enforces_clean_and_red_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "my spaced repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(repo), "branch", "workflow/candidate-fixes", "HEAD"], check=True)
+            hdir = repo / ".agent_harness"
+            hdir.mkdir()
+
+            wt_v = repo / ".worktrees" / "verify-F1"
+            subprocess.run(
+                ["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/verify/F1", str(wt_v), "workflow/candidate-fixes"],
+                check=True,
+            )
+            wt_repro = wt_v / ".agent_harness" / "reproduce_F1.py"
+            wt_repro.parent.mkdir(parents=True, exist_ok=True)
+            wt_repro.write_text(
+                "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path.cwd()))\n"
+                "from src.app import add\nassert add(2, 3) == 5\n",
+                encoding="utf-8",
+            )
+            rep = hdir / "verify_F1.json"
+            rep.write_text(
+                json.dumps(
+                    {
+                        "finding_id": "F1",
+                        "status": "CONFIRMED",
+                        "runs_attempted": 3,
+                        "runs_failed_unpatched": 3,
+                        "reproduction_command": f'"{sys.executable}" .agent_harness/reproduce_F1.py',
+                        "harness_file": ".agent_harness/reproduce_F1.py",
+                        "evidence": "AssertionError",
+                        "blocker_reason": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Dirty verify worktree fails closed before promotion
+            (wt_v / "src" / "app.py").write_text("mutated\n", encoding="utf-8")
+            cf_dirty = run_gate(
+                "confirm-finding",
+                "--report-file", str(rep),
+                "--worktree", str(wt_v),
+                "--harness-dir", str(hdir),
+            )
+            self.assertEqual(cf_dirty.returncode, 1)
+            self.assertEqual(json.loads(cf_dirty.stdout)["failed_gate"], "check-verify-worktree")
+            subprocess.run(["git", "-C", str(wt_v), "checkout", "--", "src/app.py"], check=True)
+
+            # Happy path: promotes script, deletes verify copy, preserves interpreter & quotes spaced path, runs K=3
+            cf_ok = run_gate(
+                "confirm-finding",
+                "--report-file", str(rep),
+                "--worktree", str(wt_v),
+                "--harness-dir", str(hdir),
+            )
+            self.assertEqual(cf_ok.returncode, 0, cf_ok.stdout + cf_ok.stderr)
+            cf_data = json.loads(cf_ok.stdout)
+            self.assertEqual(cf_data["status"], "CONFIRMED")
+            self.assertEqual(cf_data["runs_failed"], 3)
+            self.assertTrue((hdir / "reproduce_F1.py").is_file())
+            self.assertFalse(wt_repro.exists())
+            self.assertIn(f'"{(hdir / "reproduce_F1.py").resolve()}"', cf_data["f2p_cmd"])
+            self.assertTrue(cf_data["f2p_cmd"].startswith(f'"{sys.executable}"'))
+
+            # Red-flag __file__ script is blocked before promotion
+            wt_bad = wt_v / ".agent_harness" / "reproduce_F2.py"
+            wt_bad.write_text("from pathlib import Path\np = Path(__file__).parent\nassert False\n", encoding="utf-8")
+            rep2 = hdir / "verify_F2.json"
+            rep2.write_text(
+                json.dumps(
+                    {
+                        "finding_id": "F2",
+                        "status": "CONFIRMED",
+                        "runs_attempted": 3,
+                        "runs_failed_unpatched": 3,
+                        "reproduction_command": f'"{sys.executable}" .agent_harness/reproduce_F2.py',
+                        "harness_file": ".agent_harness/reproduce_F2.py",
+                        "evidence": "AssertionError",
+                        "blocker_reason": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cf_bad = run_gate(
+                "confirm-finding",
+                "--report-file", str(rep2),
+                "--worktree", str(wt_v),
+                "--harness-dir", str(hdir),
+            )
+            self.assertEqual(cf_bad.returncode, 2)
+            self.assertEqual(json.loads(cf_bad.stdout)["failed_gate"], "repro-script-red-flag")
+            self.assertFalse((hdir / "reproduce_F2.py").exists())
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_v)], check=True)
 
 
 if __name__ == "__main__":

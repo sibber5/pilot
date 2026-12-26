@@ -18,7 +18,7 @@ Supported harnesses:
   1. **Boundary Gate:** Blocks path traversal, out-of-scope edits, existing test tampering, `.agent_harness/**` mutations during implementation, and unauthorized build/CI config edits (while allowing Stage 2 verifiers to author reproduction scripts under `.worktrees/verify-*/.agent_harness/`).
   2. **Test & Integrity Gate:** Runs reproduction and regression suites under a timeout guard, compares failures against a recorded baseline (failing closed on crashes or timeouts), and verifies existing test files were not altered.
   3. **Suppression Gate:** Rejects newly introduced inline linter or type suppressions (`# noqa`, `# type: ignore`, `@ts-ignore`, `eslint-disable`, etc.).
-  4. **Adversarial Review Gate:** Evaluates the raw unified diff and test logs in a clean context window with no implementer history, capped at two revision rounds.
+  4. **Adversarial Review Gate:** Evaluates the raw unified diff and test logs in a clean context window with no implementer history, capped at two total attempts (initial + one revision) shared across verification and review.
 - **Resumable Bounded Iteration:** Tracks resolved fixes, disproven-finding tombstones, and oscillation detection in `.workflow_state.json` with automatic state compaction so multi-pass runs stay bounded and converge cleanly.
 
 ---

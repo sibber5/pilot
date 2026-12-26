@@ -1050,13 +1050,18 @@ def _check_single_gate1(raw: str, ctx: dict[str, Any]) -> str | None:
             "is blocked inside workflow/feature/* worktrees. Write synthesized proofs "
             "during Stage 2 verification instead."
         )
-    if allowed is not None and rel_clean not in allowed:
+    if allowed is None:
+        return (
+            f"Gate 1 boundary violation: missing allowed_files.json for feature worktree "
+            f"('{rel_clean}' blocked). Write <primary_repo>/.agent_harness/units/<unit_id>/allowed_files.json first."
+        )
+    if rel_clean not in allowed:
         return (
             f"Gate 1 boundary violation: '{rel_clean}' is not listed in the unit's "
             "allowed_files.json allowlist."
         )
     if _is_build_config(rel_clean):
-        if not (allowed is not None and rel_clean in allowed and allow_build_files):
+        if not (rel_clean in allowed and allow_build_files):
             return (
                 f"Gate 1 build-config violation: editing '{rel_clean}' requires explicit "
                 "Tier 2 authorization ('allow_build_files': true) in the unit's allowed_files.json."
@@ -1543,6 +1548,14 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(override_raw, dict)
             else _get_pilot_context(cwd)
         )
+
+        if agent == "reviewer" and cmds:
+            _emit_decision(
+                harness,
+                "deny",
+                f"Reviewer read-only boundary violation: reviewer may not run shell commands.{STALE_STATE_HINT}",
+            )
+            return 0
 
         if agent == "auditor" and cmds:
             for cmd in cmds:

@@ -51,7 +51,7 @@ When `setup-workspace` reports an active `.workflow_state.json` and the user ask
 ## Stage 3 Ordered Sub-Unit Splits (`depends_on`) & Tier 2 Gate
 
 When a single confirmed finding requires `> 3` files or `> 5` symbols, choose one path:
-1. **Ordered sub-unit split:** Decompose into smaller units (`<= 3` files, `<= 5` symbols each) and declare `"depends_on": ["<prior_unit_id>"]` in `.agent_harness/work_units.json`. `partition-units` places dependent units strictly in later stages so earlier units integrate onto `workflow/candidate-fixes` before dependent units branch. Earlier units use scoped intermediate F2P checks; the final dependent unit runs the full finding F2P proof.
+1. **Ordered sub-unit split:** Decompose into smaller units (`<= 3` files, `<= 5` symbols each) and declare `"depends_on": ["<prior_unit_id>"]` in `.agent_harness/work_units.json`. `partition-units` places dependent units strictly in later stages so earlier units integrate onto `workflow/candidate-fixes` before dependent units branch. Earlier units use scoped intermediate checks (prefer Tier 2 scope expansion below if no natural intermediate check exists); the final dependent unit runs the full finding F2P proof. Only persist `--add-resolved-json` when the **final** unit of the chain integrates (intermediate units update `--active-git-head` only); if a later dependent unit fails or exhausts, note the partial intermediate commit(s) on `workflow/candidate-fixes` in Final Delivery.
 2. **Tier 2 scope expansion:** Ask the user for explicit approval before raising caps via `partition-units --max-files <F> --max-symbols <S>` (CI: fail closed / `BLOCKED`).
 
 **Tier 2 approval required (interactive ask; CI fail-closed `BLOCKED`) for:**
@@ -101,9 +101,13 @@ If `integrate-unit` returns `REBASE_CONFLICT` (rebase is auto-aborted) or `POST_
 
 ## Command Inspection Red Flags (`reproduction_command` / `counter_proof`)
 
-`pilot_gate.py` runs a deterministic preflight rejecting these patterns on `--f2p-cmd`, `--counter-proof-cmd`, `run-test-cmd --expect-fail`, and referenced `reproduce_*` scripts; also inspect commands and scripts manually before execution:
-- Network access (`curl`, `wget`, `Invoke-WebRequest`, `fetch`, raw sockets/HTTP calls to external hosts).
-- Reads or writes outside the worktree/tempdir (e.g., `../`, `~/.ssh`, `~/.aws`, `.env`, `<primary_repo>/.workflow_state.json`, or `<primary_repo>/.agent_harness/`).
-- Non-cwd path resolution inside `reproduce_*` scripts (`__file__`, `import.meta.url`, `__dirname`).
-- Unquoted shell metacharacters/chaining (`;`, `&&`, `||`, `|`, `` ` ``, `$(...)`, `>`).
-- Package installation (Tier 2 gated by `guard_tool.py`), git history/branch mutations, or suppression-bypass flags (`--no-verify`, `--ignore-errors`).
+**Deterministic `pilot_gate.py` preflight** (automatically enforced on `confirm-finding`, `--f2p-cmd`, `--counter-proof-cmd`, `run-test-cmd --expect-fail`, and referenced `reproduce_*` scripts):
+- Tier 3 git/destructive commands (`guard_tool.py` rules) and Tier 2 package installation commands (`pip install`, `npm install`, `cargo add`, etc.).
+- Unquoted shell metacharacters, redirections, chaining, or subshells (`;`, `&&`, `|`, `<`, `>`, `` ` ``, `$(...)`).
+- CLI network tools (`curl`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`, `iwr`, `irm`, `nc`/`ncat`), sensitive host paths (`~/.ssh`, `~/.aws`, `/etc/passwd`, `.workflow_state.json`), and `--no-verify`.
+- Inside `reproduce_*` scripts: non-cwd path resolution (`__file__`, `import.meta.url`, `__dirname`), HTTP/socket client calls (`urllib.request`, `http.client`, `requests.*`, `httpx`, `aiohttp`, `socket.create_connection`, `fetch(`), and sensitive paths.
+
+**Manual coordinator inspection before execution** (not regex-blocked to avoid false positives on valid test commands):
+- Reads or writes escaping the worktree/tempdir (e.g., `../`, `.env`, `<primary_repo>/.agent_harness/`).
+- Inline network or filesystem mutations hidden inside `python -c` / `node -e` one-liners.
+- Runner-specific error-suppression flags (e.g., `--ignore-errors`) or non-Tier-3 git mutations.

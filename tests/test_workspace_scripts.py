@@ -44,6 +44,8 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertTrue((root / ".agent_harness").is_dir())
             state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
             self.assertEqual(state_data["default_branch"], "main")
+            self.assertEqual(state_data["iterations_completed"], 0)
+            self.assertNotIn("iteration_index", state_data)
             self.assertEqual(state_data["run_baseline_head"], info["integration_sha"])
             self.assertEqual(state_data["previous_iteration_head"], "")
             for dead_key in (
@@ -247,6 +249,8 @@ class TestPosixWorkspaceScripts(unittest.TestCase):
             self.assertTrue((root / ".workflow_state.json").is_file())
             state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
             self.assertEqual(state_data["default_branch"], "main")
+            self.assertEqual(state_data["iterations_completed"], 0)
+            self.assertNotIn("iteration_index", state_data)
             self.assertEqual(state_data["run_baseline_head"], info["integration_sha"])
             self.assertEqual(state_data["previous_iteration_head"], "")
             for dead_key in (

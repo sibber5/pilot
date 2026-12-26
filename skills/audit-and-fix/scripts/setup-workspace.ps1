@@ -212,7 +212,7 @@ if (-not $SkipHarnessDir) {
 if ($shouldWriteFresh) {
     $state = [ordered]@{
         state_version           = "2.0.0"
-        iteration_index         = 0
+        iterations_completed    = 0
         run_baseline_head       = $integrationSha
         previous_iteration_head = ""
         active_git_head         = $integrationSha
@@ -233,7 +233,6 @@ if ($shouldWriteFresh) {
         working_state           = [ordered]@{
             active_phase        = "STAGE_0_BOOTSTRAP"
             convergence_metrics = [ordered]@{
-                iterations_completed        = 0
                 total_resolved              = 0
                 total_unverified_tombstones = 0
                 total_exhausted             = 0
