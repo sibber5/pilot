@@ -108,6 +108,20 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertTrue(clean_info["finalized"])
             final_state = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
             self.assertEqual(final_state["working_state"]["active_phase"], "COMPLETED")
+
+            # Re-running cleanup with 0 remaining worktrees/branches must succeed
+            clean_empty = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), "-Finalize"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(clean_empty.returncode, 0, clean_empty.stdout + clean_empty.stderr)
+            empty_info = json.loads(clean_empty.stdout)
+            self.assertEqual(empty_info["removed_worktrees"], [])
+            self.assertEqual(empty_info["removed_branches"], [])
+            self.assertTrue(empty_info["finalized"])
             self.assertFalse(wt_v.exists())
             self.assertFalse(wt_f.exists())
             self.assertTrue(env_file.is_file())
@@ -318,6 +332,20 @@ class TestPosixWorkspaceScripts(unittest.TestCase):
             self.assertTrue(env_file.is_file())
             final_state = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
             self.assertEqual(final_state["working_state"]["active_phase"], "COMPLETED")
+
+            # Re-running cleanup with 0 remaining worktrees/branches must succeed (Bash 3.2 nounset safety)
+            clean_empty = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "clean-workspace.sh"), "--finalize"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(clean_empty.returncode, 0, clean_empty.stdout + clean_empty.stderr)
+            empty_info = json.loads(clean_empty.stdout)
+            self.assertEqual(empty_info["removed_worktrees"], [])
+            self.assertEqual(empty_info["removed_branches"], [])
+            self.assertTrue(empty_info["finalized"])
 
             # After COMPLETED, fresh setup without --fresh succeeds
             restart = subprocess.run(

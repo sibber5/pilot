@@ -83,12 +83,14 @@ if [[ -n "$WORKTREE_PATH" ]]; then
     exit 1
   fi
   FOUND=0
-  for wt in "${NON_PRIMARY[@]}"; do
-    if [[ "$wt" == "$TARGET" ]]; then
-      FOUND=1
-      break
-    fi
-  done
+  if [[ ${#NON_PRIMARY[@]} -gt 0 ]]; then
+    for wt in "${NON_PRIMARY[@]}"; do
+      if [[ "$wt" == "$TARGET" ]]; then
+        FOUND=1
+        break
+      fi
+    done
+  fi
   if [[ "$FOUND" -eq 0 ]]; then
     echo "ERROR: Refusing to remove unregistered or primary worktree path: $WORKTREE_PATH" >&2
     exit 1
@@ -97,13 +99,15 @@ if [[ -n "$WORKTREE_PATH" ]]; then
   REMOVED_WORKTREES+=("$TARGET")
   git -C "$REPO_ROOT" worktree prune
 else
-  for wt in "${NON_PRIMARY[@]}"; do
-    if is_strictly_inside "$wt" "$WORKTREES_ROOT"; then
-      if git -C "$REPO_ROOT" worktree remove --force -- "$wt"; then
-        REMOVED_WORKTREES+=("$wt")
+  if [[ ${#NON_PRIMARY[@]} -gt 0 ]]; then
+    for wt in "${NON_PRIMARY[@]}"; do
+      if is_strictly_inside "$wt" "$WORKTREES_ROOT"; then
+        if git -C "$REPO_ROOT" worktree remove --force -- "$wt"; then
+          REMOVED_WORKTREES+=("$wt")
+        fi
       fi
-    fi
-  done
+    done
+  fi
   git -C "$REPO_ROOT" worktree prune
 
   while IFS= read -r br; do

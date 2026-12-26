@@ -384,7 +384,8 @@ class TestLifecycleE2E(unittest.TestCase):
             new_head = i2_data["commit_sha"]
 
             # Clean temp worktrees, compute diff-hash, advance state to Pass 2
-            self.assertEqual(_run_in(root, *clean_base).returncode, 0)
+            clean_mid = _run_in(root, *clean_base)
+            self.assertEqual(clean_mid.returncode, 0, clean_mid.stdout + clean_mid.stderr)
             delta = _run_in(root, "git", "diff", f"{init_head}..workflow/candidate-fixes").stdout
             (root / ".agent_harness" / "iteration_delta.diff").write_text(delta, encoding="utf-8")
             dh = json.loads(
@@ -419,7 +420,8 @@ class TestLifecycleE2E(unittest.TestCase):
             ).stdout.splitlines()
             self.assertEqual(diff_names, ["src/app.py"])
 
-            self.assertEqual(_run_in(root, *clean_base, finalize_flag).returncode, 0)
+            clean_fin = _run_in(root, *clean_base, finalize_flag)
+            self.assertEqual(clean_fin.returncode, 0, clean_fin.stdout + clean_fin.stderr)
             _, post_fin = _invoke_guard(
                 "antigravity",
                 {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin main"}}},
