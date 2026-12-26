@@ -60,6 +60,17 @@ EXCLUDED_INTEGRITY_SEGMENTS = {
     ".worktrees",
 }
 
+EXCLUDED_ARTIFACT_FILES = {".coverage", "coverage.xml"}
+EXCLUDED_ARTIFACT_SUFFIXES = (".pyc", ".pyo")
+
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+HARNESS_REPRO_RE = re.compile(r"^\.agent_harness/reproduce_[A-Za-z0-9._-]+\.[A-Za-z0-9]+$")
+SENSITIVE_ENV_RE = re.compile(
+    r"(?:^|_)(?:API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|PRIVATE_KEY)$"
+    r"|^(?:AWS_|GITHUB_|GH_|NPM_TOKEN|PYPI_|GOOGLE_APPLICATION_CREDENTIALS|SSH_AUTH_SOCK|ANTHROPIC_|OPENAI_|GEMINI_)",
+    re.IGNORECASE,
+)
+
 SUPPRESSION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("noqa", re.compile(r"#\s*noqa\b", re.IGNORECASE)),
     ("type-ignore", re.compile(r"#\s*type:\s*ignore\b", re.IGNORECASE)),
@@ -84,6 +95,23 @@ LENS_NAMES = (
 def _emit(data: dict[str, Any], code: int = 0) -> int:
     sys.stdout.write(json.dumps(data, indent=2) + "\n")
     return code
+
+
+def _is_safe_id(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    s = value.strip()
+    return bool(s) and ".." not in s and bool(SAFE_ID_RE.fullmatch(s))
+
+
+def _is_excluded_untracked(rel_path: str) -> bool:
+    parts = rel_path.split("/")
+    if any(seg in EXCLUDED_INTEGRITY_SEGMENTS for seg in parts):
+        return True
+    name = parts[-1]
+    if name in EXCLUDED_ARTIFACT_FILES or name.lower().endswith(EXCLUDED_ARTIFACT_SUFFIXES):
+        return True
+    return False
 
 
 def _norm_rel(path: str) -> tuple[str, bool]:
@@ -269,6 +297,10 @@ def cmd_verifier_pool(args: argparse.Namespace) -> int:
 
 
 def cmd_partition_units(args: argparse.Namespace) -> int:
+    max_files = args.max_files
+    max_symbols = args.max_symbols
+    if max_files < 1 or max_symbols < 1:
+        return _emit({"status": "ERROR", "message": "--max-files and --max-symbols must be >= 1"}, 2)
     units_path = Path(args.units_file)
     try:
         payload = json.loads(units_path.read_text(encoding="utf-8"))
@@ -285,16 +317,30 @@ def cmd_partition_units(args: argparse.Namespace) -> int:
         if not isinstance(unit, dict):
             violations.append(f"Unit at index {idx} is not an object.")
             continue
-        uid = str(unit.get("unit_id") or f"UNIT-{idx + 1}")
+        raw_uid = unit.get("unit_id")
+        uid = str(raw_uid).strip() if raw_uid is not None else f"UNIT-{idx + 1}"
+        if not _is_safe_id(uid):
+            violations.append(f"Unit at index {idx}: invalid unit_id {raw_uid!r} (must match {SAFE_ID_RE.pattern} without '..').")
+            continue
         files = unit.get("target_files")
         symbols = unit.get("target_symbols")
-        if not isinstance(files, list) or not (1 <= len(files) <= 3):
-            violations.append(f"{uid}: target_files must contain 1 to 3 entries.")
+        if not isinstance(files, list) or not (1 <= len(files) <= max_files):
+            violations.append(f"{uid}: target_files must contain 1 to {max_files} entries.")
             continue
-        if not isinstance(symbols, list) or not (1 <= len(symbols) <= 5):
-            violations.append(f"{uid}: target_symbols must contain 1 to 5 entries.")
+        if not isinstance(symbols, list) or not (1 <= len(symbols) <= max_symbols):
+            violations.append(f"{uid}: target_symbols must contain 1 to {max_symbols} entries.")
             continue
-        file_set = {_norm_rel(str(f))[0] for f in files}
+        file_set: set[str] = set()
+        bad_file = False
+        for f in files:
+            norm, escapes = _norm_rel(str(f))
+            if escapes or not norm:
+                violations.append(f"{uid}: invalid or escaping target_files path {f!r}.")
+                bad_file = True
+                break
+            file_set.add(norm)
+        if bad_file:
+            continue
         sym_set = {str(s).strip() for s in symbols if str(s).strip()}
         if not sym_set:
             violations.append(f"{uid}: target_symbols cannot be empty strings.")
@@ -566,13 +612,28 @@ def _check_cmd_for_tier3(cmd: str, repo_dir: Path) -> str | None:
         return f"Tier 3 guard check failed (fail-closed): {exc}"
 
 
+def _build_subprocess_env(pass_env: list[str] | None = None) -> dict[str, str]:
+    allow = {k.upper() if os.name == "nt" else k for k in (pass_env or []) if k}
+    cleaned: dict[str, str] = {}
+    for k, v in os.environ.items():
+        cmp_k = k.upper() if os.name == "nt" else k
+        if cmp_k in allow or not SENSITIVE_ENV_RE.search(k):
+            cleaned[k] = v
+    return cleaned
+
+
 def _execute_command_guarded_with_full_output(
-    cmd: str, repo_dir: Path, timeout_sec: int, save_log: str | None = None
+    cmd: str,
+    repo_dir: Path,
+    timeout_sec: int,
+    save_log: str | None = None,
+    pass_env: list[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     start = time.monotonic()
     kwargs: dict[str, Any] = {
         "shell": True,
         "cwd": str(repo_dir),
+        "env": _build_subprocess_env(pass_env),
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "text": True,
@@ -629,9 +690,13 @@ def _execute_command_guarded_with_full_output(
 
 
 def _execute_command_guarded(
-    cmd: str, repo_dir: Path, timeout_sec: int, save_log: str | None = None
+    cmd: str,
+    repo_dir: Path,
+    timeout_sec: int,
+    save_log: str | None = None,
+    pass_env: list[str] | None = None,
 ) -> dict[str, Any]:
-    result, _ = _execute_command_guarded_with_full_output(cmd, repo_dir, timeout_sec, save_log)
+    result, _ = _execute_command_guarded_with_full_output(cmd, repo_dir, timeout_sec, save_log, pass_env)
     return result
 
 
@@ -642,7 +707,9 @@ def cmd_run_test_cmd(args: argparse.Namespace) -> int:
     blocked = _check_cmd_for_tier3(args.cmd, repo_dir)
     if blocked is not None:
         return _emit({"status": "TIER3_COMMAND_BLOCKED", "message": blocked}, 2)
-    result = _execute_command_guarded(args.cmd, repo_dir, args.timeout, args.save_log)
+    result = _execute_command_guarded(
+        args.cmd, repo_dir, args.timeout, args.save_log, getattr(args, "pass_env", None)
+    )
     if result["status"] == "TEST_TIMEOUT_EXCEEDED":
         return _emit(result, 2)
     return _emit(result, 0 if result["exit_code"] == 0 else 1)
@@ -723,7 +790,7 @@ def cmd_delta_test_gate(args: argparse.Namespace) -> int:
         if blocked is not None:
             return _emit({"status": "TIER3_COMMAND_BLOCKED", "message": blocked}, 2)
         res, full_output = _execute_command_guarded_with_full_output(
-            args.cmd, repo_dir, args.timeout, args.save_log
+            args.cmd, repo_dir, args.timeout, args.save_log, getattr(args, "pass_env", None)
         )
         if res["status"] == "TEST_TIMEOUT_EXCEEDED":
             return _emit(res, 2)
@@ -1084,7 +1151,7 @@ def cmd_harness_integrity(args: argparse.Namespace) -> int:
     units_dir = harness_dir / "units"
     if args.unit_id:
         uid = args.unit_id.strip()
-        if not uid or ".." in uid or "/" in uid or "\\" in uid:
+        if not _is_safe_id(uid):
             return _emit({"status": "ERROR", "message": f"Invalid --unit-id: {args.unit_id!r}"}, 2)
         allow_file = units_dir / uid / "allowed_files.json"
         if allow_file.is_file():
@@ -1162,6 +1229,12 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
                 for k in ("finding_id", "file_path", "symbol_name", "summary", "evidence"):
                     if k in f and (not isinstance(f[k], str) or not f[k].strip()):
                         errors.append(f"{p}.{k} must be a non-empty string.")
+                if isinstance(f.get("finding_id"), str) and f["finding_id"].strip() and not _is_safe_id(f["finding_id"]):
+                    errors.append(f"{p}.finding_id must be a safe identifier matching {SAFE_ID_RE.pattern} without '..'.")
+                if isinstance(f.get("file_path"), str) and f["file_path"].strip():
+                    norm_fp, escapes_fp = _norm_rel(f["file_path"])
+                    if escapes_fp or not norm_fp:
+                        errors.append(f"{p}.file_path must be a safe repository-relative path without traversal.")
                 if f.get("category") not in {"bug", "edge_case", "performance", "concurrency", "security"}:
                     errors.append(f"{p}.category invalid: {f.get('category')!r}")
                 if f.get("severity") not in {"high", "medium", "low"}:
@@ -1180,6 +1253,8 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
         for k in ("finding_id", "evidence"):
             if k in data and (not isinstance(data[k], str) or not data[k].strip()):
                 errors.append(f"VerifierReport.{k} must be a non-empty string.")
+        if isinstance(data.get("finding_id"), str) and data["finding_id"].strip() and not _is_safe_id(data["finding_id"]):
+            errors.append(f"VerifierReport.finding_id must be a safe identifier matching {SAFE_ID_RE.pattern} without '..'.")
         status = data.get("status")
         if status not in {"CONFIRMED", "UNVERIFIED", "BLOCKED"}:
             errors.append(f"VerifierReport.status invalid: {status!r}")
@@ -1194,6 +1269,13 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
         for k in ("reproduction_command", "harness_file", "blocker_reason"):
             if k in data and data[k] is not None and not isinstance(data[k], str):
                 errors.append(f"VerifierReport.{k} must be string or null.")
+        hf = data.get("harness_file")
+        if isinstance(hf, str) and hf.strip():
+            norm_hf, escapes_hf = _norm_rel(hf)
+            if escapes_hf or not HARNESS_REPRO_RE.fullmatch(norm_hf):
+                errors.append(
+                    "VerifierReport.harness_file must match '.agent_harness/reproduce_<id>.<ext>' without path traversal."
+                )
         if status == "CONFIRMED":
             if not _is_strict_int(ra) or ra < 3:
                 errors.append("CONFIRMED requires runs_attempted >= 3.")
@@ -1218,11 +1300,19 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
         for k in ("unit_id", "finding_id", "f2p_command", "summary"):
             if k in data and (not isinstance(data[k], str) or not data[k].strip()):
                 errors.append(f"ImplementerReport.{k} must be a non-empty string.")
+        for id_key in ("unit_id", "finding_id"):
+            if isinstance(data.get(id_key), str) and data[id_key].strip() and not _is_safe_id(data[id_key]):
+                errors.append(f"ImplementerReport.{id_key} must be a safe identifier matching {SAFE_ID_RE.pattern} without '..'.")
         if data.get("status") not in {"PATCHED", "FAILED_CEILING_REACHED", "BLOCKED"}:
             errors.append(f"ImplementerReport.status invalid: {data.get('status')!r}")
         mf = data.get("modified_files")
         if not isinstance(mf, list) or not all(isinstance(x, str) for x in mf):
             errors.append("ImplementerReport.modified_files must be an array of strings.")
+        else:
+            for idx, mpath in enumerate(mf):
+                norm_m, escapes_m = _norm_rel(mpath)
+                if escapes_m or not norm_m:
+                    errors.append(f"ImplementerReport.modified_files[{idx}] must be a safe repository-relative path.")
         f2p_rc = data.get("f2p_exit_code")
         if f2p_rc is not None and not _is_strict_int(f2p_rc):
             errors.append("ImplementerReport.f2p_exit_code must be integer or null.")
@@ -1242,6 +1332,8 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
         for k in ("unit_id", "summary"):
             if k in data and (not isinstance(data[k], str) or not data[k].strip()):
                 errors.append(f"ReviewerReport.{k} must be a non-empty string.")
+        if isinstance(data.get("unit_id"), str) and data["unit_id"].strip() and not _is_safe_id(data["unit_id"]):
+            errors.append(f"ReviewerReport.unit_id must be a safe identifier matching {SAFE_ID_RE.pattern} without '..'.")
         verdict = data.get("verdict")
         if verdict not in {"APPROVED", "CHANGES_REQUESTED"}:
             errors.append(f"ReviewerReport.verdict invalid: {verdict!r}")
@@ -1270,6 +1362,10 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
                 for k in ("file_path", "line_hint", "issue", "reproduction_hypothesis"):
                     if k in f and (not isinstance(f[k], str) or not f[k].strip()):
                         errors.append(f"{p}.{k} must be a non-empty string.")
+                if isinstance(f.get("file_path"), str) and f["file_path"].strip():
+                    norm_fp, escapes_fp = _norm_rel(f["file_path"])
+                    if escapes_fp or not norm_fp:
+                        errors.append(f"{p}.file_path must be a safe repository-relative path without traversal.")
 
     if errors:
         return _emit({"status": "INVALID_REPORT", "kind": kind, "errors": errors}, 1)
@@ -1333,6 +1429,20 @@ def cmd_update_state(args: argparse.Namespace) -> int:
             tomb = json.loads(raw_tomb)
         except ValueError as exc:
             return _emit({"status": "ERROR", "message": f"Invalid --add-tombstone-json: {exc}"}, 2)
+        if (
+            not isinstance(tomb, dict)
+            or not isinstance(tomb.get("canonical_key"), str)
+            or not tomb["canonical_key"].strip()
+            or not isinstance(tomb.get("signature_hash"), str)
+            or not tomb["signature_hash"].strip()
+        ):
+            return _emit(
+                {
+                    "status": "ERROR",
+                    "message": "--add-tombstone-json must be a JSON object with non-empty 'canonical_key' and 'signature_hash' (from tombstone-hash).",
+                },
+                2,
+            )
         ep["unverified_tombstones"].append(tomb)
 
     for exh in args.add_exhausted or []:
@@ -1360,6 +1470,8 @@ def cmd_update_state(args: argparse.Namespace) -> int:
         "status": "UPDATED",
         "state_file": str(state_path),
         "iteration_index": state["iteration_index"],
+        "iterations_completed": state["iteration_index"],
+        "next_iteration": state["iteration_index"] + 1,
         "active_phase": ws["active_phase"],
         "convergence_metrics": metrics,
     }
@@ -1389,6 +1501,8 @@ def _resolve_criteria_text(criteria: str | None, criteria_file: str | None) -> s
 
 
 def cmd_build_review_packet(args: argparse.Namespace) -> int:
+    if not _is_safe_id(args.unit_id) or not _is_safe_id(args.finding_id):
+        return _emit({"status": "ERROR", "message": "Invalid --unit-id or --finding-id."}, 2)
     try:
         criteria_text = _resolve_criteria_text(args.criteria, args.criteria_file)
         diff_text = Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
@@ -1454,8 +1568,126 @@ def _call_gate_json(func: Any, ns: argparse.Namespace) -> tuple[int, dict[str, A
     return rc, payload
 
 
+def _format_untracked_file_diff(worktree: Path, rel_path: str) -> str:
+    full = worktree / rel_path
+    try:
+        raw_bytes = full.read_bytes()
+    except OSError:
+        return ""
+    if b"\x00" in raw_bytes:
+        return (
+            f"diff --git a/{rel_path} b/{rel_path}\n"
+            "new file mode 100644\n"
+            f"Binary files /dev/null and b/{rel_path} differ\n"
+        )
+    text = raw_bytes.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    count = len(lines)
+    header = (
+        f"diff --git a/{rel_path} b/{rel_path}\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        f"+++ b/{rel_path}\n"
+    )
+    if count == 0:
+        return header
+    hunk = f"@@ -0,0 +1,{count} @@\n" + "".join(f"+{ln}\n" for ln in lines)
+    return header + hunk
+
+
+def _collect_worktree_diff(worktree: Path, base_ref: str) -> tuple[str | None, str | None]:
+    """Collect unified diff for tracked changes + non-excluded untracked files without mutating git index."""
+    diff_proc = subprocess.run(
+        ["git", "-C", str(worktree), "-c", "core.quotepath=false", "diff", base_ref],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if diff_proc.returncode != 0:
+        return None, diff_proc.stderr.strip()
+
+    untracked_proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(worktree),
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if untracked_proc.returncode != 0:
+        err = untracked_proc.stderr.decode("utf-8", errors="replace").strip()
+        return None, err
+
+    parts: list[str] = []
+    if diff_proc.stdout:
+        parts.append(diff_proc.stdout.rstrip("\n") + "\n")
+    for raw_entry in untracked_proc.stdout.split(b"\x00"):
+        if not raw_entry:
+            continue
+        rel = raw_entry.decode("utf-8", errors="replace").replace("\\", "/")
+        if _is_excluded_untracked(rel):
+            continue
+        if not (worktree / rel).is_file():
+            continue
+        chunk = _format_untracked_file_diff(worktree, rel)
+        if chunk:
+            parts.append(chunk)
+    return "".join(parts), None
+
+
+def _check_primary_repo_clean(worktree: Path) -> list[str] | None:
+    """When worktree lives under <primary_repo>/.worktrees/ and allow_dirty is false, verify primary checkout stayed clean."""
+    norm_wt = str(worktree).replace("\\", "/")
+    marker = "/.worktrees/"
+    if marker not in norm_wt.lower():
+        return None
+    idx = norm_wt.lower().index(marker)
+    primary_root = Path(norm_wt[:idx]).resolve()
+    state_path = primary_root / ".workflow_state.json"
+    if not state_path.is_file():
+        return None
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(state, dict) and isinstance(state.get("semantic_memory"), dict):
+            if state["semantic_memory"].get("allow_dirty") is True:
+                return None
+    except (OSError, ValueError):
+        pass
+    proc = subprocess.run(
+        ["git", "-C", str(primary_root), "status", "--porcelain", "--untracked-files=normal"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    dirty: list[str] = []
+    for ln in proc.stdout.splitlines():
+        if not ln.strip():
+            continue
+        status_code = ln[:2]
+        rel = ln[3:].strip().strip('"').replace("\\", "/").rstrip("/")
+        if status_code == "??" and rel and _is_excluded_untracked(rel):
+            continue
+        dirty.append(ln)
+    return dirty or None
+
+
 def cmd_verify_unit(args: argparse.Namespace) -> int:
     """Composite Stage 4 runner: diff + Gates 1-3 + Gate 4 review packet."""
+    if not _is_safe_id(args.unit_id) or not _is_safe_id(args.finding_id):
+        return _emit({"status": "ERROR", "message": "Invalid --unit-id or --finding-id."}, 2)
     worktree = Path(args.worktree).resolve()
     harness_dir = Path(args.harness_dir).resolve()
     if not worktree.is_dir():
@@ -1470,29 +1702,24 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     if args.p2p_cmd and not args.baseline_failures:
         return _emit({"status": "ERROR", "message": "--p2p-cmd requires --baseline-failures."}, 2)
 
-    add_proc = subprocess.run(
-        ["git", "-C", str(worktree), "add", "-N", "--", "."],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    if add_proc.returncode != 0:
+    dirty_primary = _check_primary_repo_clean(worktree)
+    if dirty_primary:
         return _emit(
-            {"status": "FAILED", "failed_gate": "git-diff", "message": add_proc.stderr.strip()},
-            2,
+            {
+                "status": "FAILED",
+                "failed_gate": "primary-repo-clean",
+                "details": {
+                    "message": "Primary checkout was modified during Stage 4 execution (possible shell escape from feature worktree).",
+                    "dirty_entries": dirty_primary,
+                },
+            },
+            1,
         )
-    diff_proc = subprocess.run(
-        ["git", "-C", str(worktree), "diff", args.base_ref],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    if diff_proc.returncode != 0:
+
+    diff_text, diff_err = _collect_worktree_diff(worktree, args.base_ref)
+    if diff_text is None:
         return _emit(
-            {"status": "FAILED", "failed_gate": "git-diff", "message": diff_proc.stderr.strip()},
+            {"status": "FAILED", "failed_gate": "git-diff", "message": diff_err or "git diff failed"},
             2,
         )
 
@@ -1500,7 +1727,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     f2p_log = harness_dir / f"{args.unit_id}_f2p.log"
     p2p_log = harness_dir / f"{args.unit_id}_p2p.log"
     review_xml = harness_dir / f"{args.unit_id}_review.xml"
-    _atomic_write_text(diff_file, diff_proc.stdout)
+    _atomic_write_text(diff_file, diff_text)
 
     rc, cb = _call_gate_json(
         cmd_check_boundary,
@@ -1532,6 +1759,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
             repo_dir=str(worktree),
             timeout=args.timeout,
             save_log=str(f2p_log),
+            pass_env=getattr(args, "pass_env", None),
         ),
     )
     if rc != 0:
@@ -1552,6 +1780,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
                 test_framework=args.test_framework,
                 exit_code=None,
                 save_log=str(p2p_log),
+                pass_env=getattr(args, "pass_env", None),
             ),
         )
         if rc != 0:
@@ -1609,6 +1838,190 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     )
 
 
+def _resolve_primary_repo_from_worktree(worktree: Path) -> Path:
+    norm = str(worktree).replace("\\", "/")
+    marker = "/.worktrees/"
+    if marker in norm.lower():
+        idx = norm.lower().index(marker)
+        return Path(norm[:idx]).resolve()
+    proc = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        common = Path(proc.stdout.strip())
+        if not common.is_absolute():
+            common = (worktree / common).resolve()
+        if common.name == ".git":
+            return common.parent.resolve()
+    return worktree
+
+
+def cmd_integrate_unit(args: argparse.Namespace) -> int:
+    """Stage 5 single-lane integration: fast-forward or rebase + re-verify + fast-forward."""
+    if not _is_safe_id(args.unit_id):
+        return _emit({"status": "ERROR", "message": f"Invalid --unit-id: {args.unit_id!r}"}, 2)
+    worktree = Path(args.worktree).resolve()
+    if not worktree.is_dir():
+        return _emit({"status": "ERROR", "message": f"worktree does not exist: {worktree}"}, 2)
+    if args.p2p_cmd and not args.baseline_failures:
+        return _emit({"status": "ERROR", "message": "--p2p-cmd requires --baseline-failures."}, 2)
+
+    integration_branch = args.integration_branch.strip()
+    if not integration_branch.startswith("workflow/"):
+        return _emit(
+            {
+                "status": "ERROR",
+                "message": f"Refusing to integrate into non-workflow branch: {integration_branch!r}",
+            },
+            2,
+        )
+
+    br_proc = subprocess.run(
+        ["git", "-C", str(worktree), "branch", "--show-current"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    feature_branch = br_proc.stdout.strip() if br_proc.returncode == 0 else ""
+    if not feature_branch or not feature_branch.startswith("workflow/feature/"):
+        return _emit(
+            {
+                "status": "ERROR",
+                "message": f"Worktree must be on a workflow/feature/* branch (got {feature_branch!r}).",
+            },
+            2,
+        )
+
+    primary_repo = _resolve_primary_repo_from_worktree(worktree)
+    anc_proc = subprocess.run(
+        ["git", "-C", str(primary_repo), "merge-base", "--is-ancestor", integration_branch, feature_branch],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    mode = "FAST_FORWARD"
+    if anc_proc.returncode != 0:
+        mode = "REBASED"
+        reb_proc = subprocess.run(
+            ["git", "-C", str(worktree), "rebase", integration_branch],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if reb_proc.returncode != 0:
+            conf_proc = subprocess.run(
+                ["git", "-C", str(worktree), "diff", "--name-only", "--diff-filter=U"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            conflicted = [ln.strip() for ln in conf_proc.stdout.splitlines() if ln.strip()]
+            subprocess.run(
+                ["git", "-C", str(worktree), "rebase", "--abort"],
+                capture_output=True,
+                check=False,
+            )
+            return _emit(
+                {
+                    "status": "REBASE_CONFLICT",
+                    "unit_id": args.unit_id,
+                    "feature_branch": feature_branch,
+                    "integration_branch": integration_branch,
+                    "conflicted_files": conflicted,
+                    "stderr": (reb_proc.stderr or reb_proc.stdout or "")[-MAX_LOG_TAIL_CHARS:],
+                },
+                1,
+            )
+
+        rc, f2p = _call_gate_json(
+            cmd_run_test_cmd,
+            argparse.Namespace(
+                cmd=args.f2p_cmd,
+                repo_dir=str(worktree),
+                timeout=args.timeout,
+                save_log=None,
+                pass_env=getattr(args, "pass_env", None),
+            ),
+        )
+        if rc != 0:
+            return _emit(
+                {
+                    "status": "POST_REBASE_TEST_FAILURE",
+                    "unit_id": args.unit_id,
+                    "failed_check": "f2p",
+                    "details": f2p,
+                },
+                rc,
+            )
+
+        if args.p2p_cmd:
+            rc, p2p = _call_gate_json(
+                cmd_delta_test_gate,
+                argparse.Namespace(
+                    repo_dir=str(worktree),
+                    record_baseline=None,
+                    baseline_failures=args.baseline_failures,
+                    cmd=args.p2p_cmd,
+                    current_test_log=None,
+                    timeout=args.timeout,
+                    test_framework=args.test_framework,
+                    exit_code=None,
+                    save_log=None,
+                    pass_env=getattr(args, "pass_env", None),
+                ),
+            )
+            if rc != 0:
+                return _emit(
+                    {
+                        "status": "POST_REBASE_TEST_FAILURE",
+                        "unit_id": args.unit_id,
+                        "failed_check": "delta-test-gate",
+                        "details": p2p,
+                    },
+                    rc,
+                )
+
+    ff_proc = subprocess.run(
+        ["git", "-C", str(primary_repo), "branch", "-f", integration_branch, feature_branch],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if ff_proc.returncode != 0:
+        return _emit({"status": "ERROR", "message": ff_proc.stderr.strip()}, 2)
+
+    sha_proc = subprocess.run(
+        ["git", "-C", str(primary_repo), "rev-parse", integration_branch],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    commit_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
+    return _emit(
+        {
+            "status": "INTEGRATED",
+            "mode": mode,
+            "unit_id": args.unit_id,
+            "feature_branch": feature_branch,
+            "integration_branch": integration_branch,
+            "commit_sha": commit_sha,
+        },
+        0,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Pilot deterministic gate and routing CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1641,6 +2054,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pu = sub.add_parser("partition-units", help="Validate work unit caps and partition into disjoint stages")
     p_pu.add_argument("--units-file", required=True)
+    p_pu.add_argument("--max-files", type=int, default=3, help="Max target files per unit (default 3; raise only with explicit Tier 2 user approval)")
+    p_pu.add_argument("--max-symbols", type=int, default=5, help="Max target symbols per unit (default 5; raise only with explicit Tier 2 user approval)")
     p_pu.set_defaults(func=cmd_partition_units)
 
     p_cb = sub.add_parser("check-boundary", help="Gate 1: Validate diff paths against boundaries")
@@ -1664,6 +2079,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--repo-dir", required=True)
     p_rt.add_argument("--timeout", type=int, default=120)
     p_rt.add_argument("--save-log", default=None)
+    p_rt.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child process")
     p_rt.set_defaults(func=cmd_run_test_cmd)
 
     p_dg = sub.add_parser("delta-test-gate", help="Gate 2: Delta regression gating")
@@ -1680,6 +2096,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_dg.add_argument("--exit-code", type=int, default=None)
     p_dg.add_argument("--save-log", default=None)
+    p_dg.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child process")
     p_dg.set_defaults(func=cmd_delta_test_gate)
 
     p_dh = sub.add_parser("diff-hash", help="Canonicalize diff for oscillation detection")
@@ -1764,7 +2181,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_vu.add_argument("--timeout", type=int, default=120)
     p_vu.add_argument("--criteria", default=None)
     p_vu.add_argument("--criteria-file", default=None)
+    p_vu.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child processes")
     p_vu.set_defaults(func=cmd_verify_unit)
+
+    p_iu = sub.add_parser("integrate-unit", help="Stage 5 single-lane integration: fast-forward or rebase + re-verify")
+    p_iu.add_argument("--unit-id", required=True)
+    p_iu.add_argument("--worktree", required=True)
+    p_iu.add_argument("--integration-branch", default="workflow/candidate-fixes")
+    p_iu.add_argument("--f2p-cmd", required=True)
+    p_iu.add_argument("--p2p-cmd", default=None)
+    p_iu.add_argument("--baseline-failures", default=None)
+    p_iu.add_argument(
+        "--test-framework",
+        default="auto",
+        choices=("auto", "pytest", "unittest", "jest", "vitest", "node", "dotnet", "cargo", "go"),
+    )
+    p_iu.add_argument("--timeout", type=int, default=120)
+    p_iu.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child processes")
+    p_iu.set_defaults(func=cmd_integrate_unit)
 
     return parser
 

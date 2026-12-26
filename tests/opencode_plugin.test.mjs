@@ -150,7 +150,7 @@ test('loadPluginAgents loads shared agents with role-appropriate OpenCode V2 per
     assert.equal(byId.auditor.steps, 15);
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'edit' && p.effect === 'deny'));
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === '*' && p.effect === 'deny'));
-    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git diff *' && p.effect === 'allow'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git diff*' && p.effect === 'allow'));
   }
   if (byId.verifier) {
     assert.equal(byId.verifier.steps, 10);
@@ -339,7 +339,14 @@ test('evaluatePermissionGuard enforces Tier 3 and Gate 1 rules when active', () 
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
 
-    // Auditor shell chaining/redirection blocked
+    // Auditor read-only pipes/quoted regexes allowed; unsafe chaining/mutations blocked
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'shell', agent: 'auditor', resources: ['rg -o "foo|bar" src/ | head -n 20'] },
+        activeCtx
+      ),
+      null
+    );
     const auditorChain = evaluatePermissionGuard(
       { action: 'shell', agent: 'auditor', resources: ['git diff HEAD; rm -rf src'] },
       activeCtx
@@ -421,6 +428,36 @@ test('evaluatePermissionGuard enforces Tier 3 and Gate 1 rules when active', () 
       { ...activeCtx, active: false }
     );
     assert.equal(inactive, null);
+
+    // F-09: escaped quote inside double quotes & unclosed-quote git commands fail closed
+    for (const bypassCmd of [
+      'git -c alias.x="a\\"b" push origin main',
+      'git push origin main "unclosed',
+      'git reset --hard "unclosed',
+    ]) {
+      assert.equal(
+        evaluatePermissionGuard({ action: 'shell', resources: [bypassCmd] }, activeCtx).effect,
+        'ask',
+        `Expected ask for: ${bypassCmd}`
+      );
+    }
+
+    // F-01: verify worktree harness writes allowed even without agent tag during STAGE_1_AUDIT; prod edits denied
+    const stage1Ctx = { ...primaryCtx, activePhase: 'STAGE_1_AUDIT' };
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'write', resources: [path.join(tmpRepo, '.worktrees', 'verify-f1', '.agent_harness', 'reproduce_f1.py')] },
+        stage1Ctx
+      ),
+      null
+    );
+    assert.equal(
+      evaluatePermissionGuard(
+        { action: 'edit', resources: [path.join(tmpRepo, '.worktrees', 'verify-f1', 'src', 'app.py')] },
+        stage1Ctx
+      ).effect,
+      'deny'
+    );
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
     if (prevCI !== undefined) process.env.CI = prevCI;

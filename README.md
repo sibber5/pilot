@@ -15,7 +15,7 @@ Supported harnesses:
 - **Four Specialist Roles:** Your active session coordinates four focused subagents — `auditor` (read-only discovery), `verifier` (deterministic Fail-to-Pass reproduction), `implementer` (scoped worktree patching), and `reviewer` (clean-context adversarial review of raw diffs and test logs).
 - **Worktree Isolation & Safety Hooks:** Verification and patching run inside isolated git worktrees so your working branch stays clean. Safety hooks enforce human-approval gates (e.g., `git push`, `main`/`master` merges, destructive deletes) and worktree file boundaries **only** while a Pilot workflow is active, leaving normal sessions untouched.
 - **4-Gate Verification Pipeline:**
-  1. **Boundary Gate:** Blocks path traversal, out-of-scope edits, existing test tampering, and unauthorized build/CI config edits while allowing synthesized reproduction scripts in `.agent_harness/`.
+  1. **Boundary Gate:** Blocks path traversal, out-of-scope edits, existing test tampering, `.agent_harness/**` mutations during implementation, and unauthorized build/CI config edits (while allowing Stage 2 verifiers to author reproduction scripts under `.worktrees/verify-*/.agent_harness/`).
   2. **Test & Integrity Gate:** Runs reproduction and regression suites under a timeout guard, compares failures against a recorded baseline (failing closed on crashes or timeouts), and verifies existing test files were not altered.
   3. **Suppression Gate:** Rejects newly introduced inline linter or type suppressions (`# noqa`, `# type: ignore`, `@ts-ignore`, `eslint-disable`, etc.).
   4. **Adversarial Review Gate:** Evaluates the raw unified diff and test logs in a clean context window with no implementer history, capped at two revision rounds.

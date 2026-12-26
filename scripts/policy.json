@@ -29,9 +29,20 @@
     {"pattern": "(^|/)Dockerfile(\\.[^/]+)?$", "ignore_case": true},
     {"pattern": "\\.csproj$", "ignore_case": true},
     {"pattern": "(^|/)Directory\\.Packages\\.props$", "ignore_case": true},
-    {"pattern": "(^|/)Directory\\.Build\\.(props|targets)$", "ignore_case": true}
+    {"pattern": "(^|/)Directory\\.Build\\.(props|targets)$", "ignore_case": true},
+    {"pattern": "(^|/)pytest\\.ini$", "ignore_case": true},
+    {"pattern": "(^|/)setup\\.cfg$", "ignore_case": true},
+    {"pattern": "(^|/)tox\\.ini$", "ignore_case": true},
+    {"pattern": "(^|/)jest\\.config\\.[^/]+$", "ignore_case": true},
+    {"pattern": "(^|/)vitest\\.config\\.[^/]+$", "ignore_case": true},
+    {"pattern": "(^|/)mypy\\.ini$", "ignore_case": true},
+    {"pattern": "(^|/)pyrightconfig\\.json$", "ignore_case": true},
+    {"pattern": "(^|/)biome\\.jsonc?$", "ignore_case": true},
+    {"pattern": "(^|/)\\.golangci\\.ya?ml$", "ignore_case": true},
+    {"pattern": "(^|/)\\.flake8$", "ignore_case": true}
   ],
   "powershell_rm_aliases": ["remove-item", "ri", "del", "erase", "rd", "rmdir"],
   "default_protected_branches": ["main", "master"],
-  "terminal_workflow_phases": ["COMPLETED", "ABORTED"]
+  "terminal_workflow_phases": ["COMPLETED", "ABORTED"],
+  "stale_state_hint": " If no Pilot workflow is active, set working_state.active_phase to COMPLETED in .workflow_state.json (or run clean-workspace --finalize from the Pilot plugin directory)."
 }

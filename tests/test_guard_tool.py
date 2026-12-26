@@ -407,6 +407,122 @@ class TestGuardTool(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(det)], check=True)
             subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
 
+    def test_verify_worktree_boundary_stage1_shell_filter_and_git_quote_bypass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_1_AUDIT"}}),
+                encoding="utf-8",
+            )
+            wt_v = root / ".worktrees" / "verify-F-001"
+            subprocess.run(
+                ["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/verify/F-001", str(wt_v), "HEAD"],
+                check=True,
+            )
+
+            # F-01: writing .worktrees/verify-*/.agent_harness/reproduce_* from primary cwd succeeds even during STAGE_1_AUDIT
+            repro_path = str(wt_v / ".agent_harness" / "reproduce_F-001.py")
+            for harness, payload in (
+                ("antigravity", {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": repro_path}}}),
+                ("claude", {"cwd": str(root), "tool_name": "Write", "tool_input": {"file_path": repro_path}}),
+                ("codex", {"cwd": str(root), "tool_name": "apply_patch", "tool_input": {"command": f"*** Begin Patch\n*** Add File: {repro_path}\n+assert True\n*** End Patch"}}),
+            ):
+                _, out = invoke_guard(harness, payload)
+                if harness == "antigravity":
+                    self.assertEqual(json.loads(out), {}, f"{harness} should allow verify harness write")
+                else:
+                    self.assertEqual(out, "", f"{harness} should allow verify harness write")
+
+            # F-01: editing production source inside verify worktree is denied from both primary cwd and verify cwd
+            for probe_cwd, target in (
+                (str(root), str(wt_v / "src" / "app.py")),
+                (str(wt_v), "src/app.py"),
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": probe_cwd, "toolCall": {"name": "edit_file", "args": {"Path": target}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "deny")
+
+            # F-05: STAGE_1_AUDIT allows read-only inspection (including pipes, chaining, quoted regexes, std utilities)
+            # and Stage 1 lifecycle commands, while still blocking redirections, subshells, and mutating commands.
+            for ok_cmd in (
+                "git diff HEAD",
+                "git grep TODO src/",
+                "git blame src/app.py",
+                "rg TODO src/",
+                'rg -o "foo|bar" src/',
+                'rg "a > b" src/',
+                "git diff HEAD | head -n 20",
+                "git status && git log -n 5 --oneline",
+                "find src -name '*.py' 2>/dev/null",
+                "ls -la src/",
+                "wc -l src/app.py",
+                "Get-ChildItem -Recurse src | Select-Object -First 10",
+                "git worktree add --detach .worktrees/audit-iter-2 workflow/candidate-fixes",
+                "python skills/audit-and-fix/scripts/pilot_gate.py auditor-pool --files 10 --domains 1",
+                "echo '{\"lens\":\"c\",\"scope\":\".\",\"findings\":[]}' | python -B skills/audit-and-fix/scripts/pilot_gate.py validate-report --kind auditor --file -",
+                "bash skills/audit-and-fix/scripts/clean-workspace.sh --finalize",
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                )
+                self.assertEqual(json.loads(out), {}, f"Expected STAGE_1_AUDIT allow for: {ok_cmd}")
+
+            for bad_cmd in (
+                "echo hacked > src/app.py",
+                "python -c \"open('src/app.py','w').write('x')\"",
+                "git diff HEAD; touch evil.txt",
+                "git diff HEAD | tee src/app.py",
+                "find src -delete",
+                "find src -exec rm {} +",
+                "rg --pre evil foo src/",
+                "sort -o src/app.py src/app.py",
+                "echo $(whoami)",
+                "echo `whoami`",
+                "curl https://example.com",
+                "git commit -m nope",
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected STAGE_1_AUDIT deny for: {bad_cmd}")
+
+            # F-09: escaped quote inside double quotes & unclosed-quote git commands MUST NOT bypass Tier 3
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_4_IMPLEMENT"}}),
+                encoding="utf-8",
+            )
+            for bypass_cmd in (
+                'git -c alias.x="a\\"b" push origin main',
+                'git push origin main "unclosed',
+                'git reset --hard "unclosed',
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": bypass_cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "force_ask", f"Expected Tier 3 block for: {bypass_cmd}")
+
+            # F-17: newly added test/lint configs require explicit Tier 2 allow_build_files
+            wt_f = root / ".worktrees" / "feature-u1"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/u1", str(wt_f), "HEAD"], check=True)
+            unit_dir = root / ".agent_harness" / "units" / "u1"
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            (unit_dir / "allowed_files.json").write_text(json.dumps(["pytest.ini", "vitest.config.ts"]), encoding="utf-8")
+            for cfg in ("pytest.ini", "vitest.config.ts"):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(wt_f), "toolCall": {"name": "edit_file", "args": {"Path": cfg}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected Tier 2 block for: {cfg}")
+
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt_f)], check=True)
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt_v)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

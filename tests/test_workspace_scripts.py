@@ -128,6 +128,70 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertEqual(restart.returncode, 0, restart.stderr)
             self.assertFalse(json.loads(restart.stdout)["resumed"])
 
+            # F-02: stale ancestor integration branch auto-advances to HEAD and clears stale .agent_harness artifacts
+            stale_repro = root / ".agent_harness" / "reproduce_OLD.py"
+            stale_repro.write_text("assert False\n", encoding="utf-8")
+            subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), "-Finalize"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+            )
+            (root / "app.py").write_text("print('v2')\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "app.py"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "advance main"], check=True)
+            new_head = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+            ff_run = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ff_run.returncode, 0, ff_run.stderr)
+            self.assertEqual(json.loads(ff_run.stdout)["integration_sha"], new_head)
+            self.assertFalse(stale_repro.exists())
+
+            # F-02: diverged integration branch with unmerged commits fails closed unless -ResetIntegrationBranch is passed
+            wt_div = root / ".worktrees" / "feature-div"
+            subprocess.run(
+                ["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/div", str(wt_div), "workflow/candidate-fixes"],
+                check=True,
+            )
+            (wt_div / "app.py").write_text("print('candidate')\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt_div), "add", "app.py"], check=True)
+            subprocess.run(["git", "-C", str(wt_div), "commit", "-q", "-m", "unmerged fix"], check=True)
+            subprocess.run(["git", "-C", str(root), "branch", "-f", "workflow/candidate-fixes", "workflow/feature/div"], check=True)
+            subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), "-Finalize"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+            )
+
+            div_blocked = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1"), "-Fresh"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(div_blocked.returncode, 0)
+            self.assertIn("unmerged commits", div_blocked.stderr)
+
+            div_reset = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1"), "-Fresh", "-ResetIntegrationBranch"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(div_reset.returncode, 0, div_reset.stderr)
+            self.assertEqual(json.loads(div_reset.stdout)["integration_sha"], new_head)
+
     def test_powershell_ast_parse(self) -> None:
         scripts = sorted(SCRIPTS_DIR.glob("*.ps1"))
         self.assertTrue(scripts, "Expected at least one PowerShell script under skills/audit-and-fix/scripts/")

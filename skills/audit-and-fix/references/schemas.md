@@ -1,6 +1,15 @@
 # Pilot JSON Output & State Contracts
 
-All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, `minimum`, `maximum`) on wire payloads; enforce length, enum, and numeric bounds via `pilot_gate.py validate-report --kind <auditor|verifier|implementer|reviewer> --file <path>`. Objects declare `"additionalProperties": false`.
+## Contents
+- `AuditorReport`
+- `VerifierReport`
+- `ImplementerReport`
+- `ReviewerReport`
+- `WorkUnitsFile` (`.agent_harness/work_units.json`)
+- `TombstoneEntry` (`tombstone-hash` / `--add-tombstone-json`)
+- `WorkflowState` (`.workflow_state.json`)
+
+All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, `minimum`, `maximum`) on wire payloads; enforce length, enum, safe-identifier (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` without `..`), non-traversal path, and numeric bounds via `pilot_gate.py validate-report --kind <auditor|verifier|implementer|reviewer> --file <path>`. Objects declare `"additionalProperties": false`.
 
 ## `AuditorReport`
 ```json
@@ -101,8 +110,32 @@ All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, 
 }
 ```
 
+## `WorkUnitsFile` (`.agent_harness/work_units.json`)
+Passed to `pilot_gate.py partition-units --units-file .agent_harness/work_units.json` (accepts either a top-level array or `{"work_units": [...]}`). Default bounds: 1–3 `target_files`, 1–5 `target_symbols` per unit (override only with explicit Tier 2 user approval via `--max-files` / `--max-symbols`).
+```json
+{
+  "work_units": [
+    {
+      "unit_id": "U1",
+      "target_files": ["src/app.py"],
+      "target_symbols": ["parse_header"]
+    }
+  ]
+}
+```
+
+## `TombstoneEntry` (`tombstone-hash` / `--add-tombstone-json`)
+Exact JSON object produced by `pilot_gate.py tombstone-hash --file <path> --symbol <sym> --category <cat> [--ast-kind <kind>]` and saved into `episodic_memory.unverified_tombstones` via `pilot_gate.py update-state --add-tombstone-json '<json>'`:
+```json
+{
+  "canonical_key": "src/app.py::parse_header::bug",
+  "signature_hash": "<64-hex-sha256>",
+  "ast_kind": null
+}
+```
+
 ## `WorkflowState` (`.workflow_state.json`, `state_version: "2.0.0"`)
-- Top-level anchors: `state_version`, `iteration_index`, `run_baseline_head`, `previous_iteration_head`, `active_git_head`, `iteration_start_head`, `integration_branch`, `default_branch`.
-- `semantic_memory`: `scope_mode`, `target_scope`.
-- `episodic_memory`: `resolved_findings` (`[{finding_id, commit_hash}]`), `unverified_tombstones`, `exhausted_implementation_findings`, `cumulative_patch_hashes` (last 3 retained).
+- Top-level anchors: `state_version`, `iteration_index` (**0-based count of completed iterations**: `0` during Pass 1, `1` during Pass 2, etc.; mirrored in `convergence_metrics.iterations_completed` and `update-state` output `next_iteration`), `run_baseline_head`, `previous_iteration_head`, `active_git_head`, `iteration_start_head`, `integration_branch`, `default_branch`.
+- `semantic_memory`: `scope_mode`, `target_scope`, `allow_dirty` (boolean; when `false`, `verify-unit` fails closed if `<primary_repo>` becomes dirty).
+- `episodic_memory`: `resolved_findings` (`[{finding_id, commit_hash}]`), `unverified_tombstones` (`[TombstoneEntry]`), `exhausted_implementation_findings`, `cumulative_patch_hashes` (last 3 retained).
 - `working_state`: `active_phase`, `convergence_metrics`.

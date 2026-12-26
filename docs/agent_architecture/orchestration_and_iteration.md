@@ -81,7 +81,7 @@ To achieve safe parallel implementation, the orchestrator constructs a **Directe
 
 #### Operational Rules for Concurrency:
 1. **Disjoint Workspaces (Git Worktrees):**
-   Every concurrent Implementer agent operates in an isolated physical directory created via Git worktrees following the repository branch contract (`workflow/feature/<unit_id>` in `AGENTS.md`):
+   Every concurrent Implementer agent operates in an isolated physical directory created via Git worktrees following the repository branch contract (`workflow/feature/<unit_id>` in [`../../skills/audit-and-fix/SKILL.md`](../../skills/audit-and-fix/SKILL.md)):
    ```powershell
    git worktree add -B workflow/feature/AUD-001 .worktrees/feature-aud-001 workflow/candidate-fixes
    ```
@@ -167,9 +167,9 @@ An iteration loop must terminate deterministically based on formal stopping crit
 1. **Convergence ($\Delta I = 0$):**
    The Verifier confirms zero new bugs, unexpected behaviors, or valid performance improvements during the audit round. The workflow exits with `STATUS_CONVERGED`.
 2. **Patch Oscillation (Flip-Flop Trap):**
-   An agent reverts a change made in a previous iteration or toggles between two alternative implementations across rounds:
-   $$\text{Hash}(\text{Patch}_{N}) == \text{Hash}(\text{Patch}_{N-2})$$
-   If patch oscillation is detected, the loop immediately halts and escalates to human review with an `OSCILLATION_DETECTED` warning.
+   An agent repeats a recent iteration diff across the last 3 iterations (`REPEAT_CYCLE`) or reverts a prior iteration's change (`A → B → A`, detected via canonicalized inverse-diff hashing as `REVERT_CYCLE` in `pilot_gate.py diff-hash`):
+   $$\text{Hash}(\text{Patch}_{N}) \in H_{\text{last 3}} \;\lor\; \text{Hash}(-\text{Patch}_{N}) \in H_{\text{last 3}}$$
+   If patch oscillation is detected, the loop immediately halts and escalates to human review with a `STATUS_OSCILLATION_DETECTED` warning.
 3. **Hard Bounds:**
    - **Max Iterations ($X$):** Defaults to $X=1$ for narrow scopes (`diff` or single-file `path`) and $X=3$ for broad scopes (`full` or multi-file `path`), with diff-scoped re-audits on `iteration > 1`; hard ceiling at $X=5$ (user-overridable; Gate 4 adversarial review remains mandatory).
    - **Token / Financial Budget:** Hard execution cutoff *(reference architecture; Pilot v2 enforces iteration bounds `X=3`/`5`, per-agent turn caps, and optional `--remaining-budget-ratio` pool clamping)*.

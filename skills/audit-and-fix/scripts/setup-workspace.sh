@@ -7,6 +7,7 @@ ALLOW_DIRTY=0
 SKIP_HARNESS_DIR=0
 RESUME=0
 FRESH=0
+RESET_INTEGRATION_BRANCH=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -28,6 +29,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --fresh)
       FRESH=1
+      shift
+      ;;
+    --reset-integration-branch)
+      RESET_INTEGRATION_BRANCH=1
       shift
       ;;
     *)
@@ -95,15 +100,6 @@ for entry in ".worktrees/" ".agent_harness/" ".workflow_state.json"; do
   fi
 done
 
-if ! git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/${INTEGRATION_BRANCH}"; then
-  git -C "$REPO_ROOT" branch "$INTEGRATION_BRANCH" "$HEAD_SHA"
-fi
-INTEGRATION_SHA="$(git -C "$REPO_ROOT" rev-parse "refs/heads/${INTEGRATION_BRANCH}")"
-
-if [[ "$SKIP_HARNESS_DIR" -eq 0 ]]; then
-  mkdir -p "${REPO_ROOT}/.agent_harness"
-fi
-
 STATE_PATH="${REPO_ROOT}/.workflow_state.json"
 RESUMED="false"
 SHOULD_WRITE_FRESH=0
@@ -128,12 +124,51 @@ except Exception:
   fi
 fi
 
+if ! git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/${INTEGRATION_BRANCH}"; then
+  git -C "$REPO_ROOT" branch "$INTEGRATION_BRANCH" "$HEAD_SHA"
+elif [[ "$SHOULD_WRITE_FRESH" -eq 1 ]]; then
+  EXISTING_INT_SHA="$(git -C "$REPO_ROOT" rev-parse "refs/heads/${INTEGRATION_BRANCH}")"
+  if [[ "$EXISTING_INT_SHA" != "$HEAD_SHA" ]]; then
+    if [[ "$RESET_INTEGRATION_BRANCH" -eq 1 ]] || git -C "$REPO_ROOT" merge-base --is-ancestor "$EXISTING_INT_SHA" "$HEAD_SHA" >/dev/null 2>&1; then
+      git -C "$REPO_ROOT" branch -f "$INTEGRATION_BRANCH" "$HEAD_SHA"
+    else
+      echo "ERROR: Integration branch '${INTEGRATION_BRANCH}' (${EXISTING_INT_SHA:0:7}) has unmerged commits not in HEAD (${HEAD_SHA:0:7}). Merge or delete it, pass --resume, use --integration-branch <name>, or pass --reset-integration-branch to reset it to HEAD." >&2
+      exit 1
+    fi
+  fi
+fi
+INTEGRATION_SHA="$(git -C "$REPO_ROOT" rev-parse "refs/heads/${INTEGRATION_BRANCH}")"
+
+if [[ "$SKIP_HARNESS_DIR" -eq 0 ]]; then
+  mkdir -p "${REPO_ROOT}/.agent_harness"
+  if [[ "$SHOULD_WRITE_FRESH" -eq 1 ]]; then
+    "$PYTHON_BIN" -c '
+import shutil, sys
+from pathlib import Path
+hdir = Path(sys.argv[1])
+units = hdir / "units"
+if units.is_dir():
+    shutil.rmtree(units)
+for entry in hdir.iterdir():
+    if not entry.is_file():
+        continue
+    name = entry.name
+    if (
+        name.startswith("reproduce_")
+        or name in {"work_units.json", "baseline_failures.json", "test_baseline_checksums.json"}
+        or name.endswith((".diff", "_review.xml", "_criteria.txt", "_msg.txt", "_f2p.log", "_p2p.log", "_cp.log"))
+    ):
+        entry.unlink()
+' "${REPO_ROOT}/.agent_harness"
+  fi
+fi
+
 if [[ "$SHOULD_WRITE_FRESH" -eq 1 ]]; then
   TMP_FILE="$(mktemp "${REPO_ROOT}/.workflow_state_tmp_XXXXXX.json")"
   trap 'rm -f "$TMP_FILE"' EXIT
   "$PYTHON_BIN" -c '
 import json, sys
-integration_sha, integration_branch, default_branch, out_path = sys.argv[1:5]
+integration_sha, integration_branch, default_branch, allow_dirty, out_path = sys.argv[1:6]
 state = {
     "state_version": "2.0.0",
     "iteration_index": 0,
@@ -146,6 +181,7 @@ state = {
     "semantic_memory": {
         "scope_mode": "full",
         "target_scope": ".",
+        "allow_dirty": allow_dirty == "1",
     },
     "episodic_memory": {
         "resolved_findings": [],
@@ -166,7 +202,7 @@ state = {
 }
 with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
     fh.write(json.dumps(state, indent=2) + "\n")
-' "$INTEGRATION_SHA" "$INTEGRATION_BRANCH" "$DEFAULT_BRANCH" "$TMP_FILE"
+' "$INTEGRATION_SHA" "$INTEGRATION_BRANCH" "$DEFAULT_BRANCH" "$ALLOW_DIRTY" "$TMP_FILE"
   mv -f "$TMP_FILE" "$STATE_PATH"
   trap - EXIT
 fi

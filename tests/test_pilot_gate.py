@@ -109,6 +109,22 @@ class TestPilotGate(unittest.TestCase):
             bad = run_gate("partition-units", "--units-file", str(units_file))
             self.assertEqual(bad.returncode, 1)
 
+            # Tier 2 explicit override accepts >3 files when authorized
+            override = run_gate("partition-units", "--units-file", str(units_file), "--max-files", "4")
+            self.assertEqual(override.returncode, 0, override.stdout)
+
+            # Invalid unit_id or escaping target_files rejected
+            units_file.write_text(
+                json.dumps([{"unit_id": "../evil;rm", "target_files": ["a.py"], "target_symbols": ["x"]}]),
+                encoding="utf-8",
+            )
+            self.assertEqual(run_gate("partition-units", "--units-file", str(units_file)).returncode, 1)
+            units_file.write_text(
+                json.dumps([{"unit_id": "U1", "target_files": ["../escape.py"], "target_symbols": ["x"]}]),
+                encoding="utf-8",
+            )
+            self.assertEqual(run_gate("partition-units", "--units-file", str(units_file)).returncode, 1)
+
     def test_check_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp) / "cand.diff"
@@ -490,6 +506,13 @@ class TestPilotGate(unittest.TestCase):
             ("implementer", {"unit_id": "U1", "finding_id": "F1", "status": "PATCHED", "modified_files": [], "f2p_command": "c", "f2p_exit_code": 0, "summary": "s", "counter_proof": None}),
             ("reviewer", {"unit_id": "U1", "verdict": "CHANGES_REQUESTED", "findings": [], "summary": "missing finding"}),
             ("reviewer", {"unit_id": "U1", "verdict": "APPROVED", "findings": [{"category": "correctness", "file_path": "a.py", "line_hint": "L1", "issue": "bug", "reproduction_hypothesis": "run"}], "summary": "bad approve"}),
+            # F-06: unsafe finding_id / unit_id / path traversal / bad harness_file rejected
+            ("auditor", {"lens": "c", "scope": ".", "findings": [{"finding_id": "../evil; echo pwn", "category": "bug", "severity": "high", "file_path": "a.py", "symbol_name": "f", "ast_kind": None, "summary": "s", "evidence": "e"}]}),
+            ("auditor", {"lens": "c", "scope": ".", "findings": [{"finding_id": "F1", "category": "bug", "severity": "high", "file_path": "../../etc/passwd", "symbol_name": "f", "ast_kind": None, "summary": "s", "evidence": "e"}]}),
+            ("verifier", {"finding_id": "F1", "status": "CONFIRMED", "runs_attempted": 3, "runs_failed_unpatched": 3, "reproduction_command": "python r.py", "harness_file": "../../evil.py", "evidence": "fail", "blocker_reason": None}),
+            ("implementer", {"unit_id": "U1; rm -rf", "finding_id": "F1", "status": "PATCHED", "modified_files": ["a.py"], "f2p_command": "python r.py", "f2p_exit_code": 0, "summary": "fixed", "counter_proof": None}),
+            ("implementer", {"unit_id": "U1", "finding_id": "F1", "status": "PATCHED", "modified_files": ["../outside.py"], "f2p_command": "python r.py", "f2p_exit_code": 0, "summary": "fixed", "counter_proof": None}),
+            ("reviewer", {"unit_id": "../U1", "verdict": "APPROVED", "findings": [], "summary": "ok"}),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "rep.json"
@@ -524,7 +547,14 @@ class TestPilotGate(unittest.TestCase):
                 "--iteration-start-head", "abc123",
             )
             self.assertEqual(upd.returncode, 0, upd.stdout)
+            upd_out = json.loads(upd.stdout)
+            self.assertEqual(upd_out["iterations_completed"], 1)
+            self.assertEqual(upd_out["next_iteration"], 2)
             st = json.loads(state_file.read_text(encoding="utf-8"))
+
+            # F-11: malformed tombstone JSON without canonical_key/signature_hash rejected
+            bad_tomb = run_gate("update-state", "--state-file", str(state_file), "--add-tombstone-json", "{}")
+            self.assertEqual(bad_tomb.returncode, 2)
             self.assertEqual(st["iteration_index"], 1)
             self.assertEqual(st["iteration_start_head"], "abc123")
             self.assertEqual(st["semantic_memory"]["scope_mode"], "path")
@@ -772,6 +802,14 @@ class TestPilotGate(unittest.TestCase):
             self.assertIn("src/calc.py", pkt_text)
             self.assertIn("src/helper.py", pkt_text)
 
+            # F-12: verify-unit ignores __pycache__/*.pyc and does NOT mutate worktree index on failure or pass
+            (feat_wt / "src" / "__pycache__").mkdir(exist_ok=True)
+            (feat_wt / "src" / "__pycache__" / "calc.cpython-314.pyc").write_bytes(b"\x00\x01bytecode")
+            (feat_wt / "tests" / "__pycache__").mkdir(exist_ok=True)
+            (feat_wt / "tests" / "__pycache__" / "test_calc.cpython-314.pyc").write_bytes(b"\x00\x01bytecode")
+            # Clear intent-to-add from manual git add -N above so we can prove verify-unit never mutates index
+            self.assertEqual(run_in(feat_wt, "git", "reset", "-q").returncode, 0)
+
             # Composite verify-unit runner (fail-fast on suppression, then pass)
             crit_file = root / ".agent_harness" / "U1_criteria.txt"
             crit_file.write_text("add(2,3) == 5", encoding="utf-8")
@@ -795,6 +833,28 @@ class TestPilotGate(unittest.TestCase):
             )
             self.assertEqual(vu_fail.returncode, 1)
             self.assertEqual(json.loads(vu_fail.stdout)["failed_gate"], "check-suppressions")
+            # Untracked src/helper.py must still be untracked ('??'), NOT intent-to-add (' A')
+            self.assertIn("?? src/helper.py", run_in(feat_wt, "git", "status", "--porcelain").stdout)
+
+            # F-10: verify-unit fails closed if primary repo was dirtied by a shell escape
+            (root / "src" / "escaped.py").write_text("oops = 1\n", encoding="utf-8")
+            vu_dirty = run_in(
+                root, sys.executable, str(PILOT_GATE), "verify-unit",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--worktree", str(feat_wt),
+                "--allowed-files", "src/calc.py", "src/helper.py",
+                "--expected-digest", vu_hi,
+                "--f2p-cmd", f2p_cmd,
+                "--p2p-cmd", suite_cmd,
+                "--baseline-failures", ".agent_harness/baseline_failures.json",
+                "--test-baseline", ".agent_harness/test_baseline_checksums.json",
+                "--test-framework", "unittest",
+                "--criteria-file", str(crit_file),
+            )
+            self.assertEqual(vu_dirty.returncode, 1)
+            self.assertEqual(json.loads(vu_dirty.stdout)["failed_gate"], "primary-repo-clean")
+            (root / "src" / "escaped.py").unlink()
 
             (feat_wt / "src" / "helper.py").write_text("def sum_two(a, b):\n    return a + b\n", encoding="utf-8")
             vu_ok = run_in(

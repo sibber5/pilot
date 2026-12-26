@@ -14,7 +14,10 @@ param(
     [switch]$Resume,
 
     [Parameter(Mandatory = $false)]
-    [switch]$Fresh
+    [switch]$Fresh,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$ResetIntegrationBranch
 )
 
 $ErrorActionPreference = "Stop"
@@ -120,22 +123,6 @@ if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($excludePathRaw))
     }
 }
 
-# Ensure integration branch exists without checking it out
-git -C $repoRoot show-ref --verify --quiet "refs/heads/$IntegrationBranch"
-if ($LASTEXITCODE -ne 0) {
-    git -C $repoRoot branch $IntegrationBranch $headSha
-    if ($LASTEXITCODE -ne 0) {
-        Write-Stderr "ERROR: Failed to create integration branch '$IntegrationBranch'."
-        exit 1
-    }
-}
-$integrationSha = (git -C $repoRoot rev-parse "refs/heads/$IntegrationBranch").Trim()
-
-if (-not $SkipHarnessDir) {
-    $harnessDir = Join-Path $repoRoot ".agent_harness"
-    New-Item -ItemType Directory -Path $harnessDir -Force | Out-Null
-}
-
 $statePath = Join-Path $repoRoot ".workflow_state.json"
 $shouldWriteFresh = $false
 if ($Fresh -or -not (Test-Path -LiteralPath $statePath)) {
@@ -158,6 +145,69 @@ if ($Fresh -or -not (Test-Path -LiteralPath $statePath)) {
     }
 }
 
+# Ensure integration branch exists without checking it out; handle stale branches on fresh runs
+git -C $repoRoot show-ref --verify --quiet "refs/heads/$IntegrationBranch"
+if ($LASTEXITCODE -ne 0) {
+    git -C $repoRoot branch $IntegrationBranch $headSha
+    if ($LASTEXITCODE -ne 0) {
+        Write-Stderr "ERROR: Failed to create integration branch '$IntegrationBranch'."
+        exit 1
+    }
+} elseif ($shouldWriteFresh) {
+    $existingIntSha = (git -C $repoRoot rev-parse "refs/heads/$IntegrationBranch").Trim()
+    if ($existingIntSha -ne $headSha) {
+        $canFastForward = $false
+        if ($ResetIntegrationBranch) {
+            $canFastForward = $true
+        } else {
+            git -C $repoRoot merge-base --is-ancestor $existingIntSha $headSha *> $null
+            if ($LASTEXITCODE -eq 0) {
+                $canFastForward = $true
+            }
+        }
+        if ($canFastForward) {
+            git -C $repoRoot branch -f $IntegrationBranch $headSha
+            if ($LASTEXITCODE -ne 0) {
+                Write-Stderr "ERROR: Failed to update integration branch '$IntegrationBranch' to HEAD."
+                exit 1
+            }
+        } else {
+            $shortInt = $existingIntSha.Substring(0, [Math]::Min(7, $existingIntSha.Length))
+            $shortHead = $headSha.Substring(0, [Math]::Min(7, $headSha.Length))
+            Write-Stderr "ERROR: Integration branch '$IntegrationBranch' ($shortInt) has unmerged commits not in HEAD ($shortHead). Merge or delete it, pass -Resume, use -IntegrationBranch <name>, or pass -ResetIntegrationBranch to reset it to HEAD."
+            exit 1
+        }
+    }
+}
+$integrationSha = (git -C $repoRoot rev-parse "refs/heads/$IntegrationBranch").Trim()
+
+if (-not $SkipHarnessDir) {
+    $harnessDir = Join-Path $repoRoot ".agent_harness"
+    New-Item -ItemType Directory -Path $harnessDir -Force | Out-Null
+    if ($shouldWriteFresh) {
+        $unitsDir = Join-Path $harnessDir "units"
+        if (Test-Path -LiteralPath $unitsDir) {
+            Remove-Item -LiteralPath $unitsDir -Recurse -Force
+        }
+        foreach ($item in @(Get-ChildItem -LiteralPath $harnessDir -File -ErrorAction SilentlyContinue)) {
+            $n = $item.Name
+            if (
+                $n.StartsWith("reproduce_") -or
+                $n -in @("work_units.json", "baseline_failures.json", "test_baseline_checksums.json") -or
+                $n.EndsWith(".diff") -or
+                $n.EndsWith("_review.xml") -or
+                $n.EndsWith("_criteria.txt") -or
+                $n.EndsWith("_msg.txt") -or
+                $n.EndsWith("_f2p.log") -or
+                $n.EndsWith("_p2p.log") -or
+                $n.EndsWith("_cp.log")
+            ) {
+                Remove-Item -LiteralPath $item.FullName -Force
+            }
+        }
+    }
+}
+
 if ($shouldWriteFresh) {
     $state = [ordered]@{
         state_version           = "2.0.0"
@@ -171,6 +221,7 @@ if ($shouldWriteFresh) {
         semantic_memory         = [ordered]@{
             scope_mode   = "full"
             target_scope = "."
+            allow_dirty  = [bool]$AllowDirty
         }
         episodic_memory         = [ordered]@{
             resolved_findings                 = @()

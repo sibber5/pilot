@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""PreToolUse safety guard for Pilot across Antigravity, Claude Code, and Codex.
+"""PreToolUse / permission safety guard for Pilot across Antigravity, Claude Code, Codex, and OpenCode.
 
 Enforces:
-1. Tier 3 irreversible command gating (git push, main/master merge/rebase/delete,
-   git reset --hard outside .worktrees/, recursive forced deletion outside .worktrees/,
-   clean-workspace --reset-root / -ResetRoot).
-2. Gate 1 active feature-worktree file boundary protection (denying .agent_harness/**
-   and existing test files; enforcing per-unit allowlists stored outside feature worktrees
-   under <primary_root>/.agent_harness/units/<unit_id>/allowed_files.json).
+1. Tier 3 irreversible command gating (git push, main/master/default_branch merge/rebase/delete,
+   git reset --hard outside .worktrees/, git clean -f / checkout -- / restore outside .worktrees/,
+   file deletion outside .worktrees/, clean-workspace --reset-root / -ResetRoot).
+2. Stage 1 read-only shell filtering (auditor / STAGE_1_AUDIT).
+3. Gate 1 active feature-worktree and verify-worktree file boundary protection (denying
+   .agent_harness/** and existing test files in feature worktrees; enforcing per-unit allowlists
+   under <primary_root>/.agent_harness/units/<unit_id>/allowed_files.json; restricting verify
+   worktrees to .agent_harness/*).
 
 Activates only when Pilot workflow state is active in the workspace so normal
 non-Pilot sessions experience zero interference.
@@ -54,9 +56,40 @@ POWERSHELL_RM_ALIASES = set(_POLICY["powershell_rm_aliases"])
 DEFAULT_PROTECTED_BRANCHES = set(_POLICY["default_protected_branches"])
 TERMINAL_WORKFLOW_PHASES = set(_POLICY["terminal_workflow_phases"])
 DYNAMIC_PATH_CHARS_RE = re.compile(r"[$`*?\[]")
-STALE_STATE_HINT = (
-    " If no Pilot workflow is active, run clean-workspace --finalize "
-    "or set working_state.active_phase to COMPLETED in .workflow_state.json."
+STALE_STATE_HINT = str(_POLICY["stale_state_hint"])
+STAGE1_READONLY_GIT_SUBCMDS = {
+    "diff", "status", "log", "show", "grep", "ls-files", "ls-tree",
+    "rev-parse", "rev-list", "merge-base", "blame", "shortlog",
+    "describe", "name-rev", "cat-file", "for-each-ref", "show-ref",
+    "check-ignore", "symbolic-ref",
+}
+STAGE1_READONLY_CMDS = {
+    # POSIX / cross-platform inspection & filter utilities
+    "rg", "grep", "egrep", "fgrep", "ag", "ack", "fd", "fdfind", "find",
+    "ls", "dir", "tree", "cat", "head", "tail", "nl", "wc", "sort", "uniq",
+    "cut", "tr", "diff", "file", "stat", "pwd", "which", "where", "echo",
+    "printf", "basename", "dirname", "realpath", "readlink", "jq", "true", "false",
+    # PowerShell read-only cmdlets & aliases
+    "get-childitem", "gci", "get-content", "gc", "type", "select-string", "sls",
+    "select-object", "select", "where-object", "measure-object", "measure",
+    "sort-object", "group-object", "format-table", "ft", "format-list", "fl",
+    "out-string", "convertfrom-json", "convertto-json", "test-path",
+    "resolve-path", "get-item", "gi", "get-location", "gl", "write-output",
+}
+ONLY_MATCHING_SHORT_O_CMDS = {"rg", "grep", "egrep", "fgrep", "ag", "ack"}
+DANGEROUS_READONLY_FLAGS = {
+    "--pre", "--exec", "--execdir", "--ok", "--okdir",
+    "-exec", "-execdir", "-ok", "-okdir", "-delete",
+    "-fprint", "-fprint0", "-fprintf", "-fls",
+}
+GIT_BRANCH_MUTATION_FLAGS = {
+    "-d", "-D", "-f", "-m", "-M", "-c", "-C",
+    "--delete", "--force", "--move", "--copy",
+    "--set-upstream-to", "--unset-upstream", "--edit-description",
+}
+SAFE_STDERR_REDIR_RE = re.compile(
+    r"(?:^|(?<=\s))(?:[12*]?>&\s*[12]|[2*]>\s*(?:/dev/null|\$null))(?=\s|$|[;&|)])",
+    re.IGNORECASE,
 )
 
 
@@ -228,16 +261,17 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
 
 
 def _emit_no_opinion(harness: str) -> None:
-    if harness == "antigravity":
+    if harness in {"antigravity", "opencode"}:
         sys.stdout.write("{}\n")
 
 
 def _emit_decision(harness: str, decision: str, reason: str) -> None:
     if harness == "antigravity":
-        mapped = decision
-        if decision == "ask":
-            mapped = "force_ask"
+        mapped = "force_ask" if decision == "ask" else decision
         sys.stdout.write(json.dumps({"decision": mapped, "reason": reason}) + "\n")
+    elif harness == "opencode":
+        mapped = "ask" if decision == "force_ask" else decision
+        sys.stdout.write(json.dumps({"effect": mapped, "message": reason}) + "\n")
     elif harness == "claude":
         sys.stdout.write(
             json.dumps(
@@ -267,31 +301,45 @@ def _emit_decision(harness: str, decision: str, reason: str) -> None:
         )
 
 
-def _extract_event(harness: str, payload: dict[str, Any]) -> tuple[str, str, str | None, list[str]]:
-    """Return (cwd, tool_name, shell_command, target_file_paths)."""
+def _extract_event(
+    harness: str, payload: dict[str, Any]
+) -> tuple[str, str, str, list[str], list[str]]:
+    """Return (cwd, agent, tool_name, shell_commands, target_file_paths)."""
     cwd = payload.get("cwd") or os.getcwd()
+    agent = str(payload.get("agent") or "").strip().lower()
+    if harness == "opencode":
+        action = str(payload.get("action") or "").strip().lower()
+        resources = [str(r) for r in (payload.get("resources") or []) if r is not None]
+        if action in {"shell", "bash"}:
+            return str(cwd), agent, action, resources, []
+        if action in {"edit", "write", "patch"}:
+            return str(cwd), agent, action, [], [r.strip() for r in resources if r.strip()]
+        return str(cwd), agent, action, [], []
+
     if harness == "antigravity":
         tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
         tool_name = str(tool_call.get("name") or "")
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
-        cmd: str | None = None
+        cmds: list[str] = []
         files: list[str] = []
         if tool_name == "run_command":
             raw = args.get("CommandLine")
-            cmd = raw if isinstance(raw, str) else None
+            if isinstance(raw, str):
+                cmds.append(raw)
         elif tool_name in {"edit_file", "write_file"}:
             raw = args.get("Path")
             if isinstance(raw, str) and raw.strip():
                 files.append(raw.strip())
-        return str(cwd), tool_name, cmd, files
+        return str(cwd), agent, tool_name, cmds, files
 
     tool_name = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    cmd = None
+    cmds = []
     files = []
     if tool_name in {"Bash", "PowerShell"}:
         raw = tool_input.get("command")
-        cmd = raw if isinstance(raw, str) else None
+        if isinstance(raw, str):
+            cmds.append(raw)
     elif tool_name in {"Edit", "Write"}:
         raw = tool_input.get("file_path")
         if isinstance(raw, str) and raw.strip():
@@ -307,7 +355,34 @@ def _extract_event(harness: str, payload: dict[str, Any]) -> tuple[str, str, str
                 path = (match.group(1) or match.group(2) or "").strip()
                 if path:
                     files.append(path)
-    return str(cwd), tool_name, cmd, files
+    return str(cwd), agent, tool_name, cmds, files
+
+
+def _build_override_ctx(raw: dict[str, Any], fallback_cwd: str) -> dict[str, Any]:
+    repo_raw = raw.get("repoRoot") or raw.get("repo_root")
+    primary_raw = raw.get("primaryRoot") or raw.get("primary_root") or repo_raw
+    cwd = str(raw.get("cwd") or fallback_cwd)
+    branch = str(raw.get("branch") or "")
+    repo_root = Path(str(repo_raw)).resolve() if repo_raw else None
+    primary_root = Path(str(primary_raw)).resolve() if primary_raw else repo_root
+    protected = set(raw.get("protectedBranches") or raw.get("protected_branches") or DEFAULT_PROTECTED_BRANCHES)
+    feature_active = bool(raw.get("featureActive", raw.get("feature_active", False)))
+    unit_id = str(raw.get("unitId") or raw.get("unit_id") or "")
+    if not unit_id and feature_active:
+        unit_id = _extract_unit_id(branch, cwd, repo_root)
+    return {
+        "active": bool(raw.get("active", False)),
+        "feature_active": feature_active,
+        "active_phase": str(raw.get("activePhase") or raw.get("active_phase") or "").strip().upper(),
+        "in_worktree": bool(raw.get("inWorktree", raw.get("in_worktree", False))),
+        "wt_kind": str(raw.get("wtKind") or raw.get("wt_kind") or ""),
+        "branch": branch,
+        "repo_root": repo_root,
+        "primary_root": primary_root,
+        "unit_id": unit_id,
+        "protected_branches": protected,
+        "cwd": cwd,
+    }
 
 
 def _split_shell_segments(cmd: str) -> list[str]:
@@ -378,6 +453,11 @@ def _tokenize_preserve_backslash(seg: str) -> list[str] | None:
     while i < n:
         ch = seg[i]
         if quote is not None:
+            if quote == '"' and ch == "\\" and i + 1 < n and seg[i + 1] == '"':
+                buf.append('"')
+                i += 2
+                in_tok = True
+                continue
             if ch == quote:
                 quote = None
             else:
@@ -548,6 +628,12 @@ def _check_git_segment(seg: str, ctx: dict[str, Any]) -> tuple[str | None, bool]
     """Return (tier3_reason_or_None, switched_to_protected_branch)."""
     tokens = _tokenize_preserve_backslash(seg)
     if tokens is None:
+        if re.search(r"\bgit(?:\.exe)?\b", seg, re.IGNORECASE):
+            return (
+                "Tier 3 action blocked by Pilot: unparseable git command "
+                "requires explicit human approval.",
+                False,
+            )
         return None, False
     idx = 0
     while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
@@ -917,33 +1003,274 @@ def _primary_phase_guard_reason(raw: str, ctx: dict[str, Any]) -> str | None:
     )
 
 
-def _gate1_reason(files: list[str], ctx: dict[str, Any]) -> str | None:
+def _unsafe_readonly_shell_syntax(cmd: str) -> str | None:
+    """Quote-aware check rejecting command substitution, process substitution, and unquoted file redirections."""
+    quote: str | None = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+                i += 1
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and cmd[i + 1] == "("):
+                return "command substitution (`...` or $(...)) is blocked in read-only shell mode"
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or cmd[i - 1].isspace()):
+            while i < n and cmd[i] != "\n":
+                i += 1
+            continue
+        if ch == "`" or (ch == "$" and i + 1 < n and cmd[i + 1] == "("):
+            return "command substitution (`...` or $(...)) is blocked in read-only shell mode"
+        if ch in ("<", ">") and i + 1 < n and cmd[i + 1] == "(":
+            return "process substitution (<(...) / >(...)) is blocked in read-only shell mode"
+        if ch == ">":
+            start = i
+            if i > 0 and cmd[i - 1] in ("1", "2", "*") and (i == 1 or cmd[i - 2].isspace()):
+                start = i - 1
+            m = SAFE_STDERR_REDIR_RE.match(cmd, start)
+            if m and m.end() > i:
+                i = m.end()
+                continue
+            return "unquoted output redirection ('>') is blocked in read-only shell mode"
+        i += 1
+    if quote is not None:
+        return "unclosed quote / unparseable shell command"
+    return None
+
+
+def _is_readonly_segment_allowed(seg: str, *, allow_stage1_lifecycle: bool) -> bool:
+    cleaned = SAFE_STDERR_REDIR_RE.sub(" ", seg).strip()
+    if not cleaned:
+        return True
+    tokens = _tokenize_preserve_backslash(cleaned)
+    if not tokens:
+        return False
+    idx = 0
+    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return True
+    argv = tokens[idx:]
+    cmd_base = posixpath.basename(_norm_posix(argv[0])).lower()
+    if cmd_base.endswith(".exe"):
+        cmd_base = cmd_base[:-4]
+    args = argv[1:]
+
+    for tok in args:
+        low = tok.lower()
+        if low in DANGEROUS_READONLY_FLAGS or low.startswith(("--pre=", "--exec=", "--execdir=", "--output=")):
+            return False
+        if low == "--output":
+            return False
+        if low == "-o" and cmd_base not in ONLY_MATCHING_SHORT_O_CMDS:
+            return False
+
+    if cmd_base in STAGE1_READONLY_CMDS:
+        return True
+
+    if cmd_base == "git":
+        _, subcmd, gargs = _extract_git_dir_and_subcmd(argv)
+        if subcmd in STAGE1_READONLY_GIT_SUBCMDS:
+            return True
+        if subcmd == "branch":
+            if any(
+                a in GIT_BRANCH_MUTATION_FLAGS or re.match(r"^-[dDfMmCc]+$", a)
+                for a in gargs
+            ):
+                return False
+            has_list_flag = any(a in {"-l", "--list", "-a", "--all", "-r", "--remotes", "--show-current"} for a in gargs)
+            positional = [a for a in gargs if not a.startswith("-")]
+            return has_list_flag or len(positional) == 0
+        if subcmd == "tag":
+            has_list_flag = any(a in {"-l", "--list"} for a in gargs)
+            positional = [a for a in gargs if not a.startswith("-")]
+            return has_list_flag or len(positional) == 0
+        if subcmd == "worktree":
+            if gargs and gargs[0].lower() == "list":
+                return True
+            if allow_stage1_lifecycle and len(gargs) >= 2 and gargs[0].lower() == "add" and "--detach" in gargs:
+                return True
+        return False
+
+    if allow_stage1_lifecycle:
+        if cmd_base in {"python", "python3", "py"}:
+            p_idx = 0
+            while p_idx < len(args) and args[p_idx].startswith("-") and args[p_idx] not in {"-c", "-m"}:
+                p_idx += 1
+            if p_idx < len(args) and posixpath.basename(_norm_posix(args[p_idx])).lower() == "pilot_gate.py":
+                return True
+            return False
+
+        if cmd_base in {"bash", "sh", "pwsh", "powershell"}:
+            if any(a.lower() in {"-c", "-command", "-encodedcommand", "-enc"} for a in args):
+                return False
+            for tok in args:
+                if posixpath.basename(_norm_posix(tok)).lower() in {"clean-workspace.sh", "clean-workspace.ps1"}:
+                    return True
+            return False
+
+    return False
+
+
+def _readonly_shell_reason(cmd: str, *, allow_stage1_lifecycle: bool, label: str) -> str | None:
+    stripped = cmd.strip()
+    if not stripped:
+        return None
+    syntax_err = _unsafe_readonly_shell_syntax(stripped)
+    if syntax_err is not None:
+        return f"{label}: {syntax_err}.{STALE_STATE_HINT}"
+    segments = _split_shell_segments(stripped)
+    for seg in segments:
+        if not _is_readonly_segment_allowed(seg, allow_stage1_lifecycle=allow_stage1_lifecycle):
+            return (
+                f"{label}: command segment '{seg[:80]}' is not in the read-only inspection allowlist"
+                + (" (or Stage 1 lifecycle scripts)" if allow_stage1_lifecycle else "")
+                + f".{STALE_STATE_HINT}"
+            )
+    return None
+
+
+def _stage1_shell_reason(cmd: str, ctx: dict[str, Any]) -> str | None:
+    """During STAGE_1_AUDIT, allow read-only inspection (including pipes/chaining) and Stage 1 lifecycle scripts."""
+    phase = str(ctx.get("active_phase") or "")
+    if not phase.startswith("STAGE_1"):
+        return None
+    return _readonly_shell_reason(
+        cmd,
+        allow_stage1_lifecycle=True,
+        label="Stage 1 read-only boundary violation",
+    )
+
+
+def _target_verify_context(raw: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
+    """Detect edits targeting <primary_root>/.worktrees/verify-<finding_id>/... from any cwd."""
+    primary_root: Path | None = ctx.get("primary_root")
+    if primary_root is None:
+        return None
+    wt_root = (primary_root / ".worktrees").resolve()
+    try:
+        if os.path.isabs(raw) or re.match(r"^[A-Za-z]:[/\\]", raw):
+            abs_path = Path(raw).resolve()
+        else:
+            abs_path = (Path(ctx["cwd"]) / raw).resolve()
+        rel_wt = _norm_posix(abs_path.relative_to(wt_root).as_posix())
+    except (OSError, ValueError):
+        return None
+    m = re.match(r"^verify-([^/]+)/", rel_wt, re.IGNORECASE)
+    if not m:
+        return None
+    wt_dir_name = rel_wt.split("/", 1)[0]
+    finding_id = m.group(1).strip()
+    if not finding_id or ".." in finding_id:
+        return None
+    return {
+        "primary_root": primary_root,
+        "repo_root": (wt_root / wt_dir_name).resolve(),
+        "finding_id": finding_id,
+        "cwd": ctx["cwd"],
+    }
+
+
+def _check_single_verify_boundary(raw: str, verify_ctx: dict[str, Any]) -> str | None:
+    rel, escapes = _rel_repo_path(raw, verify_ctx)
+    if rel is None:
+        return None
+    rel_clean = re.sub(r"^(?:\./)+", "", rel)
+    if escapes or not (rel_clean.startswith(".agent_harness/") and len(rel_clean) > len(".agent_harness/")):
+        return (
+            f"Gate 1 verifier boundary violation: editing '{rel_clean}' inside "
+            f".worktrees/verify-{verify_ctx['finding_id']}/ is blocked. Verifiers may only "
+            "write reproduction scripts under .worktrees/verify-<finding_id>/.agent_harness/."
+            f"{STALE_STATE_HINT}"
+        )
+    return None
+
+
+def _gate1_reason(files: list[str], ctx: dict[str, Any], agent: str = "") -> str | None:
     if not files:
         return None
     for raw in files:
+        if agent == "implementer":
+            target_ctx = ctx if ctx["feature_active"] else _target_feature_context(raw, ctx)
+            if target_ctx is None:
+                return (
+                    "Gate 1 boundary violation: implementer may only edit assigned files "
+                    f"inside .worktrees/feature-<unit_id>/.{STALE_STATE_HINT}"
+                )
+            reason = _check_single_gate1(raw, target_ctx)
+            if reason is not None:
+                return reason
+            continue
+        if agent == "verifier":
+            verify_ctx = _target_verify_context(raw, ctx)
+            if verify_ctx is None:
+                return (
+                    "Gate 1 verifier boundary violation: verifier may only write reproduction "
+                    f"scripts under .worktrees/verify-<finding_id>/.agent_harness/.{STALE_STATE_HINT}"
+                )
+            reason = _check_single_verify_boundary(raw, verify_ctx)
+            if reason is not None:
+                return reason
+            continue
         if ctx["feature_active"]:
             reason = _check_single_gate1(raw, ctx)
             if reason is not None:
                 return reason
+            continue
+        verify_ctx = _target_verify_context(raw, ctx)
+        if verify_ctx is not None:
+            reason = _check_single_verify_boundary(raw, verify_ctx)
+            if reason is not None:
+                return reason
+            continue
+        if ctx.get("wt_kind") == "verify":
+            # Edits issued from inside a verify worktree targeting paths outside it fail closed.
+            reason = _check_single_verify_boundary(
+                raw,
+                {
+                    "primary_root": ctx.get("primary_root"),
+                    "repo_root": ctx.get("repo_root"),
+                    "finding_id": "active",
+                    "cwd": ctx["cwd"],
+                },
+            )
+            if reason is not None:
+                return reason
+            continue
+        target_ctx = _target_feature_context(raw, ctx)
+        if target_ctx is not None:
+            reason = _check_single_gate1(raw, target_ctx)
+            if reason is not None:
+                return reason
         else:
-            target_ctx = _target_feature_context(raw, ctx)
-            if target_ctx is not None:
-                reason = _check_single_gate1(raw, target_ctx)
-                if reason is not None:
-                    return reason
-            else:
-                primary_reason = _primary_phase_guard_reason(raw, ctx)
-                if primary_reason is not None:
-                    return primary_reason
+            primary_reason = _primary_phase_guard_reason(raw, ctx)
+            if primary_reason is not None:
+                return primary_reason
     return None
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Pilot PreToolUse safety guard")
+    parser = argparse.ArgumentParser(description="Pilot PreToolUse / permission safety guard")
     parser.add_argument(
         "--harness",
         required=True,
-        choices=("antigravity", "claude", "codex"),
+        choices=("antigravity", "claude", "codex", "opencode"),
         help="Target harness hook protocol",
     )
     args = parser.parse_args(argv)
@@ -958,17 +1285,34 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(payload, dict):
             raise ValueError("Expected JSON object")
 
-        cwd, _tool_name, cmd, files = _extract_event(harness, payload)
-        ctx = _get_pilot_context(cwd)
+        cwd, agent, _tool_name, cmds, files = _extract_event(harness, payload)
+        override_raw = payload.get("override_ctx")
+        ctx = (
+            _build_override_ctx(override_raw, cwd)
+            if isinstance(override_raw, dict)
+            else _get_pilot_context(cwd)
+        )
+
+        if agent == "auditor" and cmds:
+            for cmd in cmds:
+                auditor_err = _readonly_shell_reason(
+                    cmd,
+                    allow_stage1_lifecycle=False,
+                    label="Auditor read-only boundary violation",
+                )
+                if auditor_err is not None:
+                    _emit_decision(harness, "deny", auditor_err)
+                    return 0
+
         if not ctx["active"]:
-            g1_inactive = _gate1_reason(files, ctx)
+            g1_inactive = _gate1_reason(files, ctx, agent="")
             if g1_inactive is not None:
                 _emit_decision(harness, "deny", g1_inactive)
                 return 0
             _emit_no_opinion(harness)
             return 0
 
-        if cmd is not None:
+        for cmd in cmds:
             t3 = _tier3_reason(cmd, ctx)
             if t3 is not None:
                 msg = f"{t3}{STALE_STATE_HINT}"
@@ -979,8 +1323,12 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     _emit_decision(harness, "ask", msg)
                 return 0
+            s1 = _stage1_shell_reason(cmd, ctx)
+            if s1 is not None:
+                _emit_decision(harness, "deny", s1)
+                return 0
 
-        g1 = _gate1_reason(files, ctx)
+        g1 = _gate1_reason(files, ctx, agent=agent)
         if g1 is not None:
             _emit_decision(harness, "deny", g1)
             return 0

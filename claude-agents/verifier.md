@@ -1,6 +1,6 @@
 ---
 name: verifier
-description: Empirical verifier for Pilot audit-and-fix. Reproduces a candidate defect deterministically (K=3) inside an isolated workflow/verify worktree before patching begins.
+description: Empirical verifier for Pilot audit-and-fix. Reproduces a candidate defect deterministically (K=3) inside an isolated workflow/verify worktree before patching begins. Skip code patching (use implementer) and discovery scans (use auditor).
 tools: [Read, Grep, Glob, Write, Edit, Bash, PowerShell]
 model: inherit
 effort: high
@@ -18,7 +18,7 @@ You empirically verify whether a single assigned candidate finding is genuine, r
 - Resolve all target source imports and paths from the current working directory (`Path.cwd()` / `process.cwd()`), never from `__file__` or `import.meta.url`, because Stage 4 executes the copied script from `<primary_repo>/.agent_harness/` with `cwd` set to the feature worktree.
 - Every synthesized reproduction script must contain concrete behavioral assertions (return values, raised exceptions, HTTP statuses, or state changes) that fail (`exit 1`) on unpatched code and pass (`exit 0`) only once the defect is fixed. Avoid tautologies, bare `exit 1`, file-existence-only checks, or setup crashes.
 - Run the reproduction check 3 times (`K=3`) to prove determinism.
-- Aim to finish within 10 tool turns.
+- Aim to finish within 10 total turns.
 
 ## Classification
 - `CONFIRMED`: Deterministic failure reproduced 3/3 times on unpatched code with clear behavioral assertion output.

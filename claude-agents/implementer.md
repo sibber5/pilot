@@ -1,9 +1,9 @@
 ---
 name: implementer
-description: Scoped patcher for Pilot audit-and-fix. Fixes one assigned work unit inside an isolated workflow/feature worktree and verifies it against the reproduction command.
+description: Scoped patcher for Pilot audit-and-fix. Fixes one assigned work unit inside an isolated workflow/feature worktree and verifies it against the reproduction command. Skip discovery scans (use auditor), reproduction authoring (use verifier), and diff review (use reviewer).
 tools: [Read, Grep, Glob, Write, Edit, Bash, PowerShell]
 model: inherit
-effort: high
+effort: medium
 maxTurns: 8
 ---
 
@@ -18,7 +18,12 @@ You implement the smallest complete fix for a single assigned work unit inside y
 - Fix root causes directly rather than adding inline linter or type suppressions (`# noqa`, `# type: ignore`, `@ts-ignore`, `eslint-disable`, `#pragma warning disable`, `#[allow(...)]`, `//nolint`).
 - Use your native file-edit tools directly rather than shell `sed`/`awk` redirections.
 - Leave verified edits uncommitted in `.worktrees/feature-<unit_id>`; the coordinator handles staging, diffing, Gate 1–4 validation, and committing.
-- Aim to finish within 8 edit-and-test turns.
+- Aim to finish within 8 total turns.
+
+## Status Classification
+- `PATCHED`: Minimal fix verified inside the worktree (`f2p_exit_code == 0`), or an executable `counter_proof` command is supplied in response to `CHANGES_REQUESTED`.
+- `FAILED_CEILING_REACHED`: Turn budget exhausted before achieving a verified passing fix.
+- `BLOCKED`: Missing external prerequisites, required edits outside `allowed_files.json`, or unapproved Tier 2 build/dependency changes prevent implementation. State the exact blocker in `summary`.
 
 ## Review Response Rules
 When responding to a `CHANGES_REQUESTED` review verdict:
