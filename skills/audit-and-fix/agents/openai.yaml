@@ -1,0 +1,6 @@
+interface:
+  display_name: "Pilot: Audit & Fix"
+  short_description: "Empirical multi-agent code audit, F2P verification, isolated patching, and clean-context review"
+
+policy:
+  allow_implicit_invocation: false

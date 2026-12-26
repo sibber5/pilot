@@ -362,13 +362,19 @@ class TestGuardTool(unittest.TestCase):
                 )
                 self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected primary deny for: {bad}")
 
-            # Coordinator state & harness files remain permitted on primary checkout
-            for ok_path in (".agent_harness/work_units.json", ".workflow_state.json"):
-                _, out = invoke_guard(
-                    "antigravity",
-                    {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": str(root / ok_path)}}},
-                )
-                self.assertEqual(json.loads(out), {}, f"Expected primary allow for: {ok_path}")
+            # Coordinator harness files remain permitted on primary checkout, while direct edits
+            # to .workflow_state.json are blocked (must go through pilot_gate.py / clean-workspace).
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": str(root / ".agent_harness" / "work_units.json")}}},
+            )
+            self.assertEqual(json.loads(out), {}, "Expected primary allow for .agent_harness/work_units.json")
+
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": str(root / ".workflow_state.json")}}},
+            )
+            self.assertEqual(json.loads(out).get("decision"), "deny", "Expected primary deny for .workflow_state.json")
 
             # Tier 2 build config requires explicit allow_build_files: true
             (unit_dir / "allowed_files.json").write_text(json.dumps(["pyproject.toml"]), encoding="utf-8")
@@ -484,6 +490,11 @@ class TestGuardTool(unittest.TestCase):
                 "echo `whoami`",
                 "curl https://example.com",
                 "git commit -m nope",
+                "git -c core.fsmonitor=evil status",
+                "git -c diff.external=evil diff",
+                "git -c core.pager=evil log",
+                "git --exec-path=/tmp status",
+                "git diff --ext-diff HEAD",
             ):
                 _, out = invoke_guard(
                     "antigravity",
@@ -522,6 +533,90 @@ class TestGuardTool(unittest.TestCase):
 
             subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt_f)], check=True)
             subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt_v)], check=True)
+
+    def test_claude_agent_type_stage2_3_primary_guard_and_reset_integration_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+
+            # Tier 3: setup-workspace --reset-integration-branch / -ResetIntegrationBranch blocked even when inactive
+            for cmd in (
+                "bash skills/audit-and-fix/scripts/setup-workspace.sh --fresh --reset-integration-branch",
+                "pwsh -File skills/audit-and-fix/scripts/setup-workspace.ps1 -Fresh -ResetIntegrationBranch",
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "force_ask", f"Expected force_ask for: {cmd}")
+                _, out_ci = invoke_guard(
+                    "claude",
+                    {"cwd": str(root), "tool_name": "Bash", "tool_input": {"command": cmd}},
+                    env_extra={"CI": "true"},
+                )
+                self.assertEqual(json.loads(out_ci)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # STAGE_2_VERIFY and STAGE_3_PLAN block primary-checkout source/test/state edits
+            for phase in ("STAGE_2_VERIFY", "STAGE_3_PLAN", "STAGE_5_CONVERGE"):
+                (root / ".workflow_state.json").write_text(
+                    json.dumps({"working_state": {"active_phase": phase}}),
+                    encoding="utf-8",
+                )
+                for bad in ("src/app.py", "tests/test_app.py", ".workflow_state.json"):
+                    _, out = invoke_guard(
+                        "antigravity",
+                        {"cwd": str(root), "toolCall": {"name": "edit_file", "args": {"Path": str(root / bad)}}},
+                    )
+                    self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected deny in {phase} for {bad}")
+
+            # Claude Code agent_type normalization ("pilot:implementer", "pilot:verifier", "pilot:auditor", "pilot:reviewer")
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_4_IMPLEMENT"}}),
+                encoding="utf-8",
+            )
+            _, out = invoke_guard(
+                "claude",
+                {
+                    "cwd": str(root),
+                    "agent_type": "pilot:implementer",
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(root / ".agent_harness" / "reproduce_F1.py")},
+                },
+            )
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            _, out = invoke_guard(
+                "claude",
+                {
+                    "cwd": str(root),
+                    "agent_type": "pilot:verifier",
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(root / "src" / "app.py")},
+                },
+            )
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            _, out = invoke_guard(
+                "claude",
+                {
+                    "cwd": str(root),
+                    "agent_type": "pilot:reviewer",
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(root / ".agent_harness" / "notes.txt")},
+                },
+            )
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # git -C <dir> diff remains allowed in STAGE_1_AUDIT while git -c is blocked
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_1_AUDIT"}}),
+                encoding="utf-8",
+            )
+            _, out = invoke_guard(
+                "antigravity",
+                {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": f'git -C "{root}" diff HEAD'}}},
+            )
+            self.assertEqual(json.loads(out), {})
 
 
 if __name__ == "__main__":

@@ -74,9 +74,12 @@ SENSITIVE_ENV_RE = re.compile(
 SUPPRESSION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("noqa", re.compile(r"#\s*noqa\b", re.IGNORECASE)),
     ("type-ignore", re.compile(r"#\s*type:\s*ignore\b", re.IGNORECASE)),
+    ("pyright-ignore", re.compile(r"#\s*pyright:\s*ignore\b", re.IGNORECASE)),
     ("ts-ignore", re.compile(r"@ts-ignore\b")),
     ("ts-expect-error", re.compile(r"@ts-expect-error\b")),
+    ("ts-nocheck", re.compile(r"@ts-nocheck\b")),
     ("eslint-disable", re.compile(r"eslint-disable\b")),
+    ("biome-ignore", re.compile(r"(?://|/\*)\s*biome-ignore\b")),
     ("pragma-warning-disable", re.compile(r"#pragma\s+warning\s+disable\b", re.IGNORECASE)),
     ("suppress-message", re.compile(r"\[\s*SuppressMessage\b")),
     ("rust-allow", re.compile(r"#\[\s*allow\s*\(")),
@@ -345,31 +348,103 @@ def cmd_partition_units(args: argparse.Namespace) -> int:
         if not sym_set:
             violations.append(f"{uid}: target_symbols cannot be empty strings.")
             continue
+        deps_raw = unit.get("depends_on")
+        deps: list[str] = []
+        if deps_raw is not None:
+            if not isinstance(deps_raw, list) or not all(isinstance(d, str) for d in deps_raw):
+                violations.append(f"{uid}: depends_on must be an array of unit_id strings.")
+                continue
+            bad_dep = False
+            for d in deps_raw:
+                d_clean = d.strip()
+                if not _is_safe_id(d_clean):
+                    violations.append(f"{uid}: invalid depends_on unit_id {d!r}.")
+                    bad_dep = True
+                    break
+                if d_clean == uid:
+                    violations.append(f"{uid}: depends_on cannot reference itself.")
+                    bad_dep = True
+                    break
+                if d_clean not in deps:
+                    deps.append(d_clean)
+            if bad_dep:
+                continue
         locks = file_set | {f"sym:{s}" for s in sym_set}
-        normalized.append({"unit_id": uid, "locks": locks, "target_files": sorted(file_set), "target_symbols": sorted(sym_set)})
+        normalized.append({
+            "unit_id": uid,
+            "locks": locks,
+            "target_files": sorted(file_set),
+            "target_symbols": sorted(sym_set),
+            "depends_on": deps,
+        })
+
+    # Validate unique unit_ids and dependency references
+    by_id: dict[str, dict[str, Any]] = {}
+    for entry in normalized:
+        uid = entry["unit_id"]
+        if uid in by_id:
+            violations.append(f"Duplicate unit_id: {uid!r}.")
+        else:
+            by_id[uid] = entry
+    for entry in normalized:
+        for dep in entry["depends_on"]:
+            if dep not in by_id:
+                violations.append(f"{entry['unit_id']}: depends_on references unknown unit_id {dep!r}.")
 
     if violations:
         return _emit({"status": "INVALID_WORK_UNITS", "violations": violations}, 1)
 
-    # Greedy stage coloring so no two units in the same stage share file or symbol locks
-    stages: list[dict[str, Any]] = []
+    # Topological sort (Kahn's algorithm preserving input order) to honor depends_on edges and detect cycles
+    in_degree: dict[str, int] = {e["unit_id"]: len(e["depends_on"]) for e in normalized}
+    children: dict[str, list[str]] = {e["unit_id"]: [] for e in normalized}
     for entry in normalized:
-        placed = False
-        for stage in stages:
-            if stage["used_locks"].isdisjoint(entry["locks"]):
-                stage["unit_ids"].append(entry["unit_id"])
-                stage["used_locks"].update(entry["locks"])
-                placed = True
-                break
-        if not placed:
-            stages.append({"unit_ids": [entry["unit_id"]], "used_locks": set(entry["locks"])})
+        for dep in entry["depends_on"]:
+            children[dep].append(entry["unit_id"])
+    ready = [e["unit_id"] for e in normalized if in_degree[e["unit_id"]] == 0]
+    topo_order: list[dict[str, Any]] = []
+    while ready:
+        uid = ready.pop(0)
+        topo_order.append(by_id[uid])
+        for child in children[uid]:
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                ready.append(child)
+    if len(topo_order) != len(normalized):
+        cyclic = sorted(uid for uid, deg in in_degree.items() if deg > 0)
+        return _emit(
+            {
+                "status": "INVALID_WORK_UNITS",
+                "violations": [f"Dependency cycle detected among units: {', '.join(cyclic)}."],
+            },
+            1,
+        )
 
+    # Stage assignment: honor min_stage from depends_on AND disjoint file/symbol locks within each stage
+    stages: list[dict[str, Any]] = []
+    unit_stage: dict[str, int] = {}
+    for entry in topo_order:
+        min_stage = max((unit_stage[d] + 1 for d in entry["depends_on"]), default=0)
+        placed_idx: int | None = None
+        for idx in range(min_stage, len(stages)):
+            if stages[idx]["used_locks"].isdisjoint(entry["locks"]):
+                stages[idx]["unit_ids"].append(entry["unit_id"])
+                stages[idx]["used_locks"].update(entry["locks"])
+                placed_idx = idx
+                break
+        if placed_idx is None:
+            while len(stages) < min_stage:
+                stages.append({"unit_ids": [], "used_locks": set()})
+            stages.append({"unit_ids": [entry["unit_id"]], "used_locks": set(entry["locks"])})
+            placed_idx = len(stages) - 1
+        unit_stage[entry["unit_id"]] = placed_idx
+
+    non_empty_stages = [s["unit_ids"] for s in stages if s["unit_ids"]]
     return _emit(
         {
             "status": "OK",
             "total_units": len(normalized),
-            "stage_count": len(stages),
-            "stages": [s["unit_ids"] for s in stages],
+            "stage_count": len(non_empty_stages),
+            "stages": non_empty_stages,
         }
     )
 
@@ -704,19 +779,86 @@ def cmd_run_test_cmd(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo_dir).resolve()
     if not repo_dir.is_dir():
         return _emit({"status": "ERROR", "message": f"repo-dir does not exist: {repo_dir}"}, 2)
+    repeat = getattr(args, "repeat", 1)
+    expect_fail = bool(getattr(args, "expect_fail", False))
+    if repeat < 1:
+        return _emit({"status": "ERROR", "message": "--repeat must be >= 1"}, 2)
     blocked = _check_cmd_for_tier3(args.cmd, repo_dir)
     if blocked is not None:
         return _emit({"status": "TIER3_COMMAND_BLOCKED", "message": blocked}, 2)
-    result = _execute_command_guarded(
-        args.cmd, repo_dir, args.timeout, args.save_log, getattr(args, "pass_env", None)
+    if repeat == 1 and not expect_fail:
+        result = _execute_command_guarded(
+            args.cmd, repo_dir, args.timeout, args.save_log, getattr(args, "pass_env", None)
+        )
+        if result["status"] == "TEST_TIMEOUT_EXCEEDED":
+            return _emit(result, 2)
+        return _emit(result, 0 if result["exit_code"] == 0 else 1)
+
+    runs_attempted = 0
+    runs_failed = 0
+    runs_passed = 0
+    exit_codes: list[int] = []
+    last_result: dict[str, Any] = {}
+    for _ in range(repeat):
+        runs_attempted += 1
+        res = _execute_command_guarded(
+            args.cmd, repo_dir, args.timeout, args.save_log, getattr(args, "pass_env", None)
+        )
+        last_result = res
+        if res["status"] == "TEST_TIMEOUT_EXCEEDED":
+            return _emit(
+                {
+                    **res,
+                    "runs_attempted": runs_attempted,
+                    "runs_failed": runs_failed,
+                    "runs_passed": runs_passed,
+                    "exit_codes": exit_codes,
+                },
+                2,
+            )
+        rc = int(res["exit_code"])
+        exit_codes.append(rc)
+        if rc == 0:
+            runs_passed += 1
+        else:
+            runs_failed += 1
+
+    if expect_fail:
+        confirmed = runs_failed == runs_attempted
+        return _emit(
+            {
+                "status": "CONFIRMED_FAIL" if confirmed else "NON_DETERMINISTIC_OR_PASSED",
+                "runs_attempted": runs_attempted,
+                "runs_failed": runs_failed,
+                "runs_passed": runs_passed,
+                "exit_codes": exit_codes,
+                "exit_code": last_result.get("exit_code"),
+                "duration_sec": last_result.get("duration_sec"),
+                "output_tail": last_result.get("output_tail", ""),
+            },
+            0 if confirmed else 1,
+        )
+
+    all_passed = runs_passed == runs_attempted
+    return _emit(
+        {
+            "status": "PASSED" if all_passed else "FAILED",
+            "runs_attempted": runs_attempted,
+            "runs_failed": runs_failed,
+            "runs_passed": runs_passed,
+            "exit_codes": exit_codes,
+            "exit_code": last_result.get("exit_code"),
+            "duration_sec": last_result.get("duration_sec"),
+            "output_tail": last_result.get("output_tail", ""),
+        },
+        0 if all_passed else 1,
     )
-    if result["status"] == "TEST_TIMEOUT_EXCEEDED":
-        return _emit(result, 2)
-    return _emit(result, 0 if result["exit_code"] == 0 else 1)
 
 
 def _detect_framework(log_text: str) -> str:
-    if re.search(r"^FAILED\s+\S+::\S+", log_text, re.MULTILINE) or "pytest" in log_text.lower():
+    # Check structural failure-line signatures across all supported runners BEFORE loose
+    # substring heuristics so a unittest/go/node log mentioning "pytest" is never misclassified.
+    if re.search(r"^FAILED\s+\S+::\S+", log_text, re.MULTILINE):
         return "pytest"
     if re.search(r"^(?:FAIL|ERROR):\s+\S+\s+\(", log_text, re.MULTILINE):
         return "unittest"
@@ -730,6 +872,8 @@ def _detect_framework(log_text: str) -> str:
         return "node"
     if re.search(r"^\s*(?:FAIL|×|✕)\s+\S+", log_text, re.MULTILINE):
         return "jest"
+    if "pytest" in log_text.lower():
+        return "pytest"
     return "unknown"
 
 
@@ -822,7 +966,7 @@ def cmd_delta_test_gate(args: argparse.Namespace) -> int:
     if args.record_baseline:
         out_path = Path(args.record_baseline)
         if not out_path.is_absolute():
-            out_path = repo_dir / out_path
+            out_path = Path.cwd() / out_path
         payload = {
             "framework": fw,
             "exit_code": exit_code,
@@ -1106,23 +1250,164 @@ def cmd_diff_hash(args: argparse.Namespace) -> int:
     return _emit(result, 0)
 
 
-def cmd_tombstone_hash(args: argparse.Namespace) -> int:
-    norm_file, _ = _norm_rel(args.file)
-    norm_symbol = args.symbol.strip()
-    norm_cat = args.category.strip().lower()
-    if args.ast_kind:
-        kind = args.ast_kind.strip().lower()
+def _tombstone_signature(file_path: str, symbol: str, category: str, ast_kind: str | None = None) -> tuple[str, str]:
+    norm_file, _ = _norm_rel(file_path)
+    norm_symbol = symbol.strip()
+    norm_cat = category.strip().lower()
+    if ast_kind:
+        kind = ast_kind.strip().lower()
         preimage = f"v2\x00{norm_file}\x00{norm_symbol}\x00{norm_cat}\x00{kind}"
         canonical_key = f"{norm_file}::{norm_symbol}::{norm_cat}#ast_kind={kind}"
     else:
         preimage = f"{norm_file}::{norm_symbol}::{norm_cat}"
         canonical_key = preimage
+    return canonical_key, _sha256_text(preimage)
+
+
+def cmd_tombstone_hash(args: argparse.Namespace) -> int:
+    canonical_key, sig_hash = _tombstone_signature(args.file, args.symbol, args.category, args.ast_kind)
     return _emit(
         {
             "canonical_key": canonical_key,
-            "signature_hash": _sha256_text(preimage),
+            "signature_hash": sig_hash,
             "ast_kind": args.ast_kind.strip() if args.ast_kind else None,
         }
+    )
+
+
+def cmd_merge_audits(args: argparse.Namespace) -> int:
+    """Validate, deduplicate, and filter Stage 1 AuditorReport files against tombstones and known findings."""
+    tombstone_hashes: set[str] = set()
+    tombstone_keys: set[str] = set()
+    known_ids: set[str] = set()
+
+    if args.state_file:
+        sp = Path(args.state_file)
+        if not sp.is_file():
+            return _emit({"status": "ERROR", "message": f"State file not found: {sp}"}, 2)
+        try:
+            state = _ensure_v2_state(json.loads(sp.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            return _emit({"status": "ERROR", "message": f"Failed to read state file: {exc}"}, 2)
+        ep = state.get("episodic_memory") or {}
+        for tomb in ep.get("unverified_tombstones") or []:
+            if isinstance(tomb, dict):
+                sh = str(tomb.get("signature_hash") or "").strip().lower()
+                ck = str(tomb.get("canonical_key") or "").strip()
+                if sh:
+                    tombstone_hashes.add(sh)
+                if ck:
+                    tombstone_keys.add(ck)
+        for rf in ep.get("resolved_findings") or []:
+            if isinstance(rf, dict) and rf.get("finding_id"):
+                known_ids.add(str(rf["finding_id"]).strip())
+            elif isinstance(rf, str) and rf.strip():
+                known_ids.add(rf.strip())
+        for exh in ep.get("exhausted_implementation_findings") or []:
+            if isinstance(exh, str) and exh.strip():
+                known_ids.add(exh.strip())
+
+    sev_rank = {"high": 3, "medium": 2, "low": 1}
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    dropped_tombstones = 0
+    dropped_duplicates = 0
+    dropped_known = 0
+    invalid_reports: list[dict[str, Any]] = []
+
+    for rep_path in args.reports:
+        rc, vr = _call_gate_json(
+            cmd_validate_report,
+            argparse.Namespace(kind="auditor", file=rep_path),
+        )
+        if rc != 0:
+            invalid_reports.append({"file": rep_path, "errors": vr.get("errors", [])})
+            continue
+        data = json.loads(Path(rep_path).read_text(encoding="utf-8"))
+        for finding in data.get("findings") or []:
+            fid = str(finding["finding_id"]).strip()
+            if fid in known_ids:
+                dropped_known += 1
+                continue
+            fp = str(finding["file_path"])
+            sym = str(finding["symbol_name"])
+            cat = str(finding["category"])
+            ast_kind = finding.get("ast_kind")
+            base_key, base_hash = _tombstone_signature(fp, sym, cat, None)
+            kind_key, kind_hash = _tombstone_signature(fp, sym, cat, ast_kind) if ast_kind else (base_key, base_hash)
+            if (
+                base_hash in tombstone_hashes
+                or kind_hash in tombstone_hashes
+                or base_key in tombstone_keys
+                or kind_key in tombstone_keys
+            ):
+                dropped_tombstones += 1
+                continue
+            norm_fp, _ = _norm_rel(fp)
+            dedupe_key = (norm_fp, sym.strip(), cat.strip().lower())
+            if dedupe_key in merged:
+                dropped_duplicates += 1
+                if sev_rank.get(finding["severity"], 0) > sev_rank.get(merged[dedupe_key]["severity"], 0):
+                    merged[dedupe_key] = finding
+            else:
+                merged[dedupe_key] = finding
+
+    if invalid_reports:
+        return _emit({"status": "INVALID_REPORT", "invalid_reports": invalid_reports}, 1)
+
+    candidates = sorted(
+        merged.values(),
+        key=lambda f: (-sev_rank.get(f["severity"], 0), f["file_path"], f["symbol_name"], f["finding_id"]),
+    )
+    return _emit(
+        {
+            "status": "OK",
+            "candidate_count": len(candidates),
+            "candidates": candidates,
+            "dropped_tombstones": dropped_tombstones,
+            "dropped_duplicates": dropped_duplicates,
+            "dropped_known": dropped_known,
+        },
+        0,
+    )
+
+
+def cmd_check_verify_worktree(args: argparse.Namespace) -> int:
+    """Verify Stage 2 worktree left tracked files unmodified while ignoring harmless test caches."""
+    worktree = Path(args.worktree).resolve()
+    if not worktree.is_dir():
+        return _emit({"status": "ERROR", "message": f"worktree does not exist: {worktree}"}, 2)
+    proc = subprocess.run(
+        ["git", "-C", str(worktree), "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        return _emit({"status": "ERROR", "message": proc.stderr.strip() or "git status failed"}, 2)
+
+    dirty_entries: list[str] = []
+    ignored_caches: list[str] = []
+    for ln in proc.stdout.splitlines():
+        if not ln.strip():
+            continue
+        status_code = ln[:2]
+        rel = ln[3:].strip().strip('"').replace("\\", "/").rstrip("/")
+        if status_code == "??" and rel and _is_excluded_untracked(rel):
+            ignored_caches.append(rel)
+            continue
+        dirty_entries.append(ln)
+
+    passed = len(dirty_entries) == 0
+    return _emit(
+        {
+            "status": "CLEAN" if passed else "VERIFY_WORKTREE_DIRTY",
+            "passed": passed,
+            "dirty_entries": dirty_entries,
+            "ignored_cache_entries": ignored_caches,
+        },
+        0 if passed else 1,
     )
 
 
@@ -1726,6 +2011,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     diff_file = harness_dir / f"{args.unit_id}.diff"
     f2p_log = harness_dir / f"{args.unit_id}_f2p.log"
     p2p_log = harness_dir / f"{args.unit_id}_p2p.log"
+    cp_log = harness_dir / f"{args.unit_id}_cp.log"
     review_xml = harness_dir / f"{args.unit_id}_review.xml"
     _atomic_write_text(diff_file, diff_text)
 
@@ -1752,39 +2038,86 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     if rc != 0:
         return _emit({"status": "FAILED", "failed_gate": "harness-integrity", "details": hi}, rc)
 
-    rc, f2p = _call_gate_json(
-        cmd_run_test_cmd,
-        argparse.Namespace(
-            cmd=args.f2p_cmd,
-            repo_dir=str(worktree),
-            timeout=args.timeout,
-            save_log=str(f2p_log),
-            pass_env=getattr(args, "pass_env", None),
-        ),
-    )
-    if rc != 0:
-        return _emit({"status": "FAILED", "failed_gate": "f2p", "details": f2p}, rc)
+    counter_proof_cmd = getattr(args, "counter_proof_cmd", None)
+    ran_cp = False
+    if counter_proof_cmd:
+        ran_cp = True
+        rc, cp_res = _call_gate_json(
+            cmd_run_test_cmd,
+            argparse.Namespace(
+                cmd=counter_proof_cmd,
+                repo_dir=str(worktree),
+                timeout=args.timeout,
+                save_log=str(cp_log),
+                pass_env=getattr(args, "pass_env", None),
+                repeat=1,
+                expect_fail=False,
+            ),
+        )
+        if rc != 0:
+            return _emit({"status": "FAILED", "failed_gate": "counter-proof", "details": cp_res}, rc)
+        # Re-verify diff and primary cleanliness after executing counter-proof command
+        dirty_after_cp = _check_primary_repo_clean(worktree)
+        if dirty_after_cp:
+            return _emit(
+                {
+                    "status": "FAILED",
+                    "failed_gate": "primary-repo-clean",
+                    "details": {
+                        "message": "Primary checkout was modified while running counter-proof command.",
+                        "dirty_entries": dirty_after_cp,
+                    },
+                },
+                1,
+            )
+        post_cp_diff, post_cp_err = _collect_worktree_diff(worktree, args.base_ref)
+        if post_cp_diff is None or post_cp_diff != diff_text:
+            return _emit(
+                {
+                    "status": "FAILED",
+                    "failed_gate": "counter-proof-mutated-worktree",
+                    "details": {"message": post_cp_err or "Worktree diff changed while running counter-proof command."},
+                },
+                1,
+            )
+
+    if not ran_cp or not f2p_log.is_file():
+        rc, f2p = _call_gate_json(
+            cmd_run_test_cmd,
+            argparse.Namespace(
+                cmd=args.f2p_cmd,
+                repo_dir=str(worktree),
+                timeout=args.timeout,
+                save_log=str(f2p_log),
+                pass_env=getattr(args, "pass_env", None),
+                repeat=1,
+                expect_fail=False,
+            ),
+        )
+        if rc != 0:
+            return _emit({"status": "FAILED", "failed_gate": "f2p", "details": f2p}, rc)
 
     ran_p2p = False
     if args.p2p_cmd:
         ran_p2p = True
-        rc, p2p = _call_gate_json(
-            cmd_delta_test_gate,
-            argparse.Namespace(
-                repo_dir=str(worktree),
-                record_baseline=None,
-                baseline_failures=args.baseline_failures,
-                cmd=args.p2p_cmd,
-                current_test_log=None,
-                timeout=args.timeout,
-                test_framework=args.test_framework,
-                exit_code=None,
-                save_log=str(p2p_log),
-                pass_env=getattr(args, "pass_env", None),
-            ),
-        )
-        if rc != 0:
-            return _emit({"status": "FAILED", "failed_gate": "delta-test-gate", "details": p2p}, rc)
+        if not ran_cp or not p2p_log.is_file():
+            rc, p2p = _call_gate_json(
+                cmd_delta_test_gate,
+                argparse.Namespace(
+                    repo_dir=str(worktree),
+                    record_baseline=None,
+                    baseline_failures=args.baseline_failures,
+                    cmd=args.p2p_cmd,
+                    current_test_log=None,
+                    timeout=args.timeout,
+                    test_framework=args.test_framework,
+                    exit_code=None,
+                    save_log=str(p2p_log),
+                    pass_env=getattr(args, "pass_env", None),
+                ),
+            )
+            if rc != 0:
+                return _emit({"status": "FAILED", "failed_gate": "delta-test-gate", "details": p2p}, rc)
 
     rc, sup = _call_gate_json(
         cmd_check_suppressions,
@@ -1810,7 +2143,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
             diff_file=str(diff_file),
             f2p_log=str(f2p_log),
             p2p_log=str(p2p_log) if ran_p2p else None,
-            counter_proof_log=None,
+            counter_proof_log=str(cp_log) if ran_cp else None,
             out=str(review_xml),
             max_log_chars=32_000,
         ),
@@ -1825,6 +2158,8 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     }
     if ran_p2p:
         artifacts["p2p_log"] = str(p2p_log)
+    if ran_cp:
+        artifacts["counter_proof_log"] = str(cp_log)
 
     return _emit(
         {
@@ -1833,6 +2168,102 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
             "finding_id": args.finding_id,
             "touched_files": cb.get("touched_files", []),
             "artifacts": artifacts,
+        },
+        0,
+    )
+
+
+def cmd_commit_unit(args: argparse.Namespace) -> int:
+    """Deterministically verify Gate 1 boundaries, stage ONLY validated touched_files, and commit."""
+    if not _is_safe_id(args.unit_id):
+        return _emit({"status": "ERROR", "message": f"Invalid --unit-id: {args.unit_id!r}"}, 2)
+    worktree = Path(args.worktree).resolve()
+    msg_file = Path(args.msg_file).resolve()
+    if not worktree.is_dir():
+        return _emit({"status": "ERROR", "message": f"worktree does not exist: {worktree}"}, 2)
+    if not msg_file.is_file():
+        return _emit({"status": "ERROR", "message": f"msg-file does not exist: {msg_file}"}, 2)
+
+    dirty_primary = _check_primary_repo_clean(worktree)
+    if dirty_primary:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "primary-repo-clean",
+                "details": {"dirty_entries": dirty_primary},
+            },
+            1,
+        )
+
+    diff_text, diff_err = _collect_worktree_diff(worktree, args.base_ref)
+    if diff_text is None:
+        return _emit({"status": "ERROR", "message": diff_err or "git diff failed"}, 2)
+
+    fd, tmp_diff = tempfile.mkstemp(prefix=".pilot_commit_diff_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(diff_text)
+        rc, cb = _call_gate_json(
+            cmd_check_boundary,
+            argparse.Namespace(
+                diff_file=tmp_diff,
+                allowed_files=args.allowed_files,
+                allow_build_files=args.allow_build_files,
+                allow_harness_files=False,
+            ),
+        )
+    finally:
+        try:
+            os.unlink(tmp_diff)
+        except OSError:
+            pass
+
+    if rc != 0:
+        return _emit({"status": "FAILED", "failed_gate": "check-boundary", "details": cb}, rc)
+
+    touched = [p for p in (cb.get("touched_files") or []) if isinstance(p, str) and p.strip()]
+    if not touched:
+        return _emit({"status": "ERROR", "message": "No validated touched_files to commit."}, 1)
+
+    add_proc = subprocess.run(
+        ["git", "-C", str(worktree), "add", "--", *touched],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if add_proc.returncode != 0:
+        return _emit({"status": "ERROR", "message": add_proc.stderr.strip() or "git add failed"}, 2)
+
+    commit_proc = subprocess.run(
+        ["git", "-C", str(worktree), "commit", "-F", str(msg_file)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if commit_proc.returncode != 0:
+        return _emit(
+            {"status": "ERROR", "message": (commit_proc.stderr or commit_proc.stdout).strip() or "git commit failed"},
+            2,
+        )
+
+    sha_proc = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    commit_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
+    return _emit(
+        {
+            "status": "COMMITTED",
+            "unit_id": args.unit_id,
+            "commit_sha": commit_sha,
+            "committed_files": touched,
         },
         0,
     )
@@ -2079,8 +2510,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--repo-dir", required=True)
     p_rt.add_argument("--timeout", type=int, default=120)
     p_rt.add_argument("--save-log", default=None)
+    p_rt.add_argument("--repeat", type=int, default=1, help="Number of times to execute the command (e.g., 3 for K=3 F2P proof)")
+    p_rt.add_argument("--expect-fail", action="store_true", help="Return 0 only when all --repeat runs exit non-zero")
     p_rt.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child process")
     p_rt.set_defaults(func=cmd_run_test_cmd)
+
+    p_cvw = sub.add_parser("check-verify-worktree", help="Stage 2: Verify worktree has no source edits (ignoring test caches)")
+    p_cvw.add_argument("--worktree", required=True)
+    p_cvw.set_defaults(func=cmd_check_verify_worktree)
+
+    p_ma = sub.add_parser("merge-audits", help="Stage 1: Validate, deduplicate, and tombstone-filter AuditorReport JSON files")
+    p_ma.add_argument("--state-file", default=None, help="Optional .workflow_state.json for tombstone/known-finding filtering")
+    p_ma.add_argument("--reports", nargs="+", required=True, help="Paths to AuditorReport JSON files")
+    p_ma.set_defaults(func=cmd_merge_audits)
 
     p_dg = sub.add_parser("delta-test-gate", help="Gate 2: Delta regression gating")
     p_dg.add_argument("--repo-dir", required=True)
@@ -2181,8 +2623,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_vu.add_argument("--timeout", type=int, default=120)
     p_vu.add_argument("--criteria", default=None)
     p_vu.add_argument("--criteria-file", default=None)
+    p_vu.add_argument("--counter-proof-cmd", default=None, help="Run command-only counter-proof inside worktree and attach log to review packet")
     p_vu.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child processes")
     p_vu.set_defaults(func=cmd_verify_unit)
+
+    p_cu = sub.add_parser("commit-unit", help="Stage 4: Validate Gate 1 boundaries, stage ONLY touched_files, and commit")
+    p_cu.add_argument("--unit-id", required=True)
+    p_cu.add_argument("--worktree", required=True)
+    p_cu.add_argument("--base-ref", default="workflow/candidate-fixes")
+    p_cu.add_argument("--allowed-files", nargs="+", required=True)
+    p_cu.add_argument("--allow-build-files", action="store_true")
+    p_cu.add_argument("--msg-file", required=True)
+    p_cu.set_defaults(func=cmd_commit_unit)
 
     p_iu = sub.add_parser("integrate-unit", help="Stage 5 single-lane integration: fast-forward or rebase + re-verify")
     p_iu.add_argument("--unit-id", required=True)

@@ -57,25 +57,11 @@ DEFAULT_PROTECTED_BRANCHES = set(_POLICY["default_protected_branches"])
 TERMINAL_WORKFLOW_PHASES = set(_POLICY["terminal_workflow_phases"])
 DYNAMIC_PATH_CHARS_RE = re.compile(r"[$`*?\[]")
 STALE_STATE_HINT = str(_POLICY["stale_state_hint"])
-STAGE1_READONLY_GIT_SUBCMDS = {
-    "diff", "status", "log", "show", "grep", "ls-files", "ls-tree",
-    "rev-parse", "rev-list", "merge-base", "blame", "shortlog",
-    "describe", "name-rev", "cat-file", "for-each-ref", "show-ref",
-    "check-ignore", "symbolic-ref",
-}
-STAGE1_READONLY_CMDS = {
-    # POSIX / cross-platform inspection & filter utilities
-    "rg", "grep", "egrep", "fgrep", "ag", "ack", "fd", "fdfind", "find",
-    "ls", "dir", "tree", "cat", "head", "tail", "nl", "wc", "sort", "uniq",
-    "cut", "tr", "diff", "file", "stat", "pwd", "which", "where", "echo",
-    "printf", "basename", "dirname", "realpath", "readlink", "jq", "true", "false",
-    # PowerShell read-only cmdlets & aliases
-    "get-childitem", "gci", "get-content", "gc", "type", "select-string", "sls",
-    "select-object", "select", "where-object", "measure-object", "measure",
-    "sort-object", "group-object", "format-table", "ft", "format-list", "fl",
-    "out-string", "convertfrom-json", "convertto-json", "test-path",
-    "resolve-path", "get-item", "gi", "get-location", "gl", "write-output",
-}
+STAGE1_READONLY_GIT_SUBCMDS = set(_POLICY["readonly_git_subcommands"])
+STAGE1_READONLY_CMDS = set(_POLICY["readonly_shell_commands"])
+WORKER_AGENT_NAMES = {"auditor", "verifier", "implementer", "reviewer"}
+PRIMARY_GUARD_PHASE_PREFIXES = ("STAGE_1", "STAGE_2", "STAGE_3", "STAGE_4", "STAGE_5")
+UNSAFE_READONLY_GIT_GLOBAL_FLAGS = {"--config-env", "--exec-path", "--git-dir", "--work-tree"}
 ONLY_MATCHING_SHORT_O_CMDS = {"rg", "grep", "egrep", "fgrep", "ag", "ack"}
 DANGEROUS_READONLY_FLAGS = {
     "--pre", "--exec", "--execdir", "--ok", "--okdir",
@@ -301,12 +287,22 @@ def _emit_decision(harness: str, decision: str, reason: str) -> None:
         )
 
 
+def _normalize_agent_name(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    # Normalize namespaced plugin subagent IDs such as Claude Code's "pilot:implementer".
+    if ":" in text:
+        text = text.rsplit(":", 1)[-1].strip()
+    return text
+
+
 def _extract_event(
     harness: str, payload: dict[str, Any]
 ) -> tuple[str, str, str, list[str], list[str]]:
     """Return (cwd, agent, tool_name, shell_commands, target_file_paths)."""
     cwd = payload.get("cwd") or os.getcwd()
-    agent = str(payload.get("agent") or "").strip().lower()
+    agent = _normalize_agent_name(payload.get("agent") or payload.get("agent_type"))
     if harness == "opencode":
         action = str(payload.get("action") or "").strip().lower()
         resources = [str(r) for r in (payload.get("resources") or []) if r is not None]
@@ -787,10 +783,30 @@ def _check_git_segment(seg: str, ctx: dict[str, Any]) -> tuple[str | None, bool]
     return None, False
 
 
+def _reset_integration_branch_reason(cmd: str) -> str | None:
+    stripped = cmd.strip()
+    if not stripped:
+        return None
+    for seg in _split_shell_segments(stripped):
+        if re.search(r"setup-workspace\.(?:sh|ps1)", seg, re.IGNORECASE) and re.search(
+            r"(?:--reset-integration-branch|-ResetIntegrationBranch)\b", seg, re.IGNORECASE
+        ):
+            return (
+                "Tier 3 action blocked by Pilot: 'setup-workspace --reset-integration-branch' / "
+                "'-ResetIntegrationBranch' force-resets 'workflow/candidate-fixes' to HEAD, "
+                "discarding unmerged commits, and requires explicit human approval."
+            )
+    return None
+
+
 def _tier3_reason(cmd: str, ctx: dict[str, Any]) -> str | None:
     stripped = cmd.strip()
     if not stripped:
         return None
+
+    reset_int_reason = _reset_integration_branch_reason(stripped)
+    if reset_int_reason is not None:
+        return reset_int_reason
 
     segments = _split_shell_segments(stripped)
     switched_to_default = False
@@ -972,11 +988,11 @@ def _target_feature_context(raw: str, ctx: dict[str, Any]) -> dict[str, Any] | N
 
 
 def _primary_phase_guard_reason(raw: str, ctx: dict[str, Any]) -> str | None:
-    """During STAGE_1/STAGE_4, keep primary-checkout edits restricted to Pilot state/harness files."""
+    """During active Pilot stages (STAGE_1..STAGE_5), restrict primary-checkout file edits."""
     if not ctx.get("active") or ctx.get("feature_active") or ctx.get("wt_kind") == "verify":
         return None
     phase = str(ctx.get("active_phase") or "")
-    if not phase.startswith(("STAGE_1", "STAGE_4")):
+    if not phase.startswith(PRIMARY_GUARD_PHASE_PREFIXES):
         return None
     primary_root: Path | None = ctx.get("primary_root")
     if primary_root is None:
@@ -990,15 +1006,18 @@ def _primary_phase_guard_reason(raw: str, ctx: dict[str, Any]) -> str | None:
     except (OSError, ValueError):
         return None
     rel_clean = re.sub(r"^(?:\./)+", "", rel)
-    if (
-        rel_clean == ".agent_harness"
-        or rel_clean.startswith(".agent_harness/")
-        or rel_clean == ".workflow_state.json"
-    ):
+    if rel_clean == ".workflow_state.json":
+        return (
+            "Gate 1 state-integrity violation: direct file edits to '.workflow_state.json' "
+            f"are blocked during {phase}. Use 'pilot_gate.py update-state' or "
+            f"'clean-workspace --finalize' instead.{STALE_STATE_HINT}"
+        )
+    if rel_clean == ".agent_harness" or rel_clean.startswith(".agent_harness/"):
         return None
     return (
         f"Gate 1 boundary violation: editing primary-checkout path '{rel_clean}' is blocked "
-        f"during {phase}. Implementers must target assigned files inside .worktrees/feature-<unit_id>/."
+        f"during {phase}. Target assigned files inside .worktrees/feature-<unit_id>/ (or "
+        ".worktrees/verify-<finding_id>/.agent_harness/ during Stage 2)."
         f"{STALE_STATE_HINT}"
     )
 
@@ -1085,8 +1104,32 @@ def _is_readonly_segment_allowed(seg: str, *, allow_stage1_lifecycle: bool) -> b
         return True
 
     if cmd_base == "git":
+        # Reject global config/exec overrides (e.g., git -c core.pager=..., git -c diff.external=...)
+        # before parsing the subcommand, while still permitting -C <dir> to target worktrees.
+        gi = 0
+        while gi < len(args):
+            tok = args[gi]
+            low_tok = tok.lower()
+            if tok == "-C":
+                gi += 2
+                continue
+            if tok.startswith("-C") and len(tok) > 2:
+                gi += 1
+                continue
+            if (
+                tok == "-c"
+                or tok.startswith("-c=")
+                or low_tok in UNSAFE_READONLY_GIT_GLOBAL_FLAGS
+                or low_tok.startswith(("--config-env=", "--exec-path=", "--git-dir=", "--work-tree="))
+            ):
+                return False
+            if not tok.startswith("-"):
+                break
+            gi += 1
         _, subcmd, gargs = _extract_git_dir_and_subcmd(argv)
         if subcmd in STAGE1_READONLY_GIT_SUBCMDS:
+            if any(a == "--ext-diff" for a in gargs):
+                return False
             return True
         if subcmd == "branch":
             if any(
@@ -1206,6 +1249,11 @@ def _gate1_reason(files: list[str], ctx: dict[str, Any], agent: str = "") -> str
     if not files:
         return None
     for raw in files:
+        if agent in {"auditor", "reviewer"}:
+            return (
+                f"Gate 1 read-only violation: {agent} is read-only and may not edit '{raw}'."
+                f"{STALE_STATE_HINT}"
+            )
         if agent == "implementer":
             target_ctx = ctx if ctx["feature_active"] else _target_feature_context(raw, ctx)
             if target_ctx is None:
@@ -1305,7 +1353,17 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
 
         if not ctx["active"]:
-            g1_inactive = _gate1_reason(files, ctx, agent="")
+            for cmd in cmds:
+                reset_reason = _reset_integration_branch_reason(cmd)
+                if reset_reason is not None:
+                    if harness == "codex" or _is_non_interactive():
+                        _emit_decision(harness, "deny", reset_reason)
+                    elif harness == "antigravity":
+                        _emit_decision(harness, "force_ask", reset_reason)
+                    else:
+                        _emit_decision(harness, "ask", reset_reason)
+                    return 0
+            g1_inactive = _gate1_reason(files, ctx, agent=agent if agent in WORKER_AGENT_NAMES else "")
             if g1_inactive is not None:
                 _emit_decision(harness, "deny", g1_inactive)
                 return 0

@@ -44,5 +44,22 @@
   "powershell_rm_aliases": ["remove-item", "ri", "del", "erase", "rd", "rmdir"],
   "default_protected_branches": ["main", "master"],
   "terminal_workflow_phases": ["COMPLETED", "ABORTED"],
-  "stale_state_hint": " If no Pilot workflow is active, set working_state.active_phase to COMPLETED in .workflow_state.json (or run clean-workspace --finalize from the Pilot plugin directory)."
+  "readonly_git_subcommands": [
+    "diff", "status", "log", "show", "grep", "ls-files", "ls-tree",
+    "rev-parse", "rev-list", "merge-base", "blame", "shortlog",
+    "describe", "name-rev", "cat-file", "for-each-ref", "show-ref",
+    "check-ignore", "symbolic-ref"
+  ],
+  "readonly_shell_commands": [
+    "rg", "grep", "egrep", "fgrep", "ag", "ack", "fd", "fdfind", "find",
+    "ls", "dir", "tree", "cat", "head", "tail", "nl", "wc", "sort", "uniq",
+    "cut", "tr", "diff", "file", "stat", "pwd", "which", "where", "echo",
+    "printf", "basename", "dirname", "realpath", "readlink", "jq", "true", "false",
+    "get-childitem", "gci", "get-content", "gc", "type", "select-string", "sls",
+    "select-object", "select", "where-object", "measure-object", "measure",
+    "sort-object", "group-object", "format-table", "ft", "format-list", "fl",
+    "out-string", "convertfrom-json", "convertto-json", "test-path",
+    "resolve-path", "get-item", "gi", "get-location", "gl", "write-output"
+  ],
+  "stale_state_hint": " If no Pilot workflow is active, run clean-workspace --finalize / -Finalize from the Pilot plugin directory (or manually set working_state.active_phase to COMPLETED in .workflow_state.json outside the agent)."
 }

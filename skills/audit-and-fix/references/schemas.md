@@ -111,14 +111,15 @@ All schemas avoid unsupported strict-decoding keywords (`minItems`, `maxItems`, 
 ```
 
 ## `WorkUnitsFile` (`.agent_harness/work_units.json`)
-Passed to `pilot_gate.py partition-units --units-file .agent_harness/work_units.json` (accepts either a top-level array or `{"work_units": [...]}`). Default bounds: 1–3 `target_files`, 1–5 `target_symbols` per unit (override only with explicit Tier 2 user approval via `--max-files` / `--max-symbols`).
+Passed to `pilot_gate.py partition-units --units-file .agent_harness/work_units.json` (accepts either a top-level array or `{"work_units": [...]}`). Default bounds: 1–3 `target_files`, 1–5 `target_symbols` per unit (override only with explicit Tier 2 user approval via `--max-files` / `--max-symbols`). Optional `depends_on` arrays enforce strict topological stage ordering across dependent sub-units (unknown IDs and cycles fail with `INVALID_WORK_UNITS`).
 ```json
 {
   "work_units": [
     {
       "unit_id": "U1",
       "target_files": ["src/app.py"],
-      "target_symbols": ["parse_header"]
+      "target_symbols": ["parse_header"],
+      "depends_on": []
     }
   ]
 }

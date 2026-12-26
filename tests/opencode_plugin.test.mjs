@@ -150,7 +150,11 @@ test('loadPluginAgents loads shared agents with role-appropriate OpenCode V2 per
     assert.equal(byId.auditor.steps, 15);
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'edit' && p.effect === 'deny'));
     assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === '*' && p.effect === 'deny'));
-    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git diff*' && p.effect === 'allow'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git diff *' && p.effect === 'allow'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'diff *' && p.effect === 'allow'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'jq *' && p.effect === 'allow'));
+    assert.ok(byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'git check-ignore *' && p.effect === 'allow'));
+    assert.ok(!byId.auditor.permissions?.some((p) => p.action === 'shell' && p.resource === 'rg*' && p.effect === 'allow'));
   }
   if (byId.verifier) {
     assert.equal(byId.verifier.steps, 10);
@@ -308,10 +312,11 @@ test('evaluatePermissionGuard enforces Tier 3 and Gate 1 rules when active', () 
       'deny'
     );
 
-    // Tier 3 bypass checks
+    // Tier 3 bypass checks (including setup-workspace --reset-integration-branch)
     for (const cmd of [
       'rm -rf / # .worktrees/',
       'bash skills/audit-and-fix/scripts/clean-workspace.sh --reset-root',
+      'bash skills/audit-and-fix/scripts/setup-workspace.sh --fresh --reset-integration-branch',
       'Remove-Item -Recurse -Force src',
     ]) {
       assert.equal(

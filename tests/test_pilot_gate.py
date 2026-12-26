@@ -926,6 +926,313 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(guard_proc.returncode, 0)
             self.assertEqual(json.loads(guard_proc.stdout), {})
 
+    def test_audit_review_fixes_depends_on_pytest_detection_repeat_caches_merge_and_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # F-14: Gate 3 detects pyright-ignore, ts-nocheck, and biome-ignore
+            sup_diff = root / "sup.diff"
+            sup_diff.write_text(
+                "+++ b/src/a.py\n+x = 1  # pyright: ignore[reportGeneralTypeIssues]\n"
+                "+++ b/src/b.ts\n+// @ts-nocheck\n+// biome-ignore lint/suspicious/noExplicitAny: x\n",
+                encoding="utf-8",
+            )
+            sup_res = run_gate("check-suppressions", "--diff-file", str(sup_diff))
+            self.assertEqual(sup_res.returncode, 1)
+            rules = {f["rule"] for f in json.loads(sup_res.stdout)["findings"]}
+            self.assertTrue({"pyright-ignore", "ts-nocheck", "biome-ignore"}.issubset(rules))
+
+            # F-06: partition-units honors depends_on topological ordering and rejects cycles
+            units_file = root / "units.json"
+            units_file.write_text(
+                json.dumps(
+                    {
+                        "work_units": [
+                            {"unit_id": "U_types", "target_files": ["src/types.py"], "target_symbols": ["User"]},
+                            {
+                                "unit_id": "U_handler",
+                                "target_files": ["src/handler.py"],
+                                "target_symbols": ["handle"],
+                                "depends_on": ["U_types"],
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            pu = run_gate("partition-units", "--units-file", str(units_file))
+            self.assertEqual(pu.returncode, 0, pu.stdout)
+            self.assertEqual(json.loads(pu.stdout)["stages"], [["U_types"], ["U_handler"]])
+
+            cyc_file = root / "cycle.json"
+            cyc_file.write_text(
+                json.dumps(
+                    [
+                        {"unit_id": "A", "target_files": ["a.py"], "target_symbols": ["a"], "depends_on": ["B"]},
+                        {"unit_id": "B", "target_files": ["b.py"], "target_symbols": ["b"], "depends_on": ["A"]},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            cyc = run_gate("partition-units", "--units-file", str(cyc_file))
+            self.assertEqual(cyc.returncode, 1)
+            self.assertEqual(json.loads(cyc.stdout)["status"], "INVALID_WORK_UNITS")
+
+            # F-05: unittest log containing "pytest" substring classifies as unittest, not pytest
+            ut_log = root / "ut.log"
+            ut_log.write_text(
+                "FAIL: test_pytest_compat (tests.test_a.TestA)\n"
+                "----------------------------------------------------------------------\n"
+                "AssertionError: 1 != 2\n",
+                encoding="utf-8",
+            )
+            base_out = root / "ut_base.json"
+            dg = run_gate(
+                "delta-test-gate",
+                "--repo-dir", str(root),
+                "--record-baseline", str(base_out),
+                "--current-test-log", str(ut_log),
+                "--exit-code", "1",
+                "--test-framework", "auto",
+            )
+            self.assertEqual(dg.returncode, 0, dg.stdout)
+            dg_data = json.loads(dg.stdout)
+            self.assertEqual(dg_data["framework"], "unittest")
+            self.assertEqual(dg_data["failed_tests"], ["test_pytest_compat (tests.test_a.TestA)"])
+
+            # F-10(b): run-test-cmd --repeat 3 --expect-fail confirms deterministic failure and rejects flaky runs
+            det = run_gate(
+                "run-test-cmd",
+                "--repo-dir", str(root),
+                "--cmd", f'"{sys.executable}" -c "import sys; sys.exit(1)"',
+                "--repeat", "3",
+                "--expect-fail",
+            )
+            self.assertEqual(det.returncode, 0, det.stdout)
+            self.assertEqual(json.loads(det.stdout)["status"], "CONFIRMED_FAIL")
+            self.assertEqual(json.loads(det.stdout)["runs_failed"], 3)
+
+            counter_file = root / "flaky_cnt.txt"
+            flaky_cmd = (
+                f'"{sys.executable}" -c "from pathlib import Path; import sys; '
+                f"p=Path(r'{counter_file}'); n=int(p.read_text())+1 if p.exists() else 1; "
+                f'p.write_text(str(n)); sys.exit(1 if n==1 else 0)"'
+            )
+            flaky = run_gate("run-test-cmd", "--repo-dir", str(root), "--cmd", flaky_cmd, "--repeat", "3", "--expect-fail")
+            self.assertEqual(flaky.returncode, 1)
+            self.assertEqual(json.loads(flaky.stdout)["status"], "NON_DETERMINISTIC_OR_PASSED")
+
+            # F-15: merge-audits validates, deduplicates, and filters tombstones deterministically
+            th = json.loads(
+                run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "tomb_fn", "--category", "bug").stdout
+            )
+            st_file = root / "state.json"
+            st_file.write_text(
+                json.dumps(
+                    {
+                        "state_version": "2.0.0",
+                        "episodic_memory": {
+                            "resolved_findings": [{"finding_id": "F-OLD", "commit_hash": "abc"}],
+                            "unverified_tombstones": [th],
+                            "exhausted_implementation_findings": [],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r1 = root / "a1.json"
+            r2 = root / "a2.json"
+            r1.write_text(
+                json.dumps(
+                    {
+                        "lens": "l1",
+                        "scope": ".",
+                        "findings": [
+                            {
+                                "finding_id": "F-1",
+                                "category": "bug",
+                                "severity": "medium",
+                                "file_path": "src/a.py",
+                                "symbol_name": "dup_fn",
+                                "ast_kind": None,
+                                "summary": "dup low",
+                                "evidence": "L1",
+                            },
+                            {
+                                "finding_id": "F-TOMB",
+                                "category": "bug",
+                                "severity": "high",
+                                "file_path": "src/a.py",
+                                "symbol_name": "tomb_fn",
+                                "ast_kind": None,
+                                "summary": "should drop",
+                                "evidence": "L2",
+                            },
+                            {
+                                "finding_id": "F-OLD",
+                                "category": "bug",
+                                "severity": "high",
+                                "file_path": "src/a.py",
+                                "symbol_name": "old_fn",
+                                "ast_kind": None,
+                                "summary": "resolved",
+                                "evidence": "L3",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r2.write_text(
+                json.dumps(
+                    {
+                        "lens": "l2",
+                        "scope": ".",
+                        "findings": [
+                            {
+                                "finding_id": "F-2",
+                                "category": "bug",
+                                "severity": "high",
+                                "file_path": "./src/a.py",
+                                "symbol_name": "dup_fn",
+                                "ast_kind": None,
+                                "summary": "dup high",
+                                "evidence": "L1",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ma = run_gate("merge-audits", "--state-file", str(st_file), "--reports", str(r1), str(r2))
+            self.assertEqual(ma.returncode, 0, ma.stdout)
+            ma_data = json.loads(ma.stdout)
+            self.assertEqual(ma_data["candidate_count"], 1)
+            self.assertEqual(ma_data["candidates"][0]["finding_id"], "F-2")
+            self.assertEqual(ma_data["dropped_tombstones"], 1)
+            self.assertEqual(ma_data["dropped_duplicates"], 1)
+            self.assertEqual(ma_data["dropped_known"], 1)
+
+            # F-08, F-03(b), F-07, F-10(c): check-verify-worktree, relative --record-baseline uses cwd,
+            # verify-unit --counter-proof-cmd, and commit-unit
+            repo = root / "repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(repo), "branch", "workflow/candidate-fixes", "HEAD"], check=True)
+
+            # F-08: check-verify-worktree ignores __pycache__ / .pytest_cache / .coverage, catches tracked edits
+            wt_v = repo / ".worktrees" / "verify-F1"
+            subprocess.run(
+                ["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/verify/F1", str(wt_v), "workflow/candidate-fixes"],
+                check=True,
+            )
+            (wt_v / "__pycache__").mkdir()
+            (wt_v / "__pycache__" / "app.cpython-314.pyc").write_bytes(b"pyc")
+            (wt_v / ".pytest_cache").mkdir()
+            (wt_v / ".pytest_cache" / "README.md").write_text("cache", encoding="utf-8")
+            (wt_v / ".coverage").write_text("cov", encoding="utf-8")
+            cv_ok = run_gate("check-verify-worktree", "--worktree", str(wt_v))
+            self.assertEqual(cv_ok.returncode, 0, cv_ok.stdout)
+            self.assertEqual(json.loads(cv_ok.stdout)["status"], "CLEAN")
+
+            (wt_v / "src" / "app.py").write_text("mutated\n", encoding="utf-8")
+            cv_bad = run_gate("check-verify-worktree", "--worktree", str(wt_v))
+            self.assertEqual(cv_bad.returncode, 1)
+            self.assertEqual(json.loads(cv_bad.stdout)["status"], "VERIFY_WORKTREE_DIRTY")
+
+            # F-03(b): relative --record-baseline resolves against cwd (<primary_repo>), not detached --repo-dir
+            (repo / ".agent_harness").mkdir(exist_ok=True)
+            rec_cwd = subprocess.run(
+                [
+                    sys.executable, str(PILOT_GATE), "delta-test-gate",
+                    "--repo-dir", str(wt_v),
+                    "--record-baseline", ".agent_harness/baseline_failures.json",
+                    "--cmd", f'"{sys.executable}" -c "print(\'ok\')"',
+                ],
+                cwd=str(repo),
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+            self.assertEqual(rec_cwd.returncode, 0, rec_cwd.stdout + rec_cwd.stderr)
+            self.assertTrue((repo / ".agent_harness" / "baseline_failures.json").is_file())
+            self.assertFalse((wt_v / ".agent_harness" / "baseline_failures.json").is_file())
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_v)], check=True)
+
+            # F-07 & F-10(c): verify-unit --counter-proof-cmd & commit-unit
+            wt_f = repo / ".worktrees" / "feature-U1"
+            subprocess.run(
+                ["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/feature/U1", str(wt_f), "workflow/candidate-fixes"],
+                check=True,
+            )
+            (repo / ".agent_harness" / "test_baseline_checksums.json").write_text(
+                run_gate("test-integrity", "--repo-dir", str(repo)).stdout, encoding="utf-8"
+            )
+            unit_dir = repo / ".agent_harness" / "units" / "U1"
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            (unit_dir / "allowed_files.json").write_text(json.dumps(["src/app.py"]), encoding="utf-8")
+            dig = json.loads(
+                run_gate("harness-integrity", "--harness-dir", str(repo / ".agent_harness"), "--unit-id", "U1").stdout
+            )["digest"]
+            (wt_f / "src" / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            (wt_f / "stray_unreviewed.tmp").write_text("ignored by commit-unit\n", encoding="utf-8")
+            crit = repo / ".agent_harness" / "U1_criteria.txt"
+            crit.write_text("add returns sum", encoding="utf-8")
+
+            vu_cp = run_gate(
+                "verify-unit",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--worktree", str(wt_f),
+                "--harness-dir", str(repo / ".agent_harness"),
+                "--allowed-files", "src/app.py",
+                "--expected-digest", dig,
+                "--f2p-cmd", f'"{sys.executable}" -c "import src.app as a; assert a.add(2,3)==5"',
+                "--test-baseline", str(repo / ".agent_harness" / "test_baseline_checksums.json"),
+                "--criteria-file", str(crit),
+                "--counter-proof-cmd", f'"{sys.executable}" -c "import src.app as a; assert a.add(-1,1)==0; print(\'CP_OK\')"',
+            )
+            self.assertEqual(vu_cp.returncode, 1, "Untracked stray file must fail check-boundary")
+            (wt_f / "stray_unreviewed.tmp").unlink()
+
+            vu_cp2 = run_gate(
+                "verify-unit",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--worktree", str(wt_f),
+                "--harness-dir", str(repo / ".agent_harness"),
+                "--allowed-files", "src/app.py",
+                "--expected-digest", dig,
+                "--f2p-cmd", f'"{sys.executable}" -c "import src.app as a; assert a.add(2,3)==5"',
+                "--test-baseline", str(repo / ".agent_harness" / "test_baseline_checksums.json"),
+                "--criteria-file", str(crit),
+                "--counter-proof-cmd", f'"{sys.executable}" -c "import src.app as a; assert a.add(-1,1)==0; print(\'CP_OK\')"',
+            )
+            self.assertEqual(vu_cp2.returncode, 0, vu_cp2.stdout + vu_cp2.stderr)
+            vu_cp_data = json.loads(vu_cp2.stdout)
+            self.assertIn("counter_proof_log", vu_cp_data["artifacts"])
+            xml_text = Path(vu_cp_data["artifacts"]["review_packet"]).read_text(encoding="utf-8")
+            self.assertIn("<counter_proof_log>", xml_text)
+            self.assertIn("CP_OK", xml_text)
+
+            msg_file = repo / ".agent_harness" / "U1_msg.txt"
+            msg_file.write_text("fix(U1): add returns sum\n", encoding="utf-8")
+            cu = run_gate(
+                "commit-unit",
+                "--unit-id", "U1",
+                "--worktree", str(wt_f),
+                "--allowed-files", "src/app.py",
+                "--msg-file", str(msg_file),
+            )
+            self.assertEqual(cu.returncode, 0, cu.stdout + cu.stderr)
+            cu_data = json.loads(cu.stdout)
+            self.assertEqual(cu_data["status"], "COMMITTED")
+            self.assertEqual(cu_data["committed_files"], ["src/app.py"])
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_f)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

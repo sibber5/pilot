@@ -86,10 +86,10 @@ To achieve safe parallel implementation, the orchestrator constructs a **Directe
    git worktree add -B workflow/feature/AUD-001 .worktrees/feature-aud-001 workflow/candidate-fixes
    ```
    This aligns with native Git worktree isolation—running each parallel session or subagent inside its own disposable working-tree checkout—paired with harness-enforced execution bounds such as per-subagent turn ceilings or concurrency limits where supported (see general usage guidelines in Anthropic's [Best Practices](https://code.claude.com/docs/en/best-practices) and [Sub-Agents](https://code.claude.com/docs/en/sub-agents), and OpenAI's [Git Worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees) guide).
-2. **Symbol Reservation Lock:**
-   A work unit claims exclusive write locks over its target files and direct AST callers. If Work Unit 1 and Work Unit 2 have overlapping symbol reservations, the orchestrator strictly **serializes** their execution.
-3. **Single-Lane Rebase Merge Queue:**
-   Concurrent agents never merge directly into the primary branch. All completed work units enter a serialized rebase queue:
+2. **Symbol Reservation Lock & Explicit `depends_on` Edges:**
+   A work unit claims exclusive write locks over its target files and direct AST callers, and may declare explicit `"depends_on"` edges for ordered multi-file sub-unit splits. `pilot_gate.py partition-units` topologically orders dependent units and strictly **serializes** units with overlapping locks into sequential disjoint stages.
+3. **Per-Stage Single-Lane Rebase Merge Queue:**
+   Concurrent agents never merge directly into the primary branch. At the end of **each disjoint stage** (before the next serialized stage creates its worktrees), approved work units enter a serialized rebase queue via `pilot_gate.py integrate-unit`:
    - Worktree branch is rebased onto `<TargetBranch>` (or local integration branch `workflow/candidate-fixes`).
    - Both Fail-to-Pass (F2P) and Pass-to-Pass (P2P) test suites are executed against the rebased branch.
    - If tests pass, the commit is fast-forwarded into the local integration branch (`workflow/candidate-fixes`). Merging into `main` or pushing to remote origin is enforced as a Tier 3 action requiring explicit human sign-off via modal.

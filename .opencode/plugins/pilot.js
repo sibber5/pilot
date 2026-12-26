@@ -24,38 +24,31 @@ const guardScriptPath = path.join(pluginRootDir, 'scripts', 'guard_tool.py');
 
 const WORKER_AGENT_IDS = new Set(['auditor', 'verifier', 'implementer', 'reviewer']);
 
-const AUDITOR_READONLY_SHELL_RESOURCES = [
-  'git diff*',
-  'git status*',
-  'git log*',
-  'git show*',
-  'git grep*',
-  'git ls-files*',
-  'git ls-tree*',
-  'git blame*',
-  'git rev-parse*',
-  'git rev-list*',
-  'git merge-base*',
-  'git shortlog*',
-  'git describe*',
-  'git branch*',
-  'git tag*',
-  'git worktree list*',
-  'rg*',
-  'grep*',
-  'find *',
-  'fd *',
-  'ls*',
-  'dir*',
-  'tree*',
-  'cat *',
-  'head *',
-  'tail *',
-  'wc *',
-  'Get-ChildItem*',
-  'Get-Content*',
-  'Select-String*',
-];
+const POLICY = JSON.parse(
+  fs.readFileSync(path.join(pluginRootDir, 'scripts', 'policy.json'), 'utf8')
+);
+const TERMINAL_WORKFLOW_PHASES = new Set(POLICY.terminal_workflow_phases);
+
+function buildAuditorReadonlyShellResources(policy) {
+  const resources = [];
+  const addCommand = (cmd) => {
+    const clean = String(cmd || '').trim();
+    if (!clean) return;
+    resources.push(clean, `${clean} *`);
+  };
+  for (const sub of policy.readonly_git_subcommands || []) {
+    addCommand(`git ${sub}`);
+  }
+  addCommand('git branch');
+  addCommand('git tag');
+  addCommand('git worktree list');
+  for (const cmd of policy.readonly_shell_commands || []) {
+    addCommand(cmd);
+  }
+  return resources;
+}
+
+export const AUDITOR_READONLY_SHELL_RESOURCES = buildAuditorReadonlyShellResources(POLICY);
 
 // OpenCode V2 evaluates permission rules sequentially (last matching rule wins).
 const OPENCODE_AGENT_PERMISSIONS = {
@@ -83,11 +76,6 @@ const OPENCODE_AGENT_STEPS = {
   implementer: 8,
   reviewer: 6,
 };
-
-const POLICY = JSON.parse(
-  fs.readFileSync(path.join(pluginRootDir, 'scripts', 'policy.json'), 'utf8')
-);
-const TERMINAL_WORKFLOW_PHASES = new Set(POLICY.terminal_workflow_phases);
 
 let cachedPythonBin = null;
 
@@ -328,10 +316,17 @@ export function evaluatePermissionGuard(event, overrideCtx) {
   // Zero-subprocess fast path for normal non-Pilot sessions.
   if (!overrideCtx) {
     const isAuditorShell = (action === 'shell' || action === 'bash') && agent === 'auditor';
+    const isResetIntegrationBranch =
+      (action === 'shell' || action === 'bash') &&
+      resources.some(
+        (r) =>
+          /setup-workspace\.(?:sh|ps1)/i.test(r) &&
+          /(?:--reset-integration-branch|-ResetIntegrationBranch)\b/i.test(r)
+      );
     const touchesWorktree =
       ['edit', 'write', 'patch'].includes(action) &&
       resources.some((r) => /(?:\.worktrees[/\\](?:feature|verify)-)/i.test(r));
-    if (!isAuditorShell && !touchesWorktree && !isPilotActiveFast(cwd)) {
+    if (!isAuditorShell && !isResetIntegrationBranch && !touchesWorktree && !isPilotActiveFast(cwd)) {
       return null;
     }
   }
