@@ -54,7 +54,7 @@ Pilot v2.0.0 incorporates SWE-bench dual-suite testing, Delta Regression Gating,
 1. **Multi-Language Retrieval Without Bundled Binaries:**
    Consistent with Anthropic's *Effective Context Engineering* and OpenAI's *Build Skills*, Pilot v2 drops the legacy 168 MB compiled AST binaries and relies on native harness search/LSP tools across any language while keeping test gating language-agnostic via `pilot_gate.py`.
 2. **Automated Delta Regression Calculations in `pilot_gate.py` *(Implemented)*:**
-   `delta-test-gate` ([`pilot_gate.py`](../../../skills/audit-and-fix/scripts/pilot_gate.py)) supports `auto`, `pytest`, `unittest`, `jest`, `vitest`, `dotnet`, `cargo`, and `go` with `--record-baseline`, live `--cmd --timeout 120`, and fail-closed exit codes (`0` pass, `1` new regressions, `2` crash/timeout).
+   `delta-test-gate` ([`pilot_gate.py`](../../../skills/audit-and-fix/scripts/pilot_gate.py)) supports `auto`, `pytest`, `unittest`, `jest`, `vitest`, `node`, `dotnet`, `cargo`, and `go` with `--record-baseline`, live `--cmd --timeout 120`, and fail-closed exit codes (`0` pass, `1` new regressions, `2` crash/timeout).
 3. **Behavioral Invariants for Synthesized Tests *(Implemented)*:**
    In Zero-Test mode, Verifiers follow [`../../../agents/verifier.md`](../../../agents/verifier.md) invariants asserting external contracts rather than private internals or implementation details.
 4. **Capability vs. Regression Separation & EDD (`pass@k` / `pass^k`):**

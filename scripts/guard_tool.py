@@ -59,6 +59,31 @@ DYNAMIC_PATH_CHARS_RE = re.compile(r"[$`*?\[]")
 STALE_STATE_HINT = str(_POLICY["stale_state_hint"])
 STAGE1_READONLY_GIT_SUBCMDS = set(_POLICY["readonly_git_subcommands"])
 STAGE1_READONLY_CMDS = set(_POLICY["readonly_shell_commands"])
+PACKAGE_INSTALL_CMDS: dict[str, set[str]] = {
+    k.lower(): {s.lower() for s in v}
+    for k, v in (_POLICY.get("package_install_commands") or {}).items()
+}
+PLUGIN_ROOT_DIR = Path(__file__).resolve().parents[1]
+PILOT_GATE_SCRIPT = (PLUGIN_ROOT_DIR / "skills" / "audit-and-fix" / "scripts" / "pilot_gate.py").resolve()
+CLEAN_WORKSPACE_SCRIPTS = {
+    (PLUGIN_ROOT_DIR / "skills" / "audit-and-fix" / "scripts" / name).resolve()
+    for name in ("clean-workspace.sh", "clean-workspace.ps1")
+}
+STAGE1_ALLOWED_PILOT_GATE_SUBCMDS = {
+    "auditor-pool",
+    "merge-audits",
+    "validate-report",
+    "update-state",
+    "test-integrity",
+}
+STAGE1_ALLOWED_UPDATE_PHASES = ("STAGE_1", "STAGE_2")
+STOP_BYPASS_REASONS = {
+    "USER_CANCELED",
+    "ERROR",
+    "MAX_INVOCATIONS",
+    "MAX_FORCED_INVOCATIONS",
+    "MAX_TOKEN_BUDGET_EXCEEDED",
+}
 WORKER_AGENT_NAMES = {"auditor", "verifier", "implementer", "reviewer"}
 PRIMARY_GUARD_PHASE_PREFIXES = ("STAGE_1", "STAGE_2", "STAGE_3", "STAGE_4", "STAGE_5")
 UNSAFE_READONLY_GIT_GLOBAL_FLAGS = {"--config-env", "--exec-path", "--git-dir", "--work-tree"}
@@ -799,6 +824,88 @@ def _reset_integration_branch_reason(cmd: str) -> str | None:
     return None
 
 
+def _tier2_package_install_reason(cmd: str) -> str | None:
+    stripped = cmd.strip()
+    if not stripped:
+        return None
+    for seg in _split_shell_segments(stripped):
+        tokens = _tokenize_preserve_backslash(seg)
+        if not tokens:
+            continue
+        idx = 0
+        while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+            idx += 1
+        if idx >= len(tokens):
+            continue
+        argv = tokens[idx:]
+        cmd_base = posixpath.basename(_norm_posix(argv[0])).lower()
+        if cmd_base.endswith(".exe"):
+            cmd_base = cmd_base[:-4]
+        args = argv[1:]
+        subcmds = PACKAGE_INSTALL_CMDS.get(cmd_base)
+        if subcmds is not None:
+            pos = [a.lower() for a in args if not a.startswith("-")]
+            if pos and pos[0] in subcmds:
+                return (
+                    f"Tier 2 action blocked by Pilot: package installation ('{cmd_base} {pos[0]}') "
+                    "requires explicit human approval (fail-closed in CI)."
+                )
+        if cmd_base in {"python", "python3", "py"}:
+            for j, tok in enumerate(args):
+                if tok == "-m" and j + 2 < len(args) and args[j + 1].lower() == "pip" and args[j + 2].lower() == "install":
+                    return (
+                        "Tier 2 action blocked by Pilot: package installation ('python -m pip install') "
+                        "requires explicit human approval (fail-closed in CI)."
+                    )
+        if cmd_base == "uv":
+            pos = [a.lower() for a in args if not a.startswith("-")]
+            if (len(pos) >= 2 and pos[0] == "pip" and pos[1] == "install") or (pos and pos[0] in {"add", "sync"}):
+                return (
+                    "Tier 2 action blocked by Pilot: package installation ('uv') "
+                    "requires explicit human approval (fail-closed in CI)."
+                )
+        if cmd_base == "dotnet":
+            pos = [a.lower() for a in args if not a.startswith("-")]
+            if len(pos) >= 2 and pos[0] == "add" and "package" in pos[1:]:
+                return (
+                    "Tier 2 action blocked by Pilot: package installation ('dotnet add package') "
+                    "requires explicit human approval (fail-closed in CI)."
+                )
+    return None
+
+
+def _implementer_commit_reason(cmd: str, ctx: dict[str, Any], agent: str) -> str | None:
+    """Prevent premature 'git commit' inside feature worktrees; coordinator commits via pilot_gate.py commit-unit."""
+    stripped = cmd.strip()
+    if not stripped:
+        return None
+    for seg in _split_shell_segments(stripped):
+        tokens = _tokenize_preserve_backslash(seg)
+        if not tokens:
+            continue
+        idx = 0
+        while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+            idx += 1
+        git_dir, subcmd, _ = _extract_git_dir_and_subcmd(tokens[idx:])
+        if subcmd != "commit":
+            continue
+        if agent == "implementer" or ctx.get("feature_active"):
+            return (
+                "Gate 1 commit boundary violation: leave edits uncommitted in .worktrees/feature-<unit_id>; "
+                "the coordinator commits strictly via 'pilot_gate.py commit-unit' after Gate 4 APPROVED."
+            )
+        if git_dir:
+            eff = _resolve_target_path(git_dir, ctx["cwd"])
+            if eff is not None:
+                _, kind = _is_inside_worktree_dir(str(eff))
+                if kind == "feature":
+                    return (
+                        "Gate 1 commit boundary violation: commit inside .worktrees/feature-<unit_id> "
+                        "must go through 'pilot_gate.py commit-unit' after Gate 4 APPROVED."
+                    )
+    return None
+
+
 def _tier3_reason(cmd: str, ctx: dict[str, Any]) -> str | None:
     stripped = cmd.strip()
     if not stripped:
@@ -1073,7 +1180,45 @@ def _unsafe_readonly_shell_syntax(cmd: str) -> str | None:
     return None
 
 
-def _is_readonly_segment_allowed(seg: str, *, allow_stage1_lifecycle: bool) -> bool:
+def _resolve_script_path(raw: str, cwd: str) -> Path | None:
+    cleaned = raw.strip()
+    if not cleaned or DYNAMIC_PATH_CHARS_RE.search(cleaned):
+        return None
+    try:
+        if os.path.isabs(cleaned) or re.match(r"^[A-Za-z]:[/\\]", cleaned):
+            return Path(cleaned).resolve()
+        return (Path(cwd) / cleaned).resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _is_stage1_pilot_gate_allowed(script_args: list[str]) -> bool:
+    if not script_args:
+        return False
+    subcmd = script_args[0].strip().lower()
+    if subcmd not in STAGE1_ALLOWED_PILOT_GATE_SUBCMDS:
+        return False
+    if subcmd == "update-state":
+        rest = script_args[1:]
+        i = 0
+        while i < len(rest):
+            tok = rest[i]
+            phase_val: str | None = None
+            if tok == "--phase" and i + 1 < len(rest):
+                phase_val = rest[i + 1]
+                i += 2
+            elif tok.startswith("--phase="):
+                phase_val = tok.split("=", 1)[1]
+                i += 1
+            else:
+                i += 1
+                continue
+            if not phase_val.strip().upper().startswith(STAGE1_ALLOWED_UPDATE_PHASES):
+                return False
+    return True
+
+
+def _is_readonly_segment_allowed(seg: str, *, allow_stage1_lifecycle: bool, cwd: str = "") -> bool:
     cleaned = SAFE_STDERR_REDIR_RE.sub(" ", seg).strip()
     if not cleaned:
         return True
@@ -1152,26 +1297,32 @@ def _is_readonly_segment_allowed(seg: str, *, allow_stage1_lifecycle: bool) -> b
         return False
 
     if allow_stage1_lifecycle:
+        eff_cwd = cwd or os.getcwd()
         if cmd_base in {"python", "python3", "py"}:
             p_idx = 0
             while p_idx < len(args) and args[p_idx].startswith("-") and args[p_idx] not in {"-c", "-m"}:
                 p_idx += 1
-            if p_idx < len(args) and posixpath.basename(_norm_posix(args[p_idx])).lower() == "pilot_gate.py":
-                return True
+            if p_idx < len(args):
+                resolved = _resolve_script_path(args[p_idx], eff_cwd)
+                if resolved == PILOT_GATE_SCRIPT and _is_stage1_pilot_gate_allowed(args[p_idx + 1:]):
+                    return True
             return False
 
         if cmd_base in {"bash", "sh", "pwsh", "powershell"}:
             if any(a.lower() in {"-c", "-command", "-encodedcommand", "-enc"} for a in args):
                 return False
             for tok in args:
-                if posixpath.basename(_norm_posix(tok)).lower() in {"clean-workspace.sh", "clean-workspace.ps1"}:
+                if tok.startswith("-"):
+                    continue
+                resolved = _resolve_script_path(tok, eff_cwd)
+                if resolved in CLEAN_WORKSPACE_SCRIPTS:
                     return True
             return False
 
     return False
 
 
-def _readonly_shell_reason(cmd: str, *, allow_stage1_lifecycle: bool, label: str) -> str | None:
+def _readonly_shell_reason(cmd: str, *, allow_stage1_lifecycle: bool, label: str, cwd: str = "") -> str | None:
     stripped = cmd.strip()
     if not stripped:
         return None
@@ -1180,7 +1331,7 @@ def _readonly_shell_reason(cmd: str, *, allow_stage1_lifecycle: bool, label: str
         return f"{label}: {syntax_err}.{STALE_STATE_HINT}"
     segments = _split_shell_segments(stripped)
     for seg in segments:
-        if not _is_readonly_segment_allowed(seg, allow_stage1_lifecycle=allow_stage1_lifecycle):
+        if not _is_readonly_segment_allowed(seg, allow_stage1_lifecycle=allow_stage1_lifecycle, cwd=cwd):
             return (
                 f"{label}: command segment '{seg[:80]}' is not in the read-only inspection allowlist"
                 + (" (or Stage 1 lifecycle scripts)" if allow_stage1_lifecycle else "")
@@ -1198,6 +1349,7 @@ def _stage1_shell_reason(cmd: str, ctx: dict[str, Any]) -> str | None:
         cmd,
         allow_stage1_lifecycle=True,
         label="Stage 1 read-only boundary violation",
+        cwd=str(ctx.get("cwd") or ""),
     )
 
 
@@ -1313,13 +1465,58 @@ def _gate1_reason(files: list[str], ctx: dict[str, Any], agent: str = "") -> str
     return None
 
 
+def _handle_stop_event(harness: str, payload: dict[str, Any]) -> int:
+    """Remind the agent to finalize active Pilot workflow state before exiting (loop-guarded)."""
+    if harness == "antigravity":
+        if payload.get("continuationActive") is True:
+            _emit_no_opinion(harness)
+            return 0
+        term = str(payload.get("terminationReason") or "").strip().upper()
+        if term in STOP_BYPASS_REASONS:
+            _emit_no_opinion(harness)
+            return 0
+    elif harness == "claude":
+        if payload.get("stop_hook_active") is True:
+            return 0
+
+    cwd = str(payload.get("cwd") or os.getcwd())
+    override_raw = payload.get("override_ctx")
+    ctx = (
+        _build_override_ctx(override_raw, cwd)
+        if isinstance(override_raw, dict)
+        else _get_pilot_context(cwd)
+    )
+    if not ctx.get("active"):
+        _emit_no_opinion(harness)
+        return 0
+
+    phase = ctx.get("active_phase") or "ACTIVE"
+    reason = (
+        f"Pilot workflow state (.workflow_state.json) is still active (phase: {phase}). "
+        "If the run finished or aborted, run clean-workspace --finalize / -Finalize so safety "
+        "hooks deactivate cleanly; if you are intentionally pausing for user input (Tier 2/3 "
+        "approval or BLOCKED), reply to the user to continue."
+    )
+    if harness == "antigravity":
+        sys.stdout.write(json.dumps({"decision": "continue", "reason": reason}) + "\n")
+    elif harness == "claude":
+        sys.stdout.write(json.dumps({"decision": "block", "reason": reason}) + "\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Pilot PreToolUse / permission safety guard")
+    parser = argparse.ArgumentParser(description="Pilot PreToolUse / permission / Stop safety guard")
     parser.add_argument(
         "--harness",
         required=True,
         choices=("antigravity", "claude", "codex", "opencode"),
         help="Target harness hook protocol",
+    )
+    parser.add_argument(
+        "--event",
+        default="pre-tool-use",
+        choices=("pre-tool-use", "stop"),
+        help="Lifecycle hook event type (default: pre-tool-use)",
     )
     args = parser.parse_args(argv)
     harness: str = args.harness
@@ -1327,11 +1524,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         raw = sys.stdin.read()
         if not raw.strip():
+            if args.event == "stop":
+                _emit_no_opinion(harness)
+                return 0
             _emit_decision(harness, "deny", "Pilot safety guard received empty hook payload.")
             return 0
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("Expected JSON object")
+
+        if args.event == "stop":
+            return _handle_stop_event(harness, payload)
 
         cwd, agent, _tool_name, cmds, files = _extract_event(harness, payload)
         override_raw = payload.get("override_ctx")
@@ -1347,6 +1550,7 @@ def main(argv: list[str] | None = None) -> int:
                     cmd,
                     allow_stage1_lifecycle=False,
                     label="Auditor read-only boundary violation",
+                    cwd=str(ctx.get("cwd") or ""),
                 )
                 if auditor_err is not None:
                     _emit_decision(harness, "deny", auditor_err)
@@ -1381,6 +1585,20 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     _emit_decision(harness, "ask", msg)
                 return 0
+            t2 = _tier2_package_install_reason(cmd)
+            if t2 is not None:
+                msg = f"{t2}{STALE_STATE_HINT}"
+                if harness == "codex" or _is_non_interactive():
+                    _emit_decision(harness, "deny", msg)
+                elif harness == "antigravity":
+                    _emit_decision(harness, "force_ask", msg)
+                else:
+                    _emit_decision(harness, "ask", msg)
+                return 0
+            ic = _implementer_commit_reason(cmd, ctx, agent)
+            if ic is not None:
+                _emit_decision(harness, "deny", f"{ic}{STALE_STATE_HINT}")
+                return 0
             s1 = _stage1_shell_reason(cmd, ctx)
             if s1 is not None:
                 _emit_decision(harness, "deny", s1)
@@ -1394,6 +1612,9 @@ def main(argv: list[str] | None = None) -> int:
         _emit_no_opinion(harness)
         return 0
     except Exception as exc:
+        if args.event == "stop":
+            _emit_no_opinion(harness)
+            return 0
         _emit_decision(
             harness,
             "deny",

@@ -45,7 +45,7 @@ To neutralize conversational priming and same-context self-evaluation rubber-sta
 
 ### 2.3 CDATA Structured Encapsulation
 Untrusted diffs and verbose test logs often contain special characters, markdown headers, and unescaped XML/HTML tokens that can blur delimiter boundaries or carry indirect prompt injection payloads. XML tags remain recommended for semantic structure, but LLMs process token sequences rather than strict XML DOM/token trees—XML tags and `<![CDATA[ ... ]]>` wrappers are semantic delimiters, not standalone security boundaries against prompt injection ([Anthropic *Mitigate Jailbreaks and Prompt Injections*](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/mitigate-jailbreaks), verified `2026-12-20`).
-- **Specification (from `SKILL.md:192-226`):** Every code diff, test log, and compiler report must be wrapped within explicit `<![CDATA[ ... ]]>` blocks inside structured `<task_definition>` and `<review_inputs>` containers.
+- **Specification (`pilot_gate.py build-review-packet`):** Every code diff, test log, and compiler report must be wrapped within explicit `<![CDATA[ ... ]]>` blocks inside structured `<task_definition>` and `<review_inputs>` containers.
 - **Boundary Hardening:** Pair XML/`CDATA` containers with explicit system/`developer` instruction-role directives to treat enclosed payloads strictly as untrusted data (never executable directives), sanitize or escape embedded closing sequences (`]]>`, matching closing tags; angle-bracket escaping such as `<`/`>` → `&lt;`/`&gt;` is recommended for non-code text fields, whereas raw diffs preserve literal symbols), and maintain read-only/least-privilege sandbox and tool scoping as defense-in-depth.
 
 ## 3. Direct Relevance to the Harness Plugin & Workflow

@@ -193,6 +193,7 @@ if (-not $SkipHarnessDir) {
             $n = $item.Name
             if (
                 $n.StartsWith("reproduce_") -or
+                $n.StartsWith("audit_") -or
                 $n -in @("work_units.json", "baseline_failures.json", "test_baseline_checksums.json") -or
                 $n.EndsWith(".diff") -or
                 $n.EndsWith("_review.xml") -or

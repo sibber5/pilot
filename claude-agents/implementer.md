@@ -37,7 +37,7 @@ Run the assigned Fail-to-Pass reproduction command inside the worktree before fi
   "finding_id": "F-001",
   "status": "PATCHED|FAILED_CEILING_REACHED|BLOCKED",
   "modified_files": ["src/app.py"],
-  "f2p_command": "python <primary_repo>/.agent_harness/reproduce_F-001.py",
+  "f2p_command": "python \"<primary_repo>/.agent_harness/reproduce_F-001.py\"",
   "f2p_exit_code": 0,
   "summary": "concise fix summary",
   "counter_proof": null

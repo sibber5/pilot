@@ -128,9 +128,11 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertEqual(restart.returncode, 0, restart.stderr)
             self.assertFalse(json.loads(restart.stdout)["resumed"])
 
-            # F-02: stale ancestor integration branch auto-advances to HEAD and clears stale .agent_harness artifacts
+            # F-02: stale ancestor integration branch auto-advances to HEAD and clears stale .agent_harness artifacts (including audit_*.json)
             stale_repro = root / ".agent_harness" / "reproduce_OLD.py"
             stale_repro.write_text("assert False\n", encoding="utf-8")
+            stale_audit = root / ".agent_harness" / "audit_iter1_1.json"
+            stale_audit.write_text('{"lens":"l","scope":".","findings":[]}\n', encoding="utf-8")
             subprocess.run(
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), "-Finalize"],
                 cwd=str(root),
@@ -154,6 +156,7 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertEqual(ff_run.returncode, 0, ff_run.stderr)
             self.assertEqual(json.loads(ff_run.stdout)["integration_sha"], new_head)
             self.assertFalse(stale_repro.exists())
+            self.assertFalse(stale_audit.exists())
 
             # F-02: diverged integration branch with unmerged commits fails closed unless -ResetIntegrationBranch is passed
             wt_div = root / ".worktrees" / "feature-div"

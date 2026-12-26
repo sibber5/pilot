@@ -12,6 +12,13 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ./scripts/guard_tool.py --harness antigravity --event stop || python3 ./scripts/guard_tool.py --harness antigravity --event stop",
+        "timeout": 10
+      }
     ]
   }
 }

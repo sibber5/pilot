@@ -61,5 +61,20 @@
     "out-string", "convertfrom-json", "convertto-json", "test-path",
     "resolve-path", "get-item", "gi", "get-location", "gl", "write-output"
   ],
+  "package_install_commands": {
+    "npm": ["install", "i", "add", "ci"],
+    "pnpm": ["install", "i", "add"],
+    "yarn": ["install", "add"],
+    "bun": ["install", "i", "add"],
+    "pip": ["install"],
+    "pip3": ["install"],
+    "poetry": ["install", "add"],
+    "pdm": ["install", "add"],
+    "pipenv": ["install"],
+    "cargo": ["add", "install"],
+    "go": ["get", "install"],
+    "gem": ["install"],
+    "composer": ["install", "require"]
+  },
   "stale_state_hint": " If no Pilot workflow is active, run clean-workspace --finalize / -Finalize from the Pilot plugin directory (or manually set working_state.active_phase to COMPLETED in .workflow_state.json outside the agent)."
 }

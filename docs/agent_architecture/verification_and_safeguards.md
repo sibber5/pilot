@@ -88,7 +88,7 @@ Autonomous execution of untrusted reproduction code presents security and enviro
   # Implementer worktree
   git worktree add -B workflow/feature/<unit_id> .worktrees/feature-<unit_id> workflow/candidate-fixes
   ```
-  For routine workspace cleanup and rollback, invoke [`../../skills/audit-and-fix/scripts/clean-workspace.ps1`](../../skills/audit-and-fix/scripts/clean-workspace.ps1) (or [`clean-workspace.sh`](../../skills/audit-and-fix/scripts/clean-workspace.sh)): default runs prune **only** registered non-primary worktrees under `<repo_root>/.worktrees/` and **only** `workflow/verify/*` and `workflow/feature/*` branches without resetting the root repository or deleting gitignored files. Targeted single-worktree removal (`clean-workspace .worktrees/feature-<unit_id>`) supports Stage 5 rebase retries; root-repository rollback requires explicit `-ResetRoot` / `--reset-root` (gated as Tier 3).
+  For routine workspace cleanup and rollback, invoke [`../../skills/audit-and-fix/scripts/clean-workspace.ps1`](../../skills/audit-and-fix/scripts/clean-workspace.ps1) (or [`clean-workspace.sh`](../../skills/audit-and-fix/scripts/clean-workspace.sh)): default runs prune **only** registered non-primary worktrees under `<repo_root>/.worktrees/` and **only** `workflow/verify/*` and `workflow/feature/*` branches without resetting the root repository or deleting gitignored files. Targeted single-worktree removal (`clean-workspace .worktrees/feature-<unit_id>`) supports Stage 4 Step 6 rebase retries; root-repository rollback requires explicit `-ResetRoot` / `--reset-root` (gated as Tier 3).
 
 ---
 

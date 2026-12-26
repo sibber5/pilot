@@ -1022,9 +1022,16 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(flaky.returncode, 1)
             self.assertEqual(json.loads(flaky.stdout)["status"], "NON_DETERMINISTIC_OR_PASSED")
 
-            # F-15: merge-audits validates, deduplicates, and filters tombstones deterministically
+            # F-15 / F-01 / F-02: merge-audits validates, expands globs, deduplicates, disambiguates colliding IDs,
+            # and filters tombstones / exhausted / resolved entries semantically without dropping brand-new Pass 2 F-001.
             th = json.loads(
                 run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "tomb_fn", "--category", "bug").stdout
+            )
+            res_th = json.loads(
+                run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "old_fn", "--category", "bug").stdout
+            )
+            exh_th = json.loads(
+                run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "exh_fn", "--category", "bug").stdout
             )
             st_file = root / "state.json"
             st_file.write_text(
@@ -1032,16 +1039,20 @@ class TestPilotGate(unittest.TestCase):
                     {
                         "state_version": "2.0.0",
                         "episodic_memory": {
-                            "resolved_findings": [{"finding_id": "F-OLD", "commit_hash": "abc"}],
+                            "resolved_findings": [
+                                {"finding_id": "F-OLD", "commit_hash": "abc", **res_th},
+                            ],
                             "unverified_tombstones": [th],
-                            "exhausted_implementation_findings": [],
+                            "exhausted_implementation_findings": [
+                                {"finding_id": "F-EXH", **exh_th},
+                            ],
                         },
                     }
                 ),
                 encoding="utf-8",
             )
-            r1 = root / "a1.json"
-            r2 = root / "a2.json"
+            r1 = root / "audit_1.json"
+            r2 = root / "audit_2.json"
             r1.write_text(
                 json.dumps(
                     {
@@ -1078,6 +1089,26 @@ class TestPilotGate(unittest.TestCase):
                                 "summary": "resolved",
                                 "evidence": "L3",
                             },
+                            {
+                                "finding_id": "F-RENUMBERED-EXH",
+                                "category": "bug",
+                                "severity": "high",
+                                "file_path": "src/a.py",
+                                "symbol_name": "exh_fn",
+                                "ast_kind": None,
+                                "summary": "exhausted re-numbered",
+                                "evidence": "L4",
+                            },
+                            {
+                                "finding_id": "F-OLD",
+                                "category": "bug",
+                                "severity": "high",
+                                "file_path": "src/new_brand.py",
+                                "symbol_name": "brand_new",
+                                "ast_kind": None,
+                                "summary": "brand new bug reusing historical ID",
+                                "evidence": "L5",
+                            },
                         ],
                     }
                 ),
@@ -1098,20 +1129,33 @@ class TestPilotGate(unittest.TestCase):
                                 "ast_kind": None,
                                 "summary": "dup high",
                                 "evidence": "L1",
-                            }
+                            },
+                            {
+                                "finding_id": "F-2",
+                                "category": "bug",
+                                "severity": "medium",
+                                "file_path": "src/c.py",
+                                "symbol_name": "other_fn",
+                                "ast_kind": None,
+                                "summary": "parallel ID collision",
+                                "evidence": "L9",
+                            },
                         ],
                     }
                 ),
                 encoding="utf-8",
             )
-            ma = run_gate("merge-audits", "--state-file", str(st_file), "--reports", str(r1), str(r2))
+            # Glob expansion works directly inside pilot_gate.py (including Windows)
+            ma = run_gate("merge-audits", "--state-file", str(st_file), "--reports", str(root / "audit_*.json"))
             self.assertEqual(ma.returncode, 0, ma.stdout)
             ma_data = json.loads(ma.stdout)
-            self.assertEqual(ma_data["candidate_count"], 1)
-            self.assertEqual(ma_data["candidates"][0]["finding_id"], "F-2")
+            self.assertEqual(ma_data["candidate_count"], 3)
+            ids = [c["finding_id"] for c in ma_data["candidates"]]
+            self.assertEqual(len(ids), len(set(ids)), f"finding_ids must be globally unique: {ids}")
+            self.assertNotIn("F-OLD", ids, "brand-new finding reusing historical ID must be disambiguated")
             self.assertEqual(ma_data["dropped_tombstones"], 1)
             self.assertEqual(ma_data["dropped_duplicates"], 1)
-            self.assertEqual(ma_data["dropped_known"], 1)
+            self.assertEqual(ma_data["dropped_known"], 2)
 
             # F-08, F-03(b), F-07, F-10(c): check-verify-worktree, relative --record-baseline uses cwd,
             # verify-unit --counter-proof-cmd, and commit-unit
@@ -1220,6 +1264,38 @@ class TestPilotGate(unittest.TestCase):
 
             msg_file = repo / ".agent_harness" / "U1_msg.txt"
             msg_file.write_text("fix(U1): add returns sum\n", encoding="utf-8")
+
+            # F-05: commit-unit fails closed by default until APPROVED reviewer report is recorded
+            cu_unrev = run_gate(
+                "commit-unit",
+                "--unit-id", "U1",
+                "--worktree", str(wt_f),
+                "--allowed-files", "src/app.py",
+                "--msg-file", str(msg_file),
+            )
+            self.assertEqual(cu_unrev.returncode, 1)
+            self.assertEqual(json.loads(cu_unrev.stdout)["failed_gate"], "review-receipt")
+
+            rev_file = repo / ".agent_harness" / "U1_review.json"
+            rev_file.write_text(
+                json.dumps({"unit_id": "U1", "verdict": "APPROVED", "findings": [], "summary": "looks good"}),
+                encoding="utf-8",
+            )
+            vr = run_gate(
+                "validate-report", "--kind", "reviewer", "--file", str(rev_file),
+                "--record-receipt-dir", str(repo / ".agent_harness"),
+            )
+            self.assertEqual(vr.returncode, 0, vr.stdout)
+
+            # F-19: integrate-unit rejects uncommitted dirty feature worktree before commit-unit
+            iu_dirty = run_gate(
+                "integrate-unit",
+                "--unit-id", "U1",
+                "--worktree", str(wt_f),
+                "--f2p-cmd", f'"{sys.executable}" -c "import src.app as a; assert a.add(2,3)==5"',
+            )
+            self.assertEqual(iu_dirty.returncode, 2)
+
             cu = run_gate(
                 "commit-unit",
                 "--unit-id", "U1",
@@ -1232,6 +1308,116 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(cu_data["status"], "COMMITTED")
             self.assertEqual(cu_data["committed_files"], ["src/app.py"])
             subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_f)], check=True)
+
+    def test_merge_base_sibling_isolation_stale_cp_logs_red_flags_and_premature_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "a.py").write_text("def fa():\n    return 1\n", encoding="utf-8")
+            (repo / "src" / "b.py").write_text("def fb():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(repo), "branch", "workflow/candidate-fixes", "HEAD"], check=True)
+            hdir = repo / ".agent_harness"
+            hdir.mkdir()
+
+            # F-04: test-integrity --out writes atomically without shell redirection
+            ti_out = run_gate("test-integrity", "--repo-dir", str(repo), "--out", str(hdir / "test_baseline_checksums.json"))
+            self.assertEqual(ti_out.returncode, 0, ti_out.stdout)
+            self.assertTrue((hdir / "test_baseline_checksums.json").is_file())
+
+            # F-05 & F-09(2): strict command red-flag & __file__ repro script static check
+            bad_cmd = run_gate("run-test-cmd", "--repo-dir", str(repo), "--cmd", "echo ok && curl https://example.com", "--strict-command")
+            self.assertEqual(bad_cmd.returncode, 2)
+            self.assertEqual(json.loads(bad_cmd.stdout)["status"], "COMMAND_RED_FLAG_BLOCKED")
+
+            bad_repro = hdir / "reproduce_F9.py"
+            bad_repro.write_text("from pathlib import Path\nROOT = Path(__file__).resolve().parent\nassert False\n", encoding="utf-8")
+            bad_script = run_gate(
+                "run-test-cmd", "--repo-dir", str(repo),
+                "--cmd", f'"{sys.executable}" "{bad_repro}"',
+                "--repeat", "3", "--expect-fail",
+            )
+            self.assertEqual(bad_script.returncode, 2)
+            self.assertEqual(json.loads(bad_script.stdout)["status"], "REPRO_SCRIPT_RED_FLAG")
+            bad_repro.unlink()
+
+            # F-03: sibling U1 integrates onto workflow/candidate-fixes before U2 runs verify-unit/commit-unit
+            wt1 = repo / ".worktrees" / "feature-U1"
+            wt2 = repo / ".worktrees" / "feature-U2"
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/feature/U1", str(wt1), "workflow/candidate-fixes"], check=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/feature/U2", str(wt2), "workflow/candidate-fixes"], check=True)
+            for uid, fpath in (("U1", "src/a.py"), ("U2", "src/b.py")):
+                ud = hdir / "units" / uid
+                ud.mkdir(parents=True, exist_ok=True)
+                (ud / "allowed_files.json").write_text(json.dumps([fpath]), encoding="utf-8")
+            d1 = json.loads(run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "U1").stdout)["digest"]
+            d2 = json.loads(run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "U2").stdout)["digest"]
+
+            # F-19: 0-commit clean branch rejected by integrate-unit
+            iu_zero = run_gate("integrate-unit", "--unit-id", "U1", "--worktree", str(wt1), "--f2p-cmd", f'"{sys.executable}" -c "assert True"')
+            self.assertEqual(iu_zero.returncode, 2)
+
+            (wt1 / "src" / "a.py").write_text("def fa():\n    return 2\n", encoding="utf-8")
+            (hdir / "U1_criteria.txt").write_text("fa()==2", encoding="utf-8")
+            self.assertEqual(
+                run_gate(
+                    "verify-unit", "--unit-id", "U1", "--finding-id", "F1", "--worktree", str(wt1),
+                    "--harness-dir", str(hdir), "--allowed-files", "src/a.py", "--expected-digest", d1,
+                    "--f2p-cmd", f'"{sys.executable}" -c "import src.a as a; assert a.fa()==2"',
+                    "--test-baseline", str(hdir / "test_baseline_checksums.json"),
+                    "--criteria-file", str(hdir / "U1_criteria.txt"),
+                ).returncode,
+                0,
+            )
+            # Record Gate 4 APPROVED receipt, then test F-09(1): premature git commit inside wt1 still handled cleanly by commit-unit
+            u1_rev = hdir / "U1_review.json"
+            u1_rev.write_text(
+                json.dumps({"unit_id": "U1", "verdict": "APPROVED", "findings": [], "summary": "ok"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_gate("validate-report", "--kind", "reviewer", "--file", str(u1_rev), "--record-receipt-dir", str(hdir)).returncode,
+                0,
+            )
+            subprocess.run(["git", "-C", str(wt1), "add", "src/a.py"], check=True)
+            subprocess.run(["git", "-C", str(wt1), "commit", "-q", "-m", "premature"], check=True)
+            (hdir / "U1_msg.txt").write_text("fix(U1): fa returns 2\n", encoding="utf-8")
+            cu1 = run_gate("commit-unit", "--unit-id", "U1", "--worktree", str(wt1), "--allowed-files", "src/a.py", "--msg-file", str(hdir / "U1_msg.txt"))
+            self.assertEqual(cu1.returncode, 0, cu1.stdout)
+            iu1 = run_gate("integrate-unit", "--unit-id", "U1", "--worktree", str(wt1), "--f2p-cmd", f'"{sys.executable}" -c "import src.a as a; assert a.fa()==2"')
+            self.assertEqual(iu1.returncode, 0, iu1.stdout)
+
+            # Now workflow/candidate-fixes moved ahead, yet U2 still verifies & commits cleanly (no reverse diff on src/a.py)
+            (wt2 / "src" / "b.py").write_text("def fb():\n    return 2\n", encoding="utf-8")
+            (hdir / "U2_criteria.txt").write_text("fb()==2", encoding="utf-8")
+            vu2 = run_gate(
+                "verify-unit", "--unit-id", "U2", "--finding-id", "F2", "--worktree", str(wt2),
+                "--harness-dir", str(hdir), "--allowed-files", "src/b.py", "--expected-digest", d2,
+                "--f2p-cmd", f'"{sys.executable}" -c "import src.b as b; assert b.fb()==2"',
+                "--test-baseline", str(hdir / "test_baseline_checksums.json"),
+                "--criteria-file", str(hdir / "U2_criteria.txt"),
+            )
+            self.assertEqual(vu2.returncode, 0, vu2.stdout)
+
+            # F-12: mutating code in Round 2 + passing --counter-proof-cmd MUST re-run F2P and fail (no stale log reuse)
+            (wt2 / "src" / "b.py").write_text("def fb():\n    return 999\n", encoding="utf-8")
+            vu2_stale = run_gate(
+                "verify-unit", "--unit-id", "U2", "--finding-id", "F2", "--worktree", str(wt2),
+                "--harness-dir", str(hdir), "--allowed-files", "src/b.py", "--expected-digest", d2,
+                "--f2p-cmd", f'"{sys.executable}" -c "import src.b as b; assert b.fb()==2"',
+                "--test-baseline", str(hdir / "test_baseline_checksums.json"),
+                "--criteria-file", str(hdir / "U2_criteria.txt"),
+                "--counter-proof-cmd", f'"{sys.executable}" -c "print(1)"',
+            )
+            self.assertEqual(vu2_stale.returncode, 1)
+            self.assertEqual(json.loads(vu2_stale.stdout)["failed_gate"], "f2p")
+
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt1)], check=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt2)], check=True)
 
 
 if __name__ == "__main__":

@@ -161,7 +161,7 @@ export function loadPluginSkills(baseSkillsDir = skillsDir, rootDir = pluginRoot
       name: frontmatter.name || entry.name,
       ...(frontmatter.description ? { description: frontmatter.description } : {}),
       path: skillPath,
-      content: `${content.replace(/<PLUGIN_ROOT>/g, entryDir).trimEnd()}\n\n${buildSkillOpenCodeContext(entryDir, rootDir)}\n`,
+      content: `${content.replace(/<(?:SKILL_ROOT|PLUGIN_ROOT)>/g, entryDir).trimEnd()}\n\n${buildSkillOpenCodeContext(entryDir, rootDir)}\n`,
       pluginRootDir: rootDir,
     });
   }

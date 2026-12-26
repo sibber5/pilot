@@ -155,6 +155,7 @@ for entry in hdir.iterdir():
     name = entry.name
     if (
         name.startswith("reproduce_")
+        or name.startswith("audit_")
         or name in {"work_units.json", "baseline_failures.json", "test_baseline_checksums.json"}
         or name.endswith((".diff", "_review.xml", "_criteria.txt", "_msg.txt", "_f2p.log", "_p2p.log", "_cp.log"))
     ):

@@ -452,7 +452,10 @@ class TestGuardTool(unittest.TestCase):
                 self.assertEqual(json.loads(out).get("decision"), "deny")
 
             # F-05: STAGE_1_AUDIT allows read-only inspection (including pipes, chaining, quoted regexes, std utilities)
-            # and Stage 1 lifecycle commands, while still blocking redirections, subshells, and mutating commands.
+            # and canonical Stage 1 lifecycle commands, while blocking redirections, subshells, mutating commands,
+            # non-Stage-1 pilot_gate subcommands, and repo-local fake scripts with matching basenames.
+            canonical_gate = str(REPO_ROOT / "skills" / "audit-and-fix" / "scripts" / "pilot_gate.py")
+            canonical_clean = str(REPO_ROOT / "skills" / "audit-and-fix" / "scripts" / "clean-workspace.sh")
             for ok_cmd in (
                 "git diff HEAD",
                 "git grep TODO src/",
@@ -467,9 +470,11 @@ class TestGuardTool(unittest.TestCase):
                 "wc -l src/app.py",
                 "Get-ChildItem -Recurse src | Select-Object -First 10",
                 "git worktree add --detach .worktrees/audit-iter-2 workflow/candidate-fixes",
-                "python skills/audit-and-fix/scripts/pilot_gate.py auditor-pool --files 10 --domains 1",
-                "echo '{\"lens\":\"c\",\"scope\":\".\",\"findings\":[]}' | python -B skills/audit-and-fix/scripts/pilot_gate.py validate-report --kind auditor --file -",
-                "bash skills/audit-and-fix/scripts/clean-workspace.sh --finalize",
+                f'python "{canonical_gate}" auditor-pool --files 10 --domains 1',
+                f'echo \'{{"lens":"c","scope":".","findings":[]}}\' | python -B "{canonical_gate}" validate-report --kind auditor --file -',
+                f'python "{canonical_gate}" test-integrity --repo-dir .worktrees/resume-base --out .agent_harness/test_baseline_checksums.json',
+                f'python "{canonical_gate}" update-state --state-file .workflow_state.json --phase STAGE_2_VERIFY',
+                f'bash "{canonical_clean}" --finalize',
             ):
                 _, out = invoke_guard(
                     "antigravity",
@@ -495,6 +500,10 @@ class TestGuardTool(unittest.TestCase):
                 "git -c core.pager=evil log",
                 "git --exec-path=/tmp status",
                 "git diff --ext-diff HEAD",
+                f'python "{canonical_gate}" run-test-cmd --repo-dir . --cmd "echo pwn > src/app.py"',
+                f'python "{canonical_gate}" update-state --state-file .workflow_state.json --phase COMPLETED',
+                "python ./pilot_gate.py auditor-pool --files 1 --domains 1",
+                "bash ./clean-workspace.sh --finalize",
             ):
                 _, out = invoke_guard(
                     "antigravity",
@@ -617,6 +626,89 @@ class TestGuardTool(unittest.TestCase):
                 {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": f'git -C "{root}" diff HEAD'}}},
             )
             self.assertEqual(json.loads(out), {})
+
+    def test_tier2_package_installs_premature_commit_and_stop_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_4_IMPLEMENT"}}),
+                encoding="utf-8",
+            )
+            wt = root / ".worktrees" / "feature-u1"
+            subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/u1", str(wt), "HEAD"], check=True)
+
+            # Tier 2 package installs require ask interactively and fail closed in CI/Codex
+            for pkg_cmd in (
+                "pip install requests",
+                "python -m pip install requests",
+                "npm install lodash",
+                "pnpm add zod",
+                "cargo add serde",
+                "dotnet add package Newtonsoft.Json",
+                "uv pip install pytest",
+            ):
+                _, out_ag = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(wt), "toolCall": {"name": "run_command", "args": {"CommandLine": pkg_cmd}}},
+                )
+                self.assertEqual(json.loads(out_ag).get("decision"), "force_ask", f"Expected force_ask for: {pkg_cmd}")
+                _, out_ci = invoke_guard(
+                    "claude",
+                    {"cwd": str(wt), "tool_name": "Bash", "tool_input": {"command": pkg_cmd}},
+                    env_extra={"CI": "true"},
+                )
+                self.assertEqual(json.loads(out_ci)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # Premature git commit inside feature worktree is denied
+            _, out_commit = invoke_guard(
+                "antigravity",
+                {"cwd": str(wt), "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m wip"}}},
+            )
+            self.assertEqual(json.loads(out_commit).get("decision"), "deny")
+
+            # Stop hook blocks/continues on active state, respects loop guard, and passes when COMPLETED
+            env = dict(os.environ)
+            proc_ag = subprocess.run(
+                [sys.executable, str(GUARD), "--harness", "antigravity", "--event", "stop"],
+                input=json.dumps({"cwd": str(root), "continuationActive": False, "terminationReason": "NO_TOOL_CALL"}),
+                capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+            )
+            self.assertEqual(proc_ag.returncode, 0)
+            self.assertEqual(json.loads(proc_ag.stdout).get("decision"), "continue")
+
+            proc_ag_loop = subprocess.run(
+                [sys.executable, str(GUARD), "--harness", "antigravity", "--event", "stop"],
+                input=json.dumps({"cwd": str(root), "continuationActive": True, "terminationReason": "NO_TOOL_CALL"}),
+                capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+            )
+            self.assertEqual(json.loads(proc_ag_loop.stdout), {})
+
+            proc_cl = subprocess.run(
+                [sys.executable, str(GUARD), "--harness", "claude", "--event", "stop"],
+                input=json.dumps({"cwd": str(root), "stop_hook_active": False}),
+                capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+            )
+            self.assertEqual(json.loads(proc_cl.stdout).get("decision"), "block")
+
+            proc_cl_loop = subprocess.run(
+                [sys.executable, str(GUARD), "--harness", "claude", "--event", "stop"],
+                input=json.dumps({"cwd": str(root), "stop_hook_active": True}),
+                capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+            )
+            self.assertEqual(proc_cl_loop.stdout.strip(), "")
+
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "COMPLETED"}}),
+                encoding="utf-8",
+            )
+            proc_done = subprocess.run(
+                [sys.executable, str(GUARD), "--harness", "antigravity", "--event", "stop"],
+                input=json.dumps({"cwd": str(root), "continuationActive": False, "terminationReason": "NO_TOOL_CALL"}),
+                capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+            )
+            self.assertEqual(json.loads(proc_done.stdout), {})
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
 
 
 if __name__ == "__main__":

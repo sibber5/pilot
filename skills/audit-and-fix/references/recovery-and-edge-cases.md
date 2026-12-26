@@ -22,13 +22,14 @@ When `setup-workspace` reports an active `.workflow_state.json` and the user ask
 3. Prune orphaned temporary worktrees from the interrupted session via `clean-workspace` (without `--finalize`).
 4. Check Gate 2 baselines in `<primary_repo>/.agent_harness/`:
    - If both `test_baseline_checksums.json` and `baseline_failures.json` (when a test suite exists) are already present, reuse them.
-   - If missing and `workflow/candidate-fixes != HEAD`, create a temporary detached worktree at `workflow/candidate-fixes`, record baselines from `<primary_repo>` (so relative `.agent_harness/` paths write to `<primary_repo>/.agent_harness/`, not inside the detached worktree), and remove that worktree via `clean-workspace <path>`:
+   - If missing and `workflow/candidate-fixes != HEAD`, create a temporary detached worktree at `workflow/candidate-fixes`, record baselines from `<primary_repo>` using `--out` (no shell `>` redirection, which is blocked during `STAGE_1_AUDIT`), and remove that worktree via `clean-workspace <path>`:
      ```bash
      git worktree add --detach .worktrees/resume-base workflow/candidate-fixes
-     <GATE> test-integrity --repo-dir .worktrees/resume-base > .agent_harness/test_baseline_checksums.json
+     <GATE> test-integrity --repo-dir .worktrees/resume-base --out .agent_harness/test_baseline_checksums.json
      <GATE> delta-test-gate --repo-dir .worktrees/resume-base --record-baseline .agent_harness/baseline_failures.json --cmd "<test_suite_cmd>" --timeout 120 --test-framework auto
      ```
-5. **Resume point:** Because `.workflow_state.json` persists iteration-level anchors and `episodic_memory` (`resolved_findings`, `unverified_tombstones`, `exhausted_implementation_findings`) rather than transient Stage 1–3 conversation transcripts, resume cleanly at **Stage 1** targeting `workflow/candidate-fixes` (which preserves all integrated fixes and tombstones while re-discovering any unintegrated work cleanly).
+     *(If `active_phase` is `STAGE_1_AUDIT` and `baseline_failures.json` was deleted externally, record `test-integrity --out` first and advance to `STAGE_2_VERIFY` before running `delta-test-gate`, or restart with `--fresh`.)*
+5. **Resume point:** Because `.workflow_state.json` persists iteration-level anchors and `episodic_memory` (`resolved_findings` recorded immediately after each Stage 4 Step 6 integration, `unverified_tombstones`, and `exhausted_implementation_findings`) rather than transient Stage 1–3 conversation transcripts, resume cleanly at **Stage 1** targeting `workflow/candidate-fixes`. If Stage 1 discovers 0 remaining candidates and `resolved_findings` is non-empty, report `STATUS_CONVERGED` and proceed to Final Delivery.
 
 ---
 
@@ -62,26 +63,27 @@ When a single confirmed finding requires `> 3` files or `> 5` symbols, choose on
 
 ## Stage 4 `verify-unit` Failure Recovery (Bounded `R_max = 2`)
 
-Every unit shares a hard cap of **`R_max = 2` total revision rounds** across Stage 4 Step 4 (`verify-unit`) and Step 5 (Gate 4 `reviewer`). Route `verify-unit` failures deterministically by `failed_gate`:
+Every unit shares a hard cap of **`R_max = 2` total attempts (initial Attempt 1 + at most 1 revision Attempt 2)** across Stage 4 Step 4 (`verify-unit`) and Step 5 (Gate 4 `reviewer`). Route `verify-unit` / `commit-unit` failures deterministically by `failed_gate`:
 
 | `failed_gate` | Required Action |
 | :--- | :--- |
 | `primary-repo-clean` or `harness-integrity` | **Halt unit immediately and escalate to user** (integrity breach; do not auto-retry). |
-| `check-boundary` or `test-integrity` | **Reset worktree cleanly** (`clean-workspace .worktrees/feature-<unit_id>` + recreate via `git worktree add -B workflow/feature/<unit_id> .worktrees/feature-<unit_id> workflow/candidate-fixes`) before spawning a fresh `implementer` with the violation JSON so Gate 1 hooks do not trap the retry on dirty test/out-of-scope files. Counts against `R_max = 2`. |
+| `check-boundary`, `test-integrity`, or `counter-proof-mutated-worktree` | **Reset worktree cleanly** (`clean-workspace .worktrees/feature-<unit_id>` + recreate via `git worktree add -B workflow/feature/<unit_id> .worktrees/feature-<unit_id> workflow/candidate-fixes`) before spawning a fresh `implementer` with the violation JSON so Gate 1 hooks do not trap the retry on dirty test/out-of-scope files. Counts against `R_max = 2`. |
 | `f2p`, `delta-test-gate`, `check-suppressions`, or `counter-proof` | Spawn a fresh `implementer` in the same worktree with the exact failure JSON (`output_tail`, `new_regressions`, or suppression findings) and re-run `verify-unit`. Counts against `R_max = 2`. |
-| Exhausted (`> 2` rounds) | Record `<GATE> update-state --state-file .workflow_state.json --add-exhausted <finding_id>` and move on (`FAILED_VERIFICATION` / `FAILED_REVIEW`). |
+| `verify-receipt` or `review-receipt` | Re-run `verify-unit` (if diff changed since last pass) and validate an `APPROVED` `ReviewerReport` with `--record-receipt-dir .agent_harness` before retrying `commit-unit`. |
+| Exhausted (`> 2` attempts) | Compute `tombstone-hash` and record `<GATE> update-state --state-file .workflow_state.json --add-exhausted-json '<json_with_finding_id>'` and move on (`FAILED_VERIFICATION` / `FAILED_REVIEW`). |
 
 ---
 
 ## Stage 4 Command-Only `counter_proof` Re-Review
 
-When a Round 2 `implementer` returns `status: "PATCHED"` with no code edits and an executable command in `counter_proof`:
-1. Inspect `counter_proof` against the red flags below (reject unsafe commands immediately).
+When an Attempt 2 `implementer` returns `status: "PATCHED"` with no code edits and an executable command in `counter_proof`:
+1. Inspect `counter_proof` against the red flags below (also checked deterministically by `pilot_gate.py`'s strict command preflight).
 2. Run `verify-unit` with `--counter-proof-cmd "<counter_proof>"` (same flags as Step 4):
    ```bash
    <GATE> verify-unit --unit-id <unit_id> --finding-id <finding_id> --worktree .worktrees/feature-<unit_id> --allowed-files <files...> --expected-digest <digest> --f2p-cmd "<f2p_cmd>" --p2p-cmd "<test_suite_cmd>" --baseline-failures .agent_harness/baseline_failures.json --test-baseline .agent_harness/test_baseline_checksums.json --criteria-file .agent_harness/<unit_id>_criteria.txt --counter-proof-cmd "<counter_proof>"
    ```
-   `verify-unit` executes `counter_proof` inside `.worktrees/feature-<unit_id>`, saves `.agent_harness/<unit_id>_cp.log`, verifies the worktree diff, primary checkout, harness digest, and test checksums remained unchanged, and rebuilds `.agent_harness/<unit_id>_review.xml` with `<counter_proof_log>`.
+   `verify-unit` executes `counter_proof` inside `.worktrees/feature-<unit_id>`, saves `.agent_harness/<unit_id>_cp.log`, verifies the worktree diff, primary checkout, harness digest, and test checksums remained unchanged (re-running F2P/P2P automatically if `diff_sha256` changed since Attempt 1), and rebuilds `.agent_harness/<unit_id>_review.xml` with `<counter_proof_log>`.
 3. Pass the rebuilt `.agent_harness/<unit_id>_review.xml` to a fresh `reviewer`.
 
 ---
@@ -92,15 +94,16 @@ If `integrate-unit` returns `REBASE_CONFLICT` (rebase is auto-aborted) or `POST_
 1. Allow **1 retry**:
    - Remove the stale worktree: `clean-workspace .worktrees/feature-<unit_id>`
    - Recreate from updated base: `git worktree add -B workflow/feature/<unit_id> .worktrees/feature-<unit_id> workflow/candidate-fixes`
-   - Re-run `implementer` with the conflict/failure context, re-run Gates 1–4 (`verify-unit` + `reviewer` + `commit-unit`), and re-run `integrate-unit`.
-2. If the retry fails (`CONFLICT_ABORT`), record `<GATE> update-state --state-file .workflow_state.json --add-exhausted <finding_id>` and continue with remaining units.
+   - Re-run `implementer` with the conflict/failure context, re-run Gates 1–4 (`verify-unit` + `reviewer` with `--record-receipt-dir` + `commit-unit`), and re-run `integrate-unit`.
+2. If the retry fails (`CONFLICT_ABORT`), compute `tombstone-hash` and record `<GATE> update-state --state-file .workflow_state.json --add-exhausted-json '<json_with_finding_id>'` and continue with remaining units.
 
 ---
 
 ## Command Inspection Red Flags (`reproduction_command` / `counter_proof`)
 
-Before executing any subagent-supplied `reproduction_command`, `reproduce_*` script, or `counter_proof`, reject any command or script containing:
+`pilot_gate.py` runs a deterministic preflight rejecting these patterns on `--f2p-cmd`, `--counter-proof-cmd`, `run-test-cmd --expect-fail`, and referenced `reproduce_*` scripts; also inspect commands and scripts manually before execution:
 - Network access (`curl`, `wget`, `Invoke-WebRequest`, `fetch`, raw sockets/HTTP calls to external hosts).
 - Reads or writes outside the worktree/tempdir (e.g., `../`, `~/.ssh`, `~/.aws`, `.env`, `<primary_repo>/.workflow_state.json`, or `<primary_repo>/.agent_harness/`).
-- Shell metacharacters/chaining (`;`, `&&`, `||`, `|`, `` ` ``, `$(...)`, `>`) not strictly required for invoking the test runner.
-- Package installation, git history/branch mutations, or suppression-bypass flags (`--no-verify`, `--ignore-errors`).
+- Non-cwd path resolution inside `reproduce_*` scripts (`__file__`, `import.meta.url`, `__dirname`).
+- Unquoted shell metacharacters/chaining (`;`, `&&`, `||`, `|`, `` ` ``, `$(...)`, `>`).
+- Package installation (Tier 2 gated by `guard_tool.py`), git history/branch mutations, or suppression-bypass flags (`--no-verify`, `--ignore-errors`).

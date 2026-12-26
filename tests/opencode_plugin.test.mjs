@@ -56,14 +56,14 @@ Body text.`;
   assert.equal(parsed.content, 'Body text.');
 });
 
-test('loadPluginSkills resolves <PLUGIN_ROOT> placeholder for loaded skills', () => {
+test('loadPluginSkills resolves <SKILL_ROOT> and legacy <PLUGIN_ROOT> placeholders for loaded skills', () => {
   const tmpSkillsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-skills-'));
   try {
     const sampleDir = path.join(tmpSkillsDir, 'sample-skill');
     fs.mkdirSync(sampleDir);
     fs.writeFileSync(
       path.join(sampleDir, 'SKILL.md'),
-      '---\nname: sample-skill\ndescription: Sample skill.\n---\nRun python "<PLUGIN_ROOT>/scripts/tool.py".\n',
+      '---\nname: sample-skill\ndescription: Sample skill.\n---\nRun python "<SKILL_ROOT>/scripts/tool.py" and "<PLUGIN_ROOT>/scripts/legacy.py".\n',
       'utf8'
     );
 
@@ -71,6 +71,7 @@ test('loadPluginSkills resolves <PLUGIN_ROOT> placeholder for loaded skills', ()
     assert.equal(synthetic.length, 1);
     assert.equal(synthetic[0].name, 'sample-skill');
     assert.ok(synthetic[0].content.includes(sampleDir));
+    assert.ok(!synthetic[0].content.includes('<SKILL_ROOT>'));
     assert.ok(!synthetic[0].content.includes('<PLUGIN_ROOT>'));
   } finally {
     fs.rmSync(tmpSkillsDir, { recursive: true, force: true });
@@ -81,6 +82,7 @@ test('loadPluginSkills resolves <PLUGIN_ROOT> placeholder for loaded skills', ()
   for (const skill of repoSkills) {
     assert.ok(skill.name);
     assert.ok(skill.content);
+    assert.ok(!skill.content.includes('<SKILL_ROOT>'));
     assert.ok(!skill.content.includes('<PLUGIN_ROOT>'));
     assert.ok(skill.content.includes('Pilot OpenCode Tool Mapping'));
   }

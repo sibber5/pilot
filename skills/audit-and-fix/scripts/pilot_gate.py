@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import glob
 import hashlib
 import importlib.util
 import io
@@ -69,6 +70,18 @@ SENSITIVE_ENV_RE = re.compile(
     r"(?:^|_)(?:API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|PRIVATE_KEY)$"
     r"|^(?:AWS_|GITHUB_|GH_|NPM_TOKEN|PYPI_|GOOGLE_APPLICATION_CREDENTIALS|SSH_AUTH_SOCK|ANTHROPIC_|OPENAI_|GEMINI_)",
     re.IGNORECASE,
+)
+
+CMD_RED_FLAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("network-tool", re.compile(r"\b(?:curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|ncat|nc)\b", re.IGNORECASE)),
+    ("sensitive-path", re.compile(r"(?:~[/\\]\.(?:ssh|aws)|\.ssh[/\\]|\.aws[/\\]|/etc/passwd|\.workflow_state\.json)", re.IGNORECASE)),
+    ("bypass-flag", re.compile(r"(?:^|\s)--no-verify(?=\s|$)")),
+)
+
+REPRO_SCRIPT_RED_FLAGS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("non-cwd-path", re.compile(r"\b__file__\b|\bimport\.meta\.url\b|\b__dirname\b")),
+    ("network-call", re.compile(r"\b(?:urllib\.request|http\.client|requests\.(?:get|post|put|delete|head|request)|httpx\.|aiohttp|socket\.create_connection|fetch\s*\()")),
+    ("sensitive-path", re.compile(r"(?:~[/\\]\.(?:ssh|aws)|\.ssh[/\\]|\.aws[/\\]|/etc/passwd|\.workflow_state\.json)", re.IGNORECASE)),
 )
 
 SUPPRESSION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -611,7 +624,14 @@ def cmd_test_integrity(args: argparse.Namespace) -> int:
         return _emit({"status": "ERROR", "message": str(exc)}, 2)
 
     if not args.baseline:
-        return _emit({"status": "SNAPSHOT_OK", "count": len(current), "checksums": current}, 0)
+        payload = {"status": "SNAPSHOT_OK", "count": len(current), "checksums": current}
+        if getattr(args, "out", None):
+            out_path = Path(args.out)
+            if not out_path.is_absolute():
+                out_path = Path.cwd() / out_path
+            _atomic_write_text(out_path, json.dumps(payload, indent=2) + "\n")
+            payload["out_file"] = str(out_path)
+        return _emit(payload, 0)
 
     baseline_path = Path(args.baseline)
     try:
@@ -685,6 +705,88 @@ def _check_cmd_for_tier3(cmd: str, repo_dir: Path) -> str | None:
         return guard._tier3_reason(cmd, ctx)
     except Exception as exc:
         return f"Tier 3 guard check failed (fail-closed): {exc}"
+
+
+def _has_unquoted_shell_chaining_or_subshell(cmd: str) -> str | None:
+    """Quote-aware scan rejecting unquoted chaining, redirection, and command substitution."""
+    quote: str | None = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+                i += 1
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and cmd[i + 1] == "("):
+                return "command substitution (`...` or $(...)) is disallowed"
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "`" or (ch == "$" and i + 1 < n and cmd[i + 1] == "("):
+            return "command substitution (`...` or $(...)) is disallowed"
+        if ch in (";", "|", ">", "<", "\n", "\r"):
+            return f"unquoted shell metacharacter '{ch}' is disallowed"
+        if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
+            return "unquoted shell chaining ('&&') is disallowed"
+        i += 1
+    if quote is not None:
+        return "unclosed quote in command"
+    return None
+
+
+def _check_cmd_red_flags(cmd: str) -> str | None:
+    meta_err = _has_unquoted_shell_chaining_or_subshell(cmd)
+    if meta_err is not None:
+        return f"Command red flag rejected: {meta_err}."
+    for label, pat in CMD_RED_FLAG_PATTERNS:
+        if pat.search(cmd):
+            return f"Command red flag rejected ({label}): unsafe pattern in command."
+    return None
+
+
+def _check_repro_script(script_path: Path) -> str | None:
+    if not script_path.is_file():
+        return f"Reproduction script not found: {script_path}"
+    try:
+        content = script_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"Failed to read reproduction script: {exc}"
+    for label, pat in REPRO_SCRIPT_RED_FLAGS:
+        m = pat.search(content)
+        if m:
+            return (
+                f"Reproduction script red flag ({label}) in '{script_path.name}': "
+                f"matched {m.group(0)!r}. Use Path.cwd()/process.cwd() and avoid network or sensitive-path access."
+            )
+    return None
+
+
+def _extract_repro_script_from_cmd(cmd: str, repo_dir: Path) -> Path | None:
+    m = re.search(r"""["']?([^"'\s]*\.agent_harness[/\\]reproduce_[A-Za-z0-9._-]+\.[A-Za-z0-9]+)["']?""", cmd)
+    if not m:
+        return None
+    raw = m.group(1)
+    p = Path(raw)
+    if p.is_absolute():
+        return p if p.is_file() else None
+    for base in (Path.cwd(), repo_dir):
+        cand = (base / p).resolve()
+        if cand.is_file():
+            return cand
+    return None
 
 
 def _build_subprocess_env(pass_env: list[str] | None = None) -> dict[str, str]:
@@ -786,6 +888,17 @@ def cmd_run_test_cmd(args: argparse.Namespace) -> int:
     blocked = _check_cmd_for_tier3(args.cmd, repo_dir)
     if blocked is not None:
         return _emit({"status": "TIER3_COMMAND_BLOCKED", "message": blocked}, 2)
+    strict_cmd = bool(getattr(args, "strict_command", False)) or expect_fail
+    if strict_cmd:
+        rf_err = _check_cmd_red_flags(args.cmd)
+        if rf_err is not None:
+            return _emit({"status": "COMMAND_RED_FLAG_BLOCKED", "message": rf_err}, 2)
+    repro_script_arg = getattr(args, "check_repro_script", None)
+    repro_path = Path(repro_script_arg) if repro_script_arg else (_extract_repro_script_from_cmd(args.cmd, repo_dir) if strict_cmd else None)
+    if repro_path is not None:
+        script_err = _check_repro_script(repro_path)
+        if script_err is not None:
+            return _emit({"status": "REPRO_SCRIPT_RED_FLAG", "message": script_err}, 2)
     if repeat == 1 and not expect_fail:
         result = _execute_command_guarded(
             args.cmd, repo_dir, args.timeout, args.save_log, getattr(args, "pass_env", None)
@@ -1138,16 +1251,18 @@ def _compact_state_file(
             compact_digests = compact_digests[-20:]
         ep["historical_execution_digests"] = compact_digests
 
-    # Strip verbose diffs/bodies from resolved findings
+    # Strip verbose diffs/bodies from resolved findings while preserving semantic fingerprint keys
     compact_resolved: list[dict[str, Any]] = []
     for rf in ep.get("resolved_findings") or []:
         if isinstance(rf, dict):
-            compact_resolved.append(
-                {
-                    "finding_id": rf.get("finding_id", ""),
-                    "commit_hash": rf.get("commit_hash", rf.get("commit", "")),
-                }
-            )
+            entry: dict[str, Any] = {
+                "finding_id": rf.get("finding_id", ""),
+                "commit_hash": rf.get("commit_hash", rf.get("commit", "")),
+            }
+            for k in ("canonical_key", "signature_hash", "ast_kind"):
+                if rf.get(k) is not None:
+                    entry[k] = rf[k]
+            compact_resolved.append(entry)
         elif isinstance(rf, str):
             compact_resolved.append({"finding_id": rf, "commit_hash": ""})
     ep["resolved_findings"] = compact_resolved
@@ -1275,11 +1390,48 @@ def cmd_tombstone_hash(args: argparse.Namespace) -> int:
     )
 
 
+def _disambiguate_finding_id(base_id: str, used: set[str]) -> str:
+    idx = 1
+    while True:
+        suffix = f"-{idx}"
+        prefix = base_id[: max(1, 64 - len(suffix))]
+        cand = f"{prefix}{suffix}"
+        if cand not in used and _is_safe_id(cand):
+            return cand
+        idx += 1
+
+
+def _expand_report_paths(raw_reports: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Expand glob patterns cross-platform (Windows pwsh/cmd do not expand globs for python)."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    errors: list[dict[str, Any]] = []
+    for entry in raw_reports:
+        if any(ch in entry for ch in ("*", "?", "[")):
+            matches = sorted(glob.glob(entry))
+            if not matches:
+                errors.append({"file": entry, "errors": [f"Glob pattern matched 0 report files: {entry}"]})
+                continue
+            for m in matches:
+                norm = str(Path(m))
+                if norm not in seen:
+                    seen.add(norm)
+                    expanded.append(m)
+        else:
+            norm = str(Path(entry))
+            if norm not in seen:
+                seen.add(norm)
+                expanded.append(entry)
+    return expanded, errors
+
+
 def cmd_merge_audits(args: argparse.Namespace) -> int:
     """Validate, deduplicate, and filter Stage 1 AuditorReport files against tombstones and known findings."""
     tombstone_hashes: set[str] = set()
     tombstone_keys: set[str] = set()
-    known_ids: set[str] = set()
+    known_hashes: set[str] = set()
+    known_keys: set[str] = set()
+    historical_ids: set[str] = set()
 
     if args.state_file:
         sp = Path(args.state_file)
@@ -1299,41 +1451,61 @@ def cmd_merge_audits(args: argparse.Namespace) -> int:
                 if ck:
                     tombstone_keys.add(ck)
         for rf in ep.get("resolved_findings") or []:
-            if isinstance(rf, dict) and rf.get("finding_id"):
-                known_ids.add(str(rf["finding_id"]).strip())
+            if isinstance(rf, dict):
+                if rf.get("finding_id"):
+                    historical_ids.add(str(rf["finding_id"]).strip())
+                sh = str(rf.get("signature_hash") or "").strip().lower()
+                ck = str(rf.get("canonical_key") or "").strip()
+                if sh:
+                    known_hashes.add(sh)
+                if ck:
+                    known_keys.add(ck)
             elif isinstance(rf, str) and rf.strip():
-                known_ids.add(rf.strip())
+                historical_ids.add(rf.strip())
         for exh in ep.get("exhausted_implementation_findings") or []:
-            if isinstance(exh, str) and exh.strip():
-                known_ids.add(exh.strip())
+            if isinstance(exh, dict):
+                if exh.get("finding_id"):
+                    historical_ids.add(str(exh["finding_id"]).strip())
+                sh = str(exh.get("signature_hash") or "").strip().lower()
+                ck = str(exh.get("canonical_key") or "").strip()
+                if sh:
+                    known_hashes.add(sh)
+                if ck:
+                    known_keys.add(ck)
+            elif isinstance(exh, str) and exh.strip():
+                historical_ids.add(exh.strip())
 
+    report_paths, invalid_reports = _expand_report_paths(args.reports)
     sev_rank = {"high": 3, "medium": 2, "low": 1}
     merged: dict[tuple[str, str, str], dict[str, Any]] = {}
     dropped_tombstones = 0
     dropped_duplicates = 0
     dropped_known = 0
-    invalid_reports: list[dict[str, Any]] = []
 
-    for rep_path in args.reports:
+    for rep_path in report_paths:
         rc, vr = _call_gate_json(
             cmd_validate_report,
-            argparse.Namespace(kind="auditor", file=rep_path),
+            argparse.Namespace(kind="auditor", file=rep_path, record_receipt_dir=None),
         )
         if rc != 0:
             invalid_reports.append({"file": rep_path, "errors": vr.get("errors", [])})
             continue
         data = json.loads(Path(rep_path).read_text(encoding="utf-8"))
         for finding in data.get("findings") or []:
-            fid = str(finding["finding_id"]).strip()
-            if fid in known_ids:
-                dropped_known += 1
-                continue
             fp = str(finding["file_path"])
             sym = str(finding["symbol_name"])
             cat = str(finding["category"])
             ast_kind = finding.get("ast_kind")
             base_key, base_hash = _tombstone_signature(fp, sym, cat, None)
             kind_key, kind_hash = _tombstone_signature(fp, sym, cat, ast_kind) if ast_kind else (base_key, base_hash)
+            if (
+                base_hash in known_hashes
+                or kind_hash in known_hashes
+                or base_key in known_keys
+                or kind_key in known_keys
+            ):
+                dropped_known += 1
+                continue
             if (
                 base_hash in tombstone_hashes
                 or kind_hash in tombstone_hashes
@@ -1347,9 +1519,9 @@ def cmd_merge_audits(args: argparse.Namespace) -> int:
             if dedupe_key in merged:
                 dropped_duplicates += 1
                 if sev_rank.get(finding["severity"], 0) > sev_rank.get(merged[dedupe_key]["severity"], 0):
-                    merged[dedupe_key] = finding
+                    merged[dedupe_key] = dict(finding)
             else:
-                merged[dedupe_key] = finding
+                merged[dedupe_key] = dict(finding)
 
     if invalid_reports:
         return _emit({"status": "INVALID_REPORT", "invalid_reports": invalid_reports}, 1)
@@ -1358,6 +1530,23 @@ def cmd_merge_audits(args: argparse.Namespace) -> int:
         merged.values(),
         key=lambda f: (-sev_rank.get(f["severity"], 0), f["file_path"], f["symbol_name"], f["finding_id"]),
     )
+
+    # Guarantee globally unique finding_ids across parallel auditors and prior iterations
+    id_counts: dict[str, int] = {}
+    for cand in candidates:
+        fid = str(cand["finding_id"]).strip()
+        id_counts[fid] = id_counts.get(fid, 0) + 1
+    used_ids = set(historical_ids)
+    for cand in candidates:
+        fid = str(cand["finding_id"]).strip()
+        if id_counts.get(fid, 0) > 1 or fid in used_ids:
+            new_id = _disambiguate_finding_id(fid, used_ids)
+            cand["finding_id"] = new_id
+            used_ids.add(new_id)
+        else:
+            cand["finding_id"] = fid
+            used_ids.add(fid)
+
     return _emit(
         {
             "status": "OK",
@@ -1654,6 +1843,19 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
 
     if errors:
         return _emit({"status": "INVALID_REPORT", "kind": kind, "errors": errors}, 1)
+
+    receipt_dir = getattr(args, "record_receipt_dir", None)
+    if kind == "reviewer" and receipt_dir:
+        uid = str(data["unit_id"]).strip()
+        rpath = Path(receipt_dir) / "units" / uid / "verify_receipt.json"
+        if rpath.is_file():
+            try:
+                rec = json.loads(rpath.read_text(encoding="utf-8"))
+                if isinstance(rec, dict):
+                    rec["reviewer_approved"] = data.get("verdict") == "APPROVED"
+                    _atomic_write_text(rpath, json.dumps(rec, indent=2) + "\n")
+            except (OSError, ValueError):
+                pass
     return _emit({"status": "VALID", "kind": kind}, 0)
 
 
@@ -1702,12 +1904,43 @@ def cmd_update_state(args: argparse.Namespace) -> int:
         ep["archived_patch_hashes_pruned"] = int(ep.get("archived_patch_hashes_pruned", 0)) + pruned
         ep["cumulative_patch_hashes"] = ep["cumulative_patch_hashes"][-MAX_PATCH_HASHES_RETAINED:]
 
+    def _resolved_exists(fid: str, sha: str, sig: str) -> bool:
+        for existing in ep["resolved_findings"]:
+            if isinstance(existing, dict):
+                if sig and str(existing.get("signature_hash") or "").lower() == sig.lower():
+                    return True
+                if existing.get("finding_id") == fid and existing.get("commit_hash") == sha:
+                    return True
+        return False
+
     for item in args.add_resolved or []:
         if ":" in item:
             fid, sha = item.split(":", 1)
         else:
             fid, sha = item, ""
-        ep["resolved_findings"].append({"finding_id": fid.strip(), "commit_hash": sha.strip()})
+        fid_s, sha_s = fid.strip(), sha.strip()
+        if fid_s and not _resolved_exists(fid_s, sha_s, ""):
+            ep["resolved_findings"].append({"finding_id": fid_s, "commit_hash": sha_s})
+
+    for raw_res in getattr(args, "add_resolved_json", None) or []:
+        try:
+            obj = json.loads(raw_res)
+        except ValueError as exc:
+            return _emit({"status": "ERROR", "message": f"Invalid --add-resolved-json: {exc}"}, 2)
+        if not isinstance(obj, dict) or not isinstance(obj.get("finding_id"), str) or not obj["finding_id"].strip():
+            return _emit(
+                {"status": "ERROR", "message": "--add-resolved-json must be a JSON object with non-empty 'finding_id'."},
+                2,
+            )
+        fid_s = obj["finding_id"].strip()
+        sha_s = str(obj.get("commit_hash") or "").strip()
+        sig_s = str(obj.get("signature_hash") or "").strip()
+        entry: dict[str, Any] = {"finding_id": fid_s, "commit_hash": sha_s}
+        for k in ("canonical_key", "signature_hash", "ast_kind"):
+            if obj.get(k) is not None:
+                entry[k] = obj[k]
+        if not _resolved_exists(fid_s, sha_s, sig_s):
+            ep["resolved_findings"].append(entry)
 
     for raw_tomb in args.add_tombstone_json or []:
         try:
@@ -1730,9 +1963,45 @@ def cmd_update_state(args: argparse.Namespace) -> int:
             )
         ep["unverified_tombstones"].append(tomb)
 
+    def _exhausted_exists(fid: str, sig: str) -> bool:
+        for existing in ep["exhausted_implementation_findings"]:
+            if isinstance(existing, dict):
+                if sig and str(existing.get("signature_hash") or "").lower() == sig.lower():
+                    return True
+                if fid and existing.get("finding_id") == fid:
+                    return True
+            elif isinstance(existing, str) and fid and existing == fid:
+                return True
+        return False
+
     for exh in args.add_exhausted or []:
-        if exh.strip() and exh.strip() not in ep["exhausted_implementation_findings"]:
-            ep["exhausted_implementation_findings"].append(exh.strip())
+        exh_s = exh.strip()
+        if exh_s and not _exhausted_exists(exh_s, ""):
+            ep["exhausted_implementation_findings"].append(exh_s)
+
+    for raw_exh in getattr(args, "add_exhausted_json", None) or []:
+        try:
+            obj = json.loads(raw_exh)
+        except ValueError as exc:
+            return _emit({"status": "ERROR", "message": f"Invalid --add-exhausted-json: {exc}"}, 2)
+        if (
+            not isinstance(obj, dict)
+            or not isinstance(obj.get("canonical_key"), str)
+            or not obj["canonical_key"].strip()
+            or not isinstance(obj.get("signature_hash"), str)
+            or not obj["signature_hash"].strip()
+        ):
+            return _emit(
+                {
+                    "status": "ERROR",
+                    "message": "--add-exhausted-json must be a JSON object with non-empty 'canonical_key' and 'signature_hash' (plus optional 'finding_id').",
+                },
+                2,
+            )
+        fid_s = str(obj.get("finding_id") or "").strip()
+        sig_s = obj["signature_hash"].strip()
+        if not _exhausted_exists(fid_s, sig_s):
+            ep["exhausted_implementation_findings"].append(obj)
 
     metrics = dict(ws.get("convergence_metrics") or {})
     metrics["iterations_completed"] = int(state.get("iteration_index", 0))
@@ -1880,10 +2149,26 @@ def _format_untracked_file_diff(worktree: Path, rel_path: str) -> str:
     return header + hunk
 
 
+def _resolve_diff_anchor(worktree: Path, base_ref: str) -> str:
+    """Use merge-base(HEAD, base_ref) so sibling units integrating onto base_ref never poison this worktree's diff."""
+    mb_proc = subprocess.run(
+        ["git", "-C", str(worktree), "merge-base", "HEAD", base_ref],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if mb_proc.returncode == 0 and mb_proc.stdout.strip():
+        return mb_proc.stdout.strip()
+    return base_ref
+
+
 def _collect_worktree_diff(worktree: Path, base_ref: str) -> tuple[str | None, str | None]:
     """Collect unified diff for tracked changes + non-excluded untracked files without mutating git index."""
+    diff_anchor = _resolve_diff_anchor(worktree, base_ref)
     diff_proc = subprocess.run(
-        ["git", "-C", str(worktree), "-c", "core.quotepath=false", "diff", base_ref],
+        ["git", "-C", str(worktree), "-c", "core.quotepath=false", "diff", diff_anchor],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -2013,6 +2298,16 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     p2p_log = harness_dir / f"{args.unit_id}_p2p.log"
     cp_log = harness_dir / f"{args.unit_id}_cp.log"
     review_xml = harness_dir / f"{args.unit_id}_review.xml"
+    receipt_file = harness_dir / "units" / args.unit_id / "verify_receipt.json"
+    current_diff_sha = _sha256_text(diff_text)
+    prior_diff_sha = ""
+    if receipt_file.is_file():
+        try:
+            prior_rec = json.loads(receipt_file.read_text(encoding="utf-8"))
+            if isinstance(prior_rec, dict) and prior_rec.get("passed") is True:
+                prior_diff_sha = str(prior_rec.get("diff_sha256") or "")
+        except (OSError, ValueError):
+            prior_diff_sha = ""
     _atomic_write_text(diff_file, diff_text)
 
     rc, cb = _call_gate_json(
@@ -2052,6 +2347,8 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
                 pass_env=getattr(args, "pass_env", None),
                 repeat=1,
                 expect_fail=False,
+                strict_command=True,
+                check_repro_script=None,
             ),
         )
         if rc != 0:
@@ -2081,7 +2378,8 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
                 1,
             )
 
-    if not ran_cp or not f2p_log.is_file():
+    can_reuse_logs = ran_cp and bool(prior_diff_sha) and prior_diff_sha == current_diff_sha
+    if not can_reuse_logs or not f2p_log.is_file():
         rc, f2p = _call_gate_json(
             cmd_run_test_cmd,
             argparse.Namespace(
@@ -2092,6 +2390,8 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
                 pass_env=getattr(args, "pass_env", None),
                 repeat=1,
                 expect_fail=False,
+                strict_command=True,
+                check_repro_script=None,
             ),
         )
         if rc != 0:
@@ -2100,7 +2400,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     ran_p2p = False
     if args.p2p_cmd:
         ran_p2p = True
-        if not ran_cp or not p2p_log.is_file():
+        if not can_reuse_logs or not p2p_log.is_file():
             rc, p2p = _call_gate_json(
                 cmd_delta_test_gate,
                 argparse.Namespace(
@@ -2151,10 +2451,20 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     if rc != 0:
         return _emit({"status": "FAILED", "failed_gate": "build-review-packet", "details": brp}, rc)
 
+    receipt_payload = {
+        "unit_id": args.unit_id,
+        "finding_id": args.finding_id,
+        "diff_sha256": current_diff_sha,
+        "passed": True,
+        "reviewer_approved": False,
+    }
+    _atomic_write_text(receipt_file, json.dumps(receipt_payload, indent=2) + "\n")
+
     artifacts: dict[str, str] = {
         "diff_file": str(diff_file),
         "f2p_log": str(f2p_log),
         "review_packet": str(review_xml),
+        "verify_receipt": str(receipt_file),
     }
     if ran_p2p:
         artifacts["p2p_log"] = str(p2p_log)
@@ -2166,6 +2476,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
             "status": "PASSED",
             "unit_id": args.unit_id,
             "finding_id": args.finding_id,
+            "diff_sha256": current_diff_sha,
             "touched_files": cb.get("touched_files", []),
             "artifacts": artifacts,
         },
@@ -2174,7 +2485,7 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
 
 
 def cmd_commit_unit(args: argparse.Namespace) -> int:
-    """Deterministically verify Gate 1 boundaries, stage ONLY validated touched_files, and commit."""
+    """Deterministically verify Gate 1 boundaries and verification receipts, stage ONLY touched_files, and commit."""
     if not _is_safe_id(args.unit_id):
         return _emit({"status": "ERROR", "message": f"Invalid --unit-id: {args.unit_id!r}"}, 2)
     worktree = Path(args.worktree).resolve()
@@ -2224,6 +2535,79 @@ def cmd_commit_unit(args: argparse.Namespace) -> int:
     touched = [p for p in (cb.get("touched_files") or []) if isinstance(p, str) and p.strip()]
     if not touched:
         return _emit({"status": "ERROR", "message": "No validated touched_files to commit."}, 1)
+
+    # Verify diff-bound Gate 1-3 receipt (and optional Gate 4 review approval) before committing
+    harness_dir_raw = getattr(args, "harness_dir", None)
+    harness_dir = (
+        Path(harness_dir_raw).resolve()
+        if harness_dir_raw
+        else (_resolve_primary_repo_from_worktree(worktree) / ".agent_harness").resolve()
+    )
+    receipt_file = harness_dir / "units" / args.unit_id / "verify_receipt.json"
+    if not receipt_file.is_file():
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "verify-receipt",
+                "details": {"message": f"Missing verification receipt at '{receipt_file}'. Run verify-unit first."},
+            },
+            1,
+        )
+    try:
+        receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "verify-receipt",
+                "details": {"message": f"Unreadable verification receipt: {exc}"},
+            },
+            1,
+        )
+    current_diff_sha = _sha256_text(diff_text)
+    if not isinstance(receipt, dict) or receipt.get("passed") is not True or receipt.get("diff_sha256") != current_diff_sha:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "verify-receipt",
+                "details": {
+                    "message": "Worktree diff does not match the last passing verify-unit receipt; re-run verify-unit.",
+                },
+            },
+            1,
+        )
+    if receipt.get("reviewer_approved") is not True:
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "review-receipt",
+                "details": {
+                    "message": "Gate 4 ReviewerReport APPROVED receipt not recorded. Validate APPROVED report with --record-receipt-dir first.",
+                },
+            },
+            1,
+        )
+
+    # If implementer prematurely committed inside the feature worktree, soft-reset to merge-base
+    # so only validated touched_files are committed with the coordinator's message.
+    diff_anchor = _resolve_diff_anchor(worktree, args.base_ref)
+    ahead_proc = subprocess.run(
+        ["git", "-C", str(worktree), "rev-list", "--count", f"{diff_anchor}..HEAD"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if ahead_proc.returncode == 0 and ahead_proc.stdout.strip().isdigit() and int(ahead_proc.stdout.strip()) > 0:
+        reset_proc = subprocess.run(
+            ["git", "-C", str(worktree), "reset", "--soft", diff_anchor],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if reset_proc.returncode != 0:
+            return _emit({"status": "ERROR", "message": reset_proc.stderr.strip() or "git reset --soft failed"}, 2)
 
     add_proc = subprocess.run(
         ["git", "-C", str(worktree), "add", "--", *touched],
@@ -2292,7 +2676,7 @@ def _resolve_primary_repo_from_worktree(worktree: Path) -> Path:
 
 
 def cmd_integrate_unit(args: argparse.Namespace) -> int:
-    """Stage 5 single-lane integration: fast-forward or rebase + re-verify + fast-forward."""
+    """Stage 4 Step 6 per-stage single-lane integration: fast-forward or rebase + re-verify + fast-forward."""
     if not _is_safe_id(args.unit_id):
         return _emit({"status": "ERROR", "message": f"Invalid --unit-id: {args.unit_id!r}"}, 2)
     worktree = Path(args.worktree).resolve()
@@ -2328,7 +2712,52 @@ def cmd_integrate_unit(args: argparse.Namespace) -> int:
             2,
         )
 
+    # Refuse to integrate dirty/uncommitted worktrees or 0-commit branches (prevents silent data loss)
+    st_proc = subprocess.run(
+        ["git", "-C", str(worktree), "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if st_proc.returncode != 0:
+        return _emit({"status": "ERROR", "message": st_proc.stderr.strip() or "git status failed"}, 2)
+    dirty_wt: list[str] = []
+    for ln in st_proc.stdout.splitlines():
+        if not ln.strip():
+            continue
+        code = ln[:2]
+        rel = ln[3:].strip().strip('"').replace("\\", "/").rstrip("/")
+        if code == "??" and rel and _is_excluded_untracked(rel):
+            continue
+        dirty_wt.append(ln)
+    if dirty_wt:
+        return _emit(
+            {
+                "status": "ERROR",
+                "message": "Feature worktree has uncommitted changes; run commit-unit before integrate-unit.",
+                "dirty_entries": dirty_wt,
+            },
+            2,
+        )
+
     primary_repo = _resolve_primary_repo_from_worktree(worktree)
+    ahead_proc = subprocess.run(
+        ["git", "-C", str(primary_repo), "rev-list", "--count", f"{integration_branch}..{feature_branch}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if ahead_proc.returncode != 0 or not ahead_proc.stdout.strip().isdigit() or int(ahead_proc.stdout.strip()) == 0:
+        return _emit(
+            {
+                "status": "ERROR",
+                "message": f"Feature branch '{feature_branch}' has 0 commits ahead of '{integration_branch}'; run commit-unit before integrate-unit.",
+            },
+            2,
+        )
     anc_proc = subprocess.run(
         ["git", "-C", str(primary_repo), "merge-base", "--is-ancestor", integration_branch, feature_branch],
         capture_output=True,
@@ -2382,6 +2811,10 @@ def cmd_integrate_unit(args: argparse.Namespace) -> int:
                 timeout=args.timeout,
                 save_log=None,
                 pass_env=getattr(args, "pass_env", None),
+                repeat=1,
+                expect_fail=False,
+                strict_command=True,
+                check_repro_script=None,
             ),
         )
         if rc != 0:
@@ -2503,6 +2936,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ti = sub.add_parser("test-integrity", help="Gate 2: Snapshot or verify SHA-256 checksums of test files")
     p_ti.add_argument("--repo-dir", required=True)
     p_ti.add_argument("--baseline", default=None)
+    p_ti.add_argument("--out", default=None, help="Atomically write baseline snapshot JSON to this path")
     p_ti.set_defaults(func=cmd_test_integrity)
 
     p_rt = sub.add_parser("run-test-cmd", help="Run test command with process-tree timeout guard")
@@ -2512,6 +2946,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--save-log", default=None)
     p_rt.add_argument("--repeat", type=int, default=1, help="Number of times to execute the command (e.g., 3 for K=3 F2P proof)")
     p_rt.add_argument("--expect-fail", action="store_true", help="Return 0 only when all --repeat runs exit non-zero")
+    p_rt.add_argument("--strict-command", action="store_true", help="Enforce deterministic red-flag preflight on --cmd")
+    p_rt.add_argument("--check-repro-script", default=None, help="Static-check reproduction script for __file__/import.meta.url and unsafe calls")
     p_rt.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child process")
     p_rt.set_defaults(func=cmd_run_test_cmd)
 
@@ -2570,6 +3006,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vr = sub.add_parser("validate-report", help="Validate structured JSON report against role contract")
     p_vr.add_argument("--kind", required=True, choices=("auditor", "verifier", "implementer", "reviewer"))
     p_vr.add_argument("--file", required=True, help="JSON file path or '-' for stdin")
+    p_vr.add_argument("--record-receipt-dir", default=None, help="For reviewer reports, record approval into <dir>/units/<unit_id>/verify_receipt.json")
     p_vr.set_defaults(func=cmd_validate_report)
 
     p_us = sub.add_parser("update-state", help="Atomically update .workflow_state.json and convergence metrics")
@@ -2584,8 +3021,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_us.add_argument("--increment-iteration", action="store_true")
     p_us.add_argument("--add-patch-hash", action="append", default=None)
     p_us.add_argument("--add-resolved", action="append", default=None, help="FINDING_ID:COMMIT_SHA")
+    p_us.add_argument("--add-resolved-json", action="append", default=None, help="JSON object with finding_id, commit_hash, canonical_key, signature_hash")
     p_us.add_argument("--add-tombstone-json", action="append", default=None)
     p_us.add_argument("--add-exhausted", action="append", default=None)
+    p_us.add_argument("--add-exhausted-json", action="append", default=None, help="JSON object with canonical_key, signature_hash, finding_id")
     p_us.add_argument("--oscillation-detected", action="store_true")
     p_us.set_defaults(func=cmd_update_state)
 
@@ -2627,16 +3066,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_vu.add_argument("--pass-env", action="append", default=None, help="Explicitly pass a scrubbed env var to child processes")
     p_vu.set_defaults(func=cmd_verify_unit)
 
-    p_cu = sub.add_parser("commit-unit", help="Stage 4: Validate Gate 1 boundaries, stage ONLY touched_files, and commit")
+    p_cu = sub.add_parser("commit-unit", help="Stage 4: Validate Gate 1 boundaries and verify/review receipts, stage ONLY touched_files, and commit")
     p_cu.add_argument("--unit-id", required=True)
     p_cu.add_argument("--worktree", required=True)
+    p_cu.add_argument("--harness-dir", default=None, help="Primary repo .agent_harness directory (defaults to <primary_repo>/.agent_harness)")
     p_cu.add_argument("--base-ref", default="workflow/candidate-fixes")
     p_cu.add_argument("--allowed-files", nargs="+", required=True)
     p_cu.add_argument("--allow-build-files", action="store_true")
     p_cu.add_argument("--msg-file", required=True)
     p_cu.set_defaults(func=cmd_commit_unit)
 
-    p_iu = sub.add_parser("integrate-unit", help="Stage 5 single-lane integration: fast-forward or rebase + re-verify")
+    p_iu = sub.add_parser("integrate-unit", help="Stage 4 Step 6 per-stage single-lane integration: fast-forward or rebase + re-verify")
     p_iu.add_argument("--unit-id", required=True)
     p_iu.add_argument("--worktree", required=True)
     p_iu.add_argument("--integration-branch", default="workflow/candidate-fixes")
