@@ -21,8 +21,10 @@ Where:
 - $F_{\text{count}}$: Number of files implicated in the verified audit item.
 - $S_{\text{count}}$: Number of distinct AST symbols (classes, functions, interfaces) requiring edits.
 - $D_{\text{depth}}$: Maximum depth of call-graph dependencies between modified symbols and the rest of the codebase.
-- $A_{\text{score}}$: Coupling / Ambiguity Score ($0.0 \le A \le 1.0$; CLI flag `--coupling`, alias `--ambiguity`), measuring interface/cross-cutting coupling (`0.0` isolated, `0.5` shared helper/interface, `1.0` cross-cutting API/schema/env) and environmental prerequisites.
+- $A_{\text{score}}$: Coupling / Ambiguity Score ($0.0 \le A \le 1.0$), measuring interface/cross-cutting coupling (`0.0` isolated, `0.5` shared helper/interface, `1.0` cross-cutting API/schema/env) and environmental prerequisites.
 - Recommended Weights: $w_f = 0.35, w_s = 0.25, w_d = 0.25, w_a = 0.15$.
+
+> **Pilot v2 implementation note:** The $T_C$ metric is reference architecture; Pilot v2 uses [`SKILL.md`](../../skills/audit-and-fix/SKILL.md)'s direct 1-unit synthesis rule (`1–3` files, `1–5` symbols) for single findings and `pilot_gate.py partition-units` for multi-finding or oversized scopes.
 
 ```
                Verified Audit Item Received
@@ -103,10 +105,10 @@ Real-world codebase improvement is iterative. A single audit-verify-implement pa
 
 ### 3.1 State Management & Checkpointing (Deterministic File-Based Memory)
 
-The orchestrator maintains a durable, append-only state store across iteration rounds in `.workflow_state.json`:
+The orchestrator maintains a durable, append-only state store across iteration rounds in `.workflow_state.json` (conceptual reference model below; see [`skills/audit-and-fix/references/schemas.md`](../../skills/audit-and-fix/references/schemas.md) for Pilot v2's exact `.workflow_state.json` v2.0.0 schema):
 
 ```
-Iteration N State
+Iteration N State (Conceptual / Reference Model)
 ┌────────────────────────────────────────────────────────┐
 │ - Global Repository Git Commit Hash (Snapshot)         │
 │ - Verified Findings History (Resolved vs. Blocked)     │

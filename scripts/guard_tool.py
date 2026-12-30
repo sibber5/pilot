@@ -54,6 +54,7 @@ PATCH_FILE_RE = re.compile(
 
 POWERSHELL_RM_ALIASES = set(_POLICY["powershell_rm_aliases"])
 DEFAULT_PROTECTED_BRANCHES = set(_POLICY["default_protected_branches"])
+DEFAULT_INTEGRATION_BRANCH = "workflow/candidate-fixes"
 TERMINAL_WORKFLOW_PHASES = set(_POLICY["terminal_workflow_phases"])
 DYNAMIC_PATH_CHARS_RE = re.compile(r"[$`*?\[]")
 STALE_STATE_HINT = str(_POLICY["stale_state_hint"])
@@ -220,6 +221,7 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
     has_active_state = False
     active_phase = ""
     protected_branches = set(DEFAULT_PROTECTED_BRANCHES)
+    integration_branch = DEFAULT_INTEGRATION_BRANCH
     if repo_root is not None:
         exists, state = _read_workflow_state(repo_root)
         if exists:
@@ -231,6 +233,9 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
                 db = state.get("default_branch")
                 if isinstance(db, str) and db.strip() and not db.strip().startswith("workflow/"):
                     protected_branches.add(db.strip())
+                ib = state.get("integration_branch")
+                if isinstance(ib, str) and ib.strip().startswith("workflow/"):
+                    integration_branch = ib.strip()
         norm_root = _norm_posix(str(repo_root))
         wt_marker = "/.worktrees/"
         if wt_marker in norm_root.lower():
@@ -248,6 +253,9 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
                     db = p_state.get("default_branch")
                     if isinstance(db, str) and db.strip() and not db.strip().startswith("workflow/"):
                         protected_branches.add(db.strip())
+                    ib = p_state.get("integration_branch")
+                    if isinstance(ib, str) and ib.strip().startswith("workflow/"):
+                        integration_branch = ib.strip()
 
     active = (
         has_active_state
@@ -267,6 +275,7 @@ def _get_pilot_context(cwd: str) -> dict[str, Any]:
         "primary_root": primary_root,
         "unit_id": unit_id,
         "protected_branches": protected_branches,
+        "integration_branch": integration_branch,
         "cwd": effective_cwd,
     }
 
@@ -387,6 +396,12 @@ def _build_override_ctx(raw: dict[str, Any], fallback_cwd: str) -> dict[str, Any
     repo_root = Path(str(repo_raw)).resolve() if repo_raw else None
     primary_root = Path(str(primary_raw)).resolve() if primary_raw else repo_root
     protected = set(raw.get("protectedBranches") or raw.get("protected_branches") or DEFAULT_PROTECTED_BRANCHES)
+    ib_raw = raw.get("integrationBranch") or raw.get("integration_branch")
+    integration_branch = (
+        ib_raw.strip()
+        if isinstance(ib_raw, str) and ib_raw.strip().startswith("workflow/")
+        else DEFAULT_INTEGRATION_BRANCH
+    )
     feature_active = bool(raw.get("featureActive", raw.get("feature_active", False)))
     unit_id = str(raw.get("unitId") or raw.get("unit_id") or "")
     if not unit_id and feature_active:
@@ -402,6 +417,7 @@ def _build_override_ctx(raw: dict[str, Any], fallback_cwd: str) -> dict[str, Any
         "primary_root": primary_root,
         "unit_id": unit_id,
         "protected_branches": protected,
+        "integration_branch": integration_branch,
         "cwd": cwd,
     }
 
@@ -824,6 +840,58 @@ def _reset_integration_branch_reason(cmd: str) -> str | None:
     return None
 
 
+def _integration_branch_delivery_reason(cmd: str, ctx: dict[str, Any]) -> str | None:
+    stripped = cmd.strip()
+    if not stripped:
+        return None
+    raw_ib = ctx.get("integration_branch")
+    branch = (
+        raw_ib.strip()
+        if isinstance(raw_ib, str) and raw_ib.strip().startswith("workflow/")
+        else DEFAULT_INTEGRATION_BRANCH
+    )
+    targets = {branch, f"refs/heads/{branch}"}
+
+    def _matches_branch_arg(arg: str) -> bool:
+        if not arg or arg.startswith("-"):
+            return False
+        if arg.lstrip("+") in targets:
+            return True
+        if ":" in arg:
+            src, dst = arg.split(":", 1)
+            if src.lstrip("+") in targets or dst in targets:
+                return True
+        return False
+
+    for seg in _split_shell_segments(stripped):
+        tokens = _tokenize_preserve_backslash(seg)
+        if tokens is None:
+            if (
+                branch in seg
+                and re.search(r"\bgit(?:\.exe)?\b", seg, re.IGNORECASE)
+                and re.search(r"\b(?:merge|rebase|push)\b", seg, re.IGNORECASE)
+            ):
+                return (
+                    f"Tier 3 action blocked by Pilot: unparseable git command referencing Pilot "
+                    f"integration branch '{branch}' requires explicit human approval."
+                )
+            continue
+        idx = 0
+        while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+            idx += 1
+        _, subcmd, gargs = _extract_git_dir_and_subcmd(tokens[idx:])
+        if subcmd not in {"merge", "rebase", "push"}:
+            continue
+        if "--abort" in gargs:
+            continue
+        if any(_matches_branch_arg(a) for a in gargs):
+            return (
+                f"Tier 3 action blocked by Pilot: 'git {subcmd}' referencing Pilot integration "
+                f"branch '{branch}' is a final delivery action and requires explicit human approval."
+            )
+    return None
+
+
 def _tier2_package_install_reason(cmd: str) -> str | None:
     stripped = cmd.strip()
     if not stripped:
@@ -874,11 +942,46 @@ def _tier2_package_install_reason(cmd: str) -> str | None:
     return None
 
 
+def _extract_cd_target(argv: list[str]) -> str | None:
+    if not argv:
+        return None
+    cmd_base = posixpath.basename(_norm_posix(argv[0])).lower()
+    if cmd_base.endswith(".exe"):
+        cmd_base = cmd_base[:-4]
+    if cmd_base not in {"cd", "pushd", "set-location", "sl"}:
+        return None
+    args = argv[1:]
+    i = 0
+    n = len(args)
+    after_dd = False
+    while i < n:
+        tok = args[i]
+        low = tok.lower()
+        if not after_dd and tok == "--":
+            after_dd = True
+            i += 1
+            continue
+        if not after_dd and low.startswith("-"):
+            if low in {"-path", "-literalpath"} and i + 1 < n:
+                return args[i + 1]
+            if low.startswith(("-path:", "-literalpath:")):
+                val = tok.split(":", 1)[1].strip()
+                return val if val else None
+            if low == "-stackname" and i + 1 < n:
+                i += 2
+                continue
+            i += 1
+            continue
+        return tok
+    return None
+
+
 def _implementer_commit_reason(cmd: str, ctx: dict[str, Any], agent: str) -> str | None:
     """Prevent premature 'git commit' inside feature worktrees; coordinator commits via pilot_gate.py commit-unit."""
     stripped = cmd.strip()
     if not stripped:
         return None
+    eff_cwd = str(ctx["cwd"])
     for seg in _split_shell_segments(stripped):
         tokens = _tokenize_preserve_backslash(seg)
         if not tokens:
@@ -886,7 +989,16 @@ def _implementer_commit_reason(cmd: str, ctx: dict[str, Any], agent: str) -> str
         idx = 0
         while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
             idx += 1
-        git_dir, subcmd, _ = _extract_git_dir_and_subcmd(tokens[idx:])
+        argv = tokens[idx:]
+        if not argv:
+            continue
+        cd_target = _extract_cd_target(argv)
+        if cd_target is not None:
+            resolved_dir = _resolve_target_path(cd_target, eff_cwd)
+            if resolved_dir is not None:
+                eff_cwd = str(resolved_dir)
+            continue
+        git_dir, subcmd, _ = _extract_git_dir_and_subcmd(argv)
         if subcmd != "commit":
             continue
         if agent == "implementer" or ctx.get("feature_active"):
@@ -894,15 +1006,14 @@ def _implementer_commit_reason(cmd: str, ctx: dict[str, Any], agent: str) -> str
                 "Gate 1 commit boundary violation: leave edits uncommitted in .worktrees/feature-<unit_id>; "
                 "the coordinator commits strictly via 'pilot_gate.py commit-unit' after Gate 4 APPROVED."
             )
-        if git_dir:
-            eff = _resolve_target_path(git_dir, ctx["cwd"])
-            if eff is not None:
-                _, kind = _is_inside_worktree_dir(str(eff))
-                if kind == "feature":
-                    return (
-                        "Gate 1 commit boundary violation: commit inside .worktrees/feature-<unit_id> "
-                        "must go through 'pilot_gate.py commit-unit' after Gate 4 APPROVED."
-                    )
+        target_dir = _resolve_target_path(git_dir, eff_cwd) if git_dir else Path(eff_cwd)
+        if target_dir is not None:
+            _, kind = _is_inside_worktree_dir(str(target_dir))
+            if kind == "feature":
+                return (
+                    "Gate 1 commit boundary violation: commit inside .worktrees/feature-<unit_id> "
+                    "must go through 'pilot_gate.py commit-unit' after Gate 4 APPROVED."
+                )
     return None
 
 
@@ -1313,15 +1424,89 @@ def _is_readonly_segment_allowed(seg: str, *, allow_stage1_lifecycle: bool, cwd:
                     return True
             return False
 
-        if cmd_base in {"bash", "sh", "pwsh", "powershell"}:
-            if any(a.lower() in {"-c", "-command", "-encodedcommand", "-enc"} for a in args):
-                return False
-            for tok in args:
-                if tok.startswith("-"):
+        if cmd_base in {"bash", "sh"}:
+            s_idx = 0
+            while s_idx < len(args):
+                tok = args[s_idx]
+                if tok in {"--", "-"}:
+                    s_idx += 1
+                    break
+                if not (tok.startswith("-") or tok.startswith("+")):
+                    break
+                if tok in {"-o", "+o"}:
+                    s_idx += 2
                     continue
-                resolved = _resolve_script_path(tok, eff_cwd)
-                if resolved in CLEAN_WORKSPACE_SCRIPTS:
-                    return True
+                if tok.startswith("--"):
+                    if tok in {"--rcfile", "--init-file"} or tok.startswith(("--rcfile=", "--init-file=")):
+                        return False
+                    s_idx += 1
+                    continue
+                if tok.startswith("-") and ("c" in tok[1:] or "s" in tok[1:]):
+                    return False
+                if len(tok) > 1 and tok.endswith("o"):
+                    s_idx += 2
+                    continue
+                s_idx += 1
+            if s_idx < len(args):
+                resolved = _resolve_script_path(args[s_idx], eff_cwd)
+                return resolved in CLEAN_WORKSPACE_SCRIPTS
+            return False
+
+        if cmd_base in {"pwsh", "powershell"}:
+            ps_cwd = eff_cwd
+            pwsh_val_flags = {
+                "-executionpolicy", "-ep", "-ex",
+                "-workingdirectory", "-wd",
+                "-inputformat", "-if",
+                "-outputformat", "-of",
+                "-configurationname", "-config",
+                "-settingsfile", "-settings",
+                "-custompipename",
+                "-windowstyle", "-w",
+                "-version", "-v",
+            }
+            p_idx = 0
+            while p_idx < len(args):
+                tok = args[p_idx]
+                if tok == "--":
+                    p_idx += 1
+                    break
+                if not tok.startswith("-"):
+                    break
+                low = tok.lower()
+                flag, has_colon, _ = low.partition(":")
+                if flag in {"-c", "-command", "-e", "-ec", "-en", "-enc", "-encodedcommand"} or flag.startswith(
+                    ("-comm", "-encod")
+                ):
+                    return False
+                if flag in {"-f", "-fi", "-fil", "-file"}:
+                    if has_colon:
+                        script_tok = tok.split(":", 1)[1]
+                    elif p_idx + 1 < len(args):
+                        script_tok = args[p_idx + 1]
+                    else:
+                        return False
+                    resolved = _resolve_script_path(script_tok, ps_cwd)
+                    return resolved in CLEAN_WORKSPACE_SCRIPTS
+                if flag in pwsh_val_flags:
+                    if has_colon:
+                        val_tok = tok.split(":", 1)[1]
+                        p_idx += 1
+                    elif p_idx + 1 < len(args):
+                        val_tok = args[p_idx + 1]
+                        p_idx += 2
+                    else:
+                        return False
+                    if flag in {"-workingdirectory", "-wd"}:
+                        wd_resolved = _resolve_target_path(val_tok, ps_cwd)
+                        if wd_resolved is None:
+                            return False
+                        ps_cwd = str(wd_resolved)
+                    continue
+                p_idx += 1
+            if p_idx < len(args):
+                resolved = _resolve_script_path(args[p_idx], ps_cwd)
+                return resolved in CLEAN_WORKSPACE_SCRIPTS
             return False
 
     return False
@@ -1571,14 +1756,17 @@ def main(argv: list[str] | None = None) -> int:
 
         if not ctx["active"]:
             for cmd in cmds:
-                reset_reason = _reset_integration_branch_reason(cmd)
-                if reset_reason is not None:
+                inactive_t3 = (
+                    _reset_integration_branch_reason(cmd)
+                    or _integration_branch_delivery_reason(cmd, ctx)
+                )
+                if inactive_t3 is not None:
                     if harness == "codex" or _is_non_interactive():
-                        _emit_decision(harness, "deny", reset_reason)
+                        _emit_decision(harness, "deny", inactive_t3)
                     elif harness == "antigravity":
-                        _emit_decision(harness, "force_ask", reset_reason)
+                        _emit_decision(harness, "force_ask", inactive_t3)
                     else:
-                        _emit_decision(harness, "ask", reset_reason)
+                        _emit_decision(harness, "ask", inactive_t3)
                     return 0
             g1_inactive = _gate1_reason(files, ctx, agent=agent if agent in WORKER_AGENT_NAMES else "")
             if g1_inactive is not None:

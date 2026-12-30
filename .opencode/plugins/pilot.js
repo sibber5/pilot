@@ -325,10 +325,24 @@ export function evaluatePermissionGuard(event, overrideCtx) {
           /setup-workspace\.(?:sh|ps1)/i.test(r) &&
           /(?:--reset-integration-branch|-ResetIntegrationBranch)\b/i.test(r)
       );
+    const isIntegrationBranchDelivery =
+      (action === 'shell' || action === 'bash') &&
+      resources.some(
+        (r) =>
+          /\bgit(?:\.exe)?\b/i.test(r) &&
+          /\b(?:merge|rebase|push)\b/i.test(r) &&
+          /\bworkflow\//i.test(r)
+      );
     const touchesWorktree =
       ['edit', 'write', 'patch'].includes(action) &&
       resources.some((r) => /(?:\.worktrees[/\\](?:feature|verify)-)/i.test(r));
-    if (!isAuditorShell && !isResetIntegrationBranch && !touchesWorktree && !isPilotActiveFast(cwd)) {
+    if (
+      !isAuditorShell &&
+      !isResetIntegrationBranch &&
+      !isIntegrationBranchDelivery &&
+      !touchesWorktree &&
+      !isPilotActiveFast(cwd)
+    ) {
       return null;
     }
   }

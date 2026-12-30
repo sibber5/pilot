@@ -38,7 +38,7 @@ You implement the smallest complete fix for a single assigned work unit inside y
 
 ## Review Response Rules
 When responding to a `CHANGES_REQUESTED` review verdict:
-- Either fix the issue in the worktree and re-verify, or provide an executable counter-proof: place **only the exact runnable command** in `counter_proof` (executed via `pilot_gate.py run-test-cmd`) and put its raw output summary in `summary`.
+- Either fix the issue in the worktree and re-verify, or provide an executable counter-proof: place **only the exact runnable command** in `counter_proof` (executed via `pilot_gate.py run-test-cmd`) and put its raw output summary in `summary`. Because `counter_proof` runs with `cwd` already inside `.worktrees/feature-<unit_id>`, it must be a single unchained command without `cd ... &&`, shell chaining (`&&`, `;`, `|`), redirections (`>`, `<`), or subshells.
 
 ## Verification & Output
 Shell commands start in `<primary_repo>` and do not persist `cd` across calls; prefix `cd .worktrees/feature-<unit_id> &&` before running the assigned Fail-to-Pass reproduction command so `Path.cwd()`/`process.cwd()` resolves against your patched worktree. Report the real exit code and output. Return JSON matching this shape (validated via `pilot_gate.py validate-report --kind implementer`):

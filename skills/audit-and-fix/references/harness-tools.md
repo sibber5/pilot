@@ -1,6 +1,6 @@
 # Harness Tool & Subagent Invocation Reference
 
-Use the native primitives for the active harness. All four harnesses run the same `skills/audit-and-fix/scripts/pilot_gate.py` CLI and workspace lifecycle scripts. Throughout `SKILL.md`, `<SKILL_ROOT>` denotes the `skills/audit-and-fix` directory (distinct from the repository-level plugin root `${CLAUDE_PLUGIN_ROOT}` / `${PLUGIN_ROOT}`).
+Use the native primitives for the active harness. All four harnesses run the same `skills/audit-and-fix/scripts/pilot_gate.py` CLI and workspace lifecycle scripts. Throughout `SKILL.md`, `<SKILL_ROOT>` denotes the concrete absolute `skills/audit-and-fix` directory (distinct from manifest/hook template variables `${CLAUDE_PLUGIN_ROOT}` / `${PLUGIN_ROOT}`, which are not expanded in skill or reference files).
 
 > **Trust boundary note:** `PreToolUse` / `Stop` hooks and permission guards are an honest-mistake guard only; when auditing or executing untrusted repositories, run `verifier` and `implementer` inside a hardened container or microVM.
 
@@ -17,7 +17,7 @@ Use the native primitives for the active harness. All four harnesses run the sam
 - **Notes:** Because Antigravity's built-in tool set has no dedicated `grep`/`glob` tools, `agents/auditor.md` includes `run_command` under `commandExecutionPolicy: sandbox` for read-only inspection (`git diff`, `git grep`, `rg`), reinforced by `guard_tool.py`'s `STAGE_1_AUDIT` read-only shell filter.
 
 ## Anthropic Claude Code
-- **Skill root resolution (`<SKILL_ROOT>`):** `${CLAUDE_PLUGIN_ROOT}/skills/audit-and-fix`.
+- **Skill root resolution (`<SKILL_ROOT>`):** Resolve to the concrete absolute parent directory of the loaded `SKILL.md` (the skill base directory). Never emit literal `${CLAUDE_PLUGIN_ROOT}` variables in shell commands (they are not expanded inside reference files and are rejected by `guard_tool.py`'s Stage 1 path validation).
 - **Spawn specialist subagent:** Call the `Agent` tool (renamed from `Task` in Claude Code 2.1.63) with:
   - `subagent_type`: `"pilot:auditor"`, `"pilot:verifier"`, `"pilot:implementer"`, or `"pilot:reviewer"`
   - Pass the target worktree/scope path in the prompt.
@@ -27,8 +27,8 @@ Use the native primitives for the active harness. All four harnesses run the sam
 - **Notes:** `claude-agents/auditor.md` restricts tools to `[Read, Grep, Glob]` (disallowing `Bash`/`PowerShell`); pass diff file lists from Stage 0 in the prompt. `claude-agents/reviewer.md` sets `omitClaudeMd: true` for clean-context adversarial review; plugin subagents intentionally omit `hooks`, `mcpServers`, `permissionMode`, and `initialPrompt` because Claude Code ignores them in plugin-scoped agents.
 
 ## OpenAI Codex
-- **Skill root resolution (`<SKILL_ROOT>`):** `${PLUGIN_ROOT}/skills/audit-and-fix` (or parent directory of the loaded `SKILL.md`).
-- **Spawn specialist subagent:** Delegate using Codex's native subagent workflow (in parallel for read-heavy audit/verification pools). Users can optionally copy [codex-agents.toml.example](./codex-agents.toml.example) into `.codex/agents/` to pin role-specific profiles (`model_reasoning_effort`, `sandbox_mode = "read-only"` on `auditor`/`reviewer`, `features.shell_tool = false` on `reviewer`). **Stock install fallback:** If `.codex/agents/<role>.toml` is not installed, read `${PLUGIN_ROOT}/agents/<role>.md` (i.e., `<SKILL_ROOT>/../../agents/<role>.md`) once per stage and embed its role contract, boundaries, and output JSON schema in the delegated subagent prompt.
+- **Skill root resolution (`<SKILL_ROOT>`):** Resolve to the concrete absolute parent directory of the loaded `SKILL.md` (the skill base directory). Never emit literal `${PLUGIN_ROOT}` variables in shell commands (they are not expanded inside reference files and are rejected by `guard_tool.py`'s Stage 1 path validation).
+- **Spawn specialist subagent:** Delegate using Codex's native subagent workflow (in parallel for read-heavy audit/verification pools). Users can optionally copy [codex-agents.toml.example](./codex-agents.toml.example) into `.codex/agents/` to pin role-specific profiles (`model_reasoning_effort`, `sandbox_mode = "read-only"` on `auditor`/`reviewer`, `features.shell_tool = false` on `reviewer`). **Stock install fallback:** If `.codex/agents/<role>.toml` is not installed, read `<SKILL_ROOT>/../../agents/<role>.md` (using the concrete resolved `<SKILL_ROOT>` path) once per stage and embed its role contract, boundaries, and output JSON schema in the delegated subagent prompt.
 - **Skill discovery note (Codex CLI 0.176+):** Codex CLI omits skill `description` text from the initial skill catalog by default (`omit_skill_descriptions = true`). Pilot ships `skills/audit-and-fix/agents/openai.yaml` with `allow_implicit_invocation: false` to prevent accidental triggers from bare name matching; invoke Pilot explicitly with `$audit-and-fix`.
 - **File & shell tools:** Native file read/search, `apply_patch`, and `Bash`/shell.
 - **Human escalation (Tier 3 / `BLOCKED`):** Pause and ask the user directly.

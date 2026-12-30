@@ -24,7 +24,7 @@ Coordinate four subagents (`auditor`, `verifier`, `implementer`, `reviewer`) wit
 ## References (Load On Demand)
 - Harness tools, skill root & subagent syntax (load before Stage 0/1): [harness-tools.md](./references/harness-tools.md)
 - JSON output & state contracts: [schemas.md](./references/schemas.md)
-- Recovery (`--resume`, gate failures, `counter_proof`, Tier 2, rebase retries, unsupported runners): [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md)
+- Recovery (`--resume`, gates, `counter_proof`, Tier 2, rebases, runners): [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md)
 - Optional Codex profiles: [codex-agents.toml.example](./references/codex-agents.toml.example)
 
 ## Gotchas
@@ -51,9 +51,9 @@ Coordinate four subagents (`auditor`, `verifier`, `implementer`, `reviewer`) wit
 
 ### Stage 1 — Parallel Read-Only Discovery (`auditor`)
 1. Run `<GATE> update-state --state-file .workflow_state.json --phase STAGE_1_AUDIT` and `<GATE> auditor-pool --files <F> --domains <D>` (`--domains 1` for single package/diff; optional `--remaining-budget-ratio`).
-2. Read `iterations_completed` from `.workflow_state.json` (`next_iteration = iterations_completed + 1`). If `>= 1` or `workflow/candidate-fixes != HEAD`, create `git worktree add --detach .worktrees/audit-iter-<next_iteration> workflow/candidate-fixes`. When `>= 1`, default scope to `git diff --name-only <previous_iteration_head>..workflow/candidate-fixes` plus direct callers.
+2. Read `iterations_completed` (`next_iteration = iterations_completed + 1`) from `.workflow_state.json`. If `>= 1`, `semantic_memory.allow_dirty` is `true`, or `workflow/candidate-fixes != HEAD`, run `git worktree add --detach .worktrees/audit-iter-<next_iteration> workflow/candidate-fixes`. When `>= 1`, scope defaults to `git diff --name-only <previous_iteration_head>..workflow/candidate-fixes` + direct callers.
 3. Spawn `n_auditors` `auditor` subagents in parallel ([harness-tools.md](./references/harness-tools.md)), passing scope/lens plus `unverified_tombstones`, `exhausted_implementation_findings`, and `resolved_findings`.
-4. Save replies to `.agent_harness/audit_iter<next_iteration>_<n>.json` and run deterministic validation, deduplication, ID disambiguation, and semantic filtering:
+4. Save replies to `.agent_harness/audit_iter<next_iteration>_<n>.json` and merge/validate:
    ```bash
    <GATE> merge-audits --state-file .workflow_state.json --reports ".agent_harness/audit_iter<next_iteration>_*.json"
    ```
@@ -64,7 +64,7 @@ Coordinate four subagents (`auditor`, `verifier`, `implementer`, `reviewer`) wit
 2. Create `git worktree add -B workflow/verify/<finding_id> .worktrees/verify-<finding_id> workflow/candidate-fixes` per candidate.
 3. Spawn verifiers (at most `n_verifiers` concurrently) targeting `.worktrees/verify-<finding_id>` (`K=3`, `exit 1` unpatched / `exit 0` fixed; script at `.agent_harness/reproduce_<finding_id>.<ext>` using `cwd`-relative paths).
 4. Save each `VerifierReport` to `.agent_harness/verify_<finding_id>.json` and handle by status:
-   - `CONFIRMED`: inspect script/command manually first, then run `<GATE> confirm-finding --report-file .agent_harness/verify_<finding_id>.json --worktree .worktrees/verify-<finding_id>` (validates report, checks worktree cleanliness, copies & deletes `harness_file`, rewrites `f2p_cmd` keeping the interpreter prefix, and runs `K=3` `--expect-fail` with red-flag checks; dirty/failed recovery: [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md)). Use returned `f2p_cmd` in Stage 4.
+   - `CONFIRMED`: inspect script/command manually first, then run `<GATE> confirm-finding --report-file .agent_harness/verify_<finding_id>.json --worktree .worktrees/verify-<finding_id>` (validates report, checks cleanliness, copies/deletes `harness_file`, rewrites `f2p_cmd`, runs `K=3` `--expect-fail` + red-flag checks; recovery: [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md)). Use returned `f2p_cmd` in Stage 4.
    - `UNVERIFIED`: validate via `validate-report --kind verifier`, then `tombstone-hash` -> `update-state --add-tombstone-json '<json>'` (never tombstone `BLOCKED`).
    - `BLOCKED`: validate via `validate-report --kind verifier`, then ask user for missing prerequisites (CI: `clean-workspace --finalize`/`-Finalize` -> `STATUS_BLOCKED_IN_CI`).
 5. Run `clean-workspace`. If zero `CONFIRMED`: await user if any `BLOCKED` (or halt post-CI-finalize); else re-run with `--finalize`/`-Finalize` and report `STATUS_CONVERGED` (if `resolved_findings` non-empty -> Final Delivery) or `STATUS_ALL_CANDIDATES_UNVERIFIED`.
@@ -72,7 +72,7 @@ Coordinate four subagents (`auditor`, `verifier`, `implementer`, `reviewer`) wit
 ### Stage 3 — Work-Unit DAG Partitioning & Tier 2 Gate
 1. Run `<GATE> update-state --state-file .workflow_state.json --phase STAGE_3_PLAN`.
 2. Route confirmed findings:
-   - Single finding (`1–3` files, `1–5` symbols): synthesize 1 unit (`unit_id=<finding_id>`, `target_files=[all 1–3 required repo-relative paths, starting with file_path]`).
+   - Single finding (`1–3` files, `1–5` symbols): synthesize 1 unit (`unit_id=<finding_id>`, `target_files=[1–3 repo-relative paths, file_path first]`).
    - `>= 2` findings, or `> 3` files / `> 5` symbols (split with `depends_on` or Tier 2 expand per [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md)): write `.agent_harness/work_units.json` ([schemas.md](./references/schemas.md)) and run `<GATE> partition-units --units-file .agent_harness/work_units.json`.
 3. **Tier 2 gate:** Ask the user before authorizing `build_config_patterns` (`scripts/policy.json`) in `allowed_files.json`, `--allow-build-files`, raising `--max-files`/`--max-symbols`, or package installs (`guard_tool.py` asks / CI denies).
 
@@ -87,12 +87,12 @@ Run `<GATE> update-state --state-file .workflow_state.json --phase STAGE_4_IMPLE
    <GATE> verify-unit --unit-id <unit_id> --finding-id <finding_id> --worktree .worktrees/feature-<unit_id> --allowed-files <files...> --expected-digest <digest> --f2p-cmd "<f2p_cmd>" --p2p-cmd "<test_suite_cmd>" --baseline-failures .agent_harness/baseline_failures.json --test-baseline .agent_harness/test_baseline_checksums.json --criteria-file .agent_harness/<unit_id>_criteria.txt
    ```
    - On failure, route by `failed_gate` per [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md) (shared cap `R_max = 2` attempts — initial + 1 revision — across Steps 4–5).
-5. **Gate 4 (clean-context `reviewer`):** Pass `.agent_harness/<unit_id>_review.xml` verbatim to a fresh `reviewer`. Validate via `validate-report --kind reviewer --file <path_or_dash> --record-receipt-dir .agent_harness`:
+5. **Gate 4 (clean-context `reviewer`):** Pass `.agent_harness/<unit_id>_review.xml` path for a fresh `reviewer` to read (inline verbatim only without file-read tools, e.g., Codex `features.shell_tool = false`), plus affected caller paths if public signatures changed. Validate via `validate-report --kind reviewer --file <path_or_dash> --record-receipt-dir .agent_harness`:
    - `APPROVED`: write commit message to `.agent_harness/<unit_id>_msg.txt` and commit:
      ```bash
      <GATE> commit-unit --unit-id <unit_id> --worktree .worktrees/feature-<unit_id> --allowed-files <files...> --msg-file .agent_harness/<unit_id>_msg.txt
      ```
-   - `CHANGES_REQUESTED` (`R_max = 2` shared with Step 4): spawn fresh `implementer` in same worktree. Re-run Step 4 if code changed; for command-only `counter_proof`, inspect and run `verify-unit --counter-proof-cmd "<counter_proof>"` ([recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md)). If unresolved after Attempt 2, record exhausted.
+   - `CHANGES_REQUESTED` (`R_max = 2` with Step 4): Attempt 1 spawns fresh `implementer` in same worktree (re-run Step 4 if code changed; for command-only `counter_proof`, inspect & run `verify-unit --counter-proof-cmd "<counter_proof>"`, [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md)); Attempt 2 records exhausted immediately.
 6. **Per-stage integration:** Integrate this stage's approved branches one at a time before starting the next stage:
    ```bash
    <GATE> integrate-unit --unit-id <unit_id> --worktree .worktrees/feature-<unit_id> --f2p-cmd "<f2p_cmd>" --p2p-cmd "<test_suite_cmd>" --baseline-failures .agent_harness/baseline_failures.json
@@ -101,15 +101,15 @@ Run `<GATE> update-state --state-file .workflow_state.json --phase STAGE_4_IMPLE
    - `REBASE_CONFLICT` / `POST_REBASE_TEST_FAILURE`: 1 clean-worktree retry per [recovery-and-edge-cases.md](./references/recovery-and-edge-cases.md); if retry fails, record exhausted.
 
 ### Stage 5 — Cleanup, Convergence Check & Finalize
-1. Run `<GATE> update-state --state-file .workflow_state.json --phase STAGE_5_CONVERGE` and clean temporary worktrees and `workflow/verify/*`/`workflow/feature/*` branches via `clean-workspace.ps1`/`clean-workspace.sh`.
+1. Run `<GATE> update-state --state-file .workflow_state.json --phase STAGE_5_CONVERGE` and run `clean-workspace` (removes temp worktrees & `workflow/verify/*`/`workflow/feature/*`).
 2. Check oscillation (repeats and A->B->A reverts):
    ```bash
-   git diff <iteration_start_head>..workflow/candidate-fixes > .agent_harness/iteration_delta.diff
+   git diff --output=.agent_harness/iteration_delta.diff <iteration_start_head>..workflow/candidate-fixes
    <GATE> diff-hash --diff-file .agent_harness/iteration_delta.diff --history-file .workflow_state.json --compact
    ```
    - `NO_CHANGES`: finalize and halt (`STATUS_NO_PROGRESS`).
    - `is_oscillating: true`: `update-state --oscillation-detected`, finalize, halt (`STATUS_OSCILLATION_DETECTED`).
-3. Advance state (saves `previous_iteration_head`; resolved findings already persisted in Stage 4 Step 6):
+3. Advance state (saves `previous_iteration_head`; resolved findings persisted in Stage 4 Step 6):
    ```bash
    <GATE> update-state --state-file .workflow_state.json --phase STAGE_5_ITERATION_DONE --increment-iteration --add-patch-hash <current_hash> --active-git-head <new_head> --iteration-start-head <new_head>
    ```

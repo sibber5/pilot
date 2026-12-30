@@ -144,11 +144,13 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertEqual(restart.returncode, 0, restart.stderr)
             self.assertFalse(json.loads(restart.stdout)["resumed"])
 
-            # F-02: stale ancestor integration branch auto-advances to HEAD and clears stale .agent_harness artifacts (including audit_*.json)
+            # F-02: stale ancestor integration branch auto-advances to HEAD and clears stale .agent_harness artifacts (including audit_*.json and verify_*.json)
             stale_repro = root / ".agent_harness" / "reproduce_OLD.py"
             stale_repro.write_text("assert False\n", encoding="utf-8")
             stale_audit = root / ".agent_harness" / "audit_iter1_1.json"
             stale_audit.write_text('{"lens":"l","scope":".","findings":[]}\n', encoding="utf-8")
+            stale_verify = root / ".agent_harness" / "verify_F1.json"
+            stale_verify.write_text('{"finding_id":"F1","status":"VERIFIED"}\n', encoding="utf-8")
             subprocess.run(
                 [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "clean-workspace.ps1"), "-Finalize"],
                 cwd=str(root),
@@ -173,6 +175,7 @@ class TestWorkspaceScripts(unittest.TestCase):
             self.assertEqual(json.loads(ff_run.stdout)["integration_sha"], new_head)
             self.assertFalse(stale_repro.exists())
             self.assertFalse(stale_audit.exists())
+            self.assertFalse(stale_verify.exists())
 
             # F-02: diverged integration branch with unmerged commits fails closed unless -ResetIntegrationBranch is passed
             wt_div = root / ".worktrees" / "feature-div"
@@ -210,6 +213,83 @@ class TestWorkspaceScripts(unittest.TestCase):
             )
             self.assertEqual(div_reset.returncode, 0, div_reset.stderr)
             self.assertEqual(json.loads(div_reset.stdout)["integration_sha"], new_head)
+
+    def test_resume_honors_persisted_allow_dirty_and_fresh_cleans_verify(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / "app.py").write_text("print('dirty')\n", encoding="utf-8")
+
+            # Original run with -AllowDirty persists semantic_memory.allow_dirty = true
+            initial = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1"), "-AllowDirty"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertIs(state_data["semantic_memory"]["allow_dirty"], True)
+
+            # Resuming with -Resume succeeds on dirty checkout without re-passing -AllowDirty
+            resumed = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1"), "-Resume"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertTrue(json.loads(resumed.stdout)["resumed"])
+
+            # Fresh setup removes stale verify_F1.json alongside reproduce_* and audit_*
+            stale_repro = root / ".agent_harness" / "reproduce_F1.py"
+            stale_audit = root / ".agent_harness" / "audit_iter1_1.json"
+            stale_verify = root / ".agent_harness" / "verify_F1.json"
+            stale_repro.write_text("assert False\n", encoding="utf-8")
+            stale_audit.write_text('{"findings":[]}\n', encoding="utf-8")
+            stale_verify.write_text('{"finding_id":"F1","status":"VERIFIED"}\n', encoding="utf-8")
+
+            fresh = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1"), "-Fresh", "-AllowDirty"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertFalse(json.loads(fresh.stdout)["resumed"])
+            self.assertFalse(stale_repro.exists())
+            self.assertFalse(stale_audit.exists())
+            self.assertFalse(stale_verify.exists())
+
+        # When semantic_memory.allow_dirty is false, -Resume still fails closed if checkout becomes dirty
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+
+            clean_init = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(clean_init.returncode, 0, clean_init.stderr)
+            state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertIs(state_data["semantic_memory"]["allow_dirty"], False)
+
+            (root / "app.py").write_text("print('became dirty')\n", encoding="utf-8")
+            blocked_resume = subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS_DIR / "setup-workspace.ps1"), "-Resume"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(blocked_resume.returncode, 0)
+            self.assertIn("uncommitted changes", blocked_resume.stderr)
 
     def test_powershell_ast_parse(self) -> None:
         scripts = sorted(SCRIPTS_DIR.glob("*.ps1"))
@@ -357,6 +437,85 @@ class TestPosixWorkspaceScripts(unittest.TestCase):
             )
             self.assertEqual(restart.returncode, 0, restart.stderr)
             self.assertFalse(json.loads(restart.stdout)["resumed"])
+
+    def test_posix_resume_honors_persisted_allow_dirty_and_fresh_cleans_verify(self) -> None:
+        bash = shutil.which("bash")
+        assert bash is not None
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / "app.py").write_text("print('dirty')\n", encoding="utf-8")
+
+            # Original run with --allow-dirty persists semantic_memory.allow_dirty = true
+            initial = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh"), "--allow-dirty"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertIs(state_data["semantic_memory"]["allow_dirty"], True)
+
+            # Resuming with --resume succeeds on dirty checkout without re-passing --allow-dirty
+            resumed = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh"), "--resume"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertTrue(json.loads(resumed.stdout)["resumed"])
+
+            # Fresh setup removes stale verify_F1.json alongside reproduce_* and audit_*
+            stale_repro = root / ".agent_harness" / "reproduce_F1.py"
+            stale_audit = root / ".agent_harness" / "audit_iter1_1.json"
+            stale_verify = root / ".agent_harness" / "verify_F1.json"
+            stale_repro.write_text("assert False\n", encoding="utf-8")
+            stale_audit.write_text('{"findings":[]}\n', encoding="utf-8")
+            stale_verify.write_text('{"finding_id":"F1","status":"VERIFIED"}\n', encoding="utf-8")
+
+            fresh = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh"), "--fresh", "--allow-dirty"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertFalse(json.loads(fresh.stdout)["resumed"])
+            self.assertFalse(stale_repro.exists())
+            self.assertFalse(stale_audit.exists())
+            self.assertFalse(stale_verify.exists())
+
+        # When semantic_memory.allow_dirty is false, --resume still fails closed if checkout becomes dirty
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+
+            clean_init = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(clean_init.returncode, 0, clean_init.stderr)
+            state_data = json.loads((root / ".workflow_state.json").read_text(encoding="utf-8"))
+            self.assertIs(state_data["semantic_memory"]["allow_dirty"], False)
+
+            (root / "app.py").write_text("print('became dirty')\n", encoding="utf-8")
+            blocked_resume = subprocess.run(
+                [bash, str(SCRIPTS_DIR / "setup-workspace.sh"), "--resume"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(blocked_resume.returncode, 0)
+            self.assertIn("uncommitted changes", blocked_resume.stderr)
 
 
 if __name__ == "__main__":

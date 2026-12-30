@@ -145,6 +145,22 @@ def _norm_rel(path: str) -> tuple[str, bool]:
     return re.sub(r"^(?:\./)+", "", normed), False
 
 
+def _strip_worktree_prefix(norm_path: str) -> tuple[str, bool]:
+    """Strip '.worktrees/<name>/' prefix; flag bare '.worktrees' or '.worktrees/<name>' as invalid."""
+    if norm_path == ".worktrees" or norm_path.startswith(".worktrees/"):
+        m = re.match(r"^\.worktrees/[^/]+/(.+)$", norm_path)
+        if m:
+            return m.group(1), False
+        return norm_path, True
+    return norm_path, False
+
+
+def _load_json_arg(raw: str) -> Any:
+    if raw.startswith("@"):
+        return json.loads(Path(raw[1:]).read_text(encoding="utf-8"))
+    return json.loads(raw)
+
+
 def _is_test_file(rel_path: str) -> bool:
     return any(pat.search(rel_path) for pat in TEST_FILE_PATTERNS)
 
@@ -348,6 +364,10 @@ def cmd_partition_units(args: argparse.Namespace) -> int:
             norm, escapes = _norm_rel(str(f))
             if escapes or not norm:
                 violations.append(f"{uid}: invalid or escaping target_files path {f!r}.")
+                bad_file = True
+                break
+            if norm == ".worktrees" or norm.startswith(".worktrees/"):
+                violations.append(f"{uid}: target_files path {f!r} must be repository-relative, not under '.worktrees/'.")
                 bad_file = True
                 break
             file_set.add(norm)
@@ -1102,11 +1122,13 @@ def cmd_delta_test_gate(args: argparse.Namespace) -> int:
         out_path = Path(args.record_baseline)
         if not out_path.is_absolute():
             out_path = Path.cwd() / out_path
-        payload = {
+        payload: dict[str, Any] = {
             "framework": fw,
             "exit_code": exit_code,
             "failed_tests": failures,
         }
+        if args.cmd:
+            payload["cmd"] = args.cmd
         _atomic_write_text(out_path, json.dumps(payload, indent=2) + "\n")
         return _emit({"status": "BASELINE_RECORDED", "baseline_file": str(out_path), **payload}, 0)
 
@@ -1349,6 +1371,7 @@ def cmd_diff_hash(args: argparse.Namespace) -> int:
 
 def _tombstone_signature(file_path: str, symbol: str, category: str, ast_kind: str | None = None) -> tuple[str, str]:
     norm_file, _ = _norm_rel(file_path)
+    norm_file, _ = _strip_worktree_prefix(norm_file)
     norm_symbol = symbol.strip()
     norm_cat = category.strip().lower()
     if ast_kind:
@@ -1474,7 +1497,8 @@ def cmd_merge_audits(args: argparse.Namespace) -> int:
             continue
         data = json.loads(Path(rep_path).read_text(encoding="utf-8"))
         for finding in data.get("findings") or []:
-            fp = str(finding["file_path"])
+            norm_fp, _ = _norm_rel(str(finding["file_path"]))
+            fp, _ = _strip_worktree_prefix(norm_fp)
             sym = str(finding["symbol_name"])
             cat = str(finding["category"])
             ast_kind = finding.get("ast_kind")
@@ -1496,14 +1520,15 @@ def cmd_merge_audits(args: argparse.Namespace) -> int:
             ):
                 dropped_tombstones += 1
                 continue
-            norm_fp, _ = _norm_rel(fp)
-            dedupe_key = (norm_fp, sym.strip(), cat.strip().lower())
+            dedupe_key = (fp, sym.strip(), cat.strip().lower())
+            normalized_finding = dict(finding)
+            normalized_finding["file_path"] = fp
             if dedupe_key in merged:
                 dropped_duplicates += 1
                 if sev_rank.get(finding["severity"], 0) > sev_rank.get(merged[dedupe_key]["severity"], 0):
-                    merged[dedupe_key] = dict(finding)
+                    merged[dedupe_key] = normalized_finding
             else:
-                merged[dedupe_key] = dict(finding)
+                merged[dedupe_key] = normalized_finding
 
     if invalid_reports:
         return _emit({"status": "INVALID_REPORT", "invalid_reports": invalid_reports}, 1)
@@ -1631,6 +1656,7 @@ def cmd_confirm_finding(args: argparse.Namespace) -> int:
 
     repro_cmd = str(data["reproduction_command"]).strip()
     harness_file = data.get("harness_file")
+    src_script: Path | None = None
     dst_script: Path | None = None
     if isinstance(harness_file, str) and harness_file.strip():
         norm_hf, escapes_hf = _norm_rel(harness_file)
@@ -1659,11 +1685,40 @@ def cmd_confirm_finding(args: argparse.Namespace) -> int:
             )
 
         dst_script = (harness_dir / Path(norm_hf).name).resolve()
-        _atomic_write_bytes(dst_script, src_script.read_bytes())
-        src_script.unlink()
         f2p_cmd = pat.sub(lambda _m: f'"{dst_script}"', repro_cmd, count=1)
     else:
         f2p_cmd = repro_cmd
+
+    preflight_err: tuple[str, str] | None = None
+    blocked_t3 = _check_cmd_for_tier3(f2p_cmd, worktree)
+    if blocked_t3 is not None:
+        preflight_err = ("TIER3_COMMAND_BLOCKED", blocked_t3)
+    else:
+        blocked_t2 = _check_cmd_for_tier2_install(f2p_cmd)
+        if blocked_t2 is not None:
+            preflight_err = ("TIER2_PACKAGE_INSTALL_BLOCKED", blocked_t2)
+        else:
+            rf_err = _check_cmd_red_flags(f2p_cmd)
+            if rf_err is not None:
+                preflight_err = ("COMMAND_RED_FLAG_BLOCKED", rf_err)
+    if preflight_err is not None:
+        status_code, msg = preflight_err
+        return _emit(
+            {
+                "status": "FAILED",
+                "failed_gate": "run-test-cmd",
+                "finding_id": data["finding_id"],
+                "f2p_cmd": f2p_cmd,
+                "details": {"status": status_code, "message": msg},
+            },
+            2,
+        )
+
+    prev_dst_bytes: bytes | None = None
+    if dst_script is not None and src_script is not None:
+        prev_dst_bytes = dst_script.read_bytes() if dst_script.is_file() else None
+        src_bytes = src_script.read_bytes()
+        _atomic_write_bytes(dst_script, src_bytes)
 
     rc, rt = _call_gate_json(
         cmd_run_test_cmd,
@@ -1680,6 +1735,14 @@ def cmd_confirm_finding(args: argparse.Namespace) -> int:
         ),
     )
     if rc != 0:
+        if dst_script is not None:
+            if prev_dst_bytes is None:
+                try:
+                    dst_script.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                _atomic_write_bytes(dst_script, prev_dst_bytes)
         return _emit(
             {
                 "status": "FAILED",
@@ -1690,6 +1753,9 @@ def cmd_confirm_finding(args: argparse.Namespace) -> int:
             },
             rc,
         )
+
+    if src_script is not None and src_script != dst_script:
+        src_script.unlink()
 
     return _emit(
         {
@@ -1815,8 +1881,11 @@ def cmd_validate_report(args: argparse.Namespace) -> int:
                     errors.append(f"{p}.finding_id must be a safe identifier matching {SAFE_ID_RE.pattern} without '..'.")
                 if isinstance(f.get("file_path"), str) and f["file_path"].strip():
                     norm_fp, escapes_fp = _norm_rel(f["file_path"])
+                    _, invalid_wt = _strip_worktree_prefix(norm_fp)
                     if escapes_fp or not norm_fp:
                         errors.append(f"{p}.file_path must be a safe repository-relative path without traversal.")
+                    elif invalid_wt:
+                        errors.append(f"{p}.file_path cannot be a bare '.worktrees' directory path without a file subpath.")
                 if f.get("category") not in {"bug", "edge_case", "performance", "concurrency", "security"}:
                     errors.append(f"{p}.category invalid: {f.get('category')!r}")
                 if f.get("severity") not in {"high", "medium", "low"}:
@@ -2057,8 +2126,8 @@ def cmd_update_state(args: argparse.Namespace) -> int:
 
     for raw_res in getattr(args, "add_resolved_json", None) or []:
         try:
-            obj = json.loads(raw_res)
-        except ValueError as exc:
+            obj = _load_json_arg(raw_res)
+        except (OSError, ValueError) as exc:
             return _emit({"status": "ERROR", "message": f"Invalid --add-resolved-json: {exc}"}, 2)
         if not isinstance(obj, dict) or not isinstance(obj.get("finding_id"), str) or not obj["finding_id"].strip():
             return _emit(
@@ -2077,8 +2146,8 @@ def cmd_update_state(args: argparse.Namespace) -> int:
 
     for raw_tomb in args.add_tombstone_json or []:
         try:
-            tomb = json.loads(raw_tomb)
-        except ValueError as exc:
+            tomb = _load_json_arg(raw_tomb)
+        except (OSError, ValueError) as exc:
             return _emit({"status": "ERROR", "message": f"Invalid --add-tombstone-json: {exc}"}, 2)
         if (
             not isinstance(tomb, dict)
@@ -2114,8 +2183,8 @@ def cmd_update_state(args: argparse.Namespace) -> int:
 
     for raw_exh in getattr(args, "add_exhausted_json", None) or []:
         try:
-            obj = json.loads(raw_exh)
-        except ValueError as exc:
+            obj = _load_json_arg(raw_exh)
+        except (OSError, ValueError) as exc:
             return _emit({"status": "ERROR", "message": f"Invalid --add-exhausted-json: {exc}"}, 2)
         if (
             not isinstance(obj, dict)
@@ -2556,6 +2625,17 @@ def cmd_verify_unit(args: argparse.Namespace) -> int:
     )
     if rc != 0:
         return _emit({"status": "FAILED", "failed_gate": "check-suppressions", "details": sup}, rc)
+
+    rc, hi_post = _call_gate_json(
+        cmd_harness_integrity,
+        argparse.Namespace(
+            harness_dir=str(harness_dir),
+            unit_id=args.unit_id,
+            expected_digest=args.expected_digest,
+        ),
+    )
+    if rc != 0:
+        return _emit({"status": "FAILED", "failed_gate": "harness-integrity", "details": hi_post}, rc)
 
     rc, ti = _call_gate_json(
         cmd_test_integrity,
@@ -3222,10 +3302,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_us.add_argument("--increment-iteration", action="store_true")
     p_us.add_argument("--add-patch-hash", action="append", default=None)
     p_us.add_argument("--add-resolved", action="append", default=None, help="FINDING_ID:COMMIT_SHA")
-    p_us.add_argument("--add-resolved-json", action="append", default=None, help="JSON object with finding_id, commit_hash, canonical_key, signature_hash")
-    p_us.add_argument("--add-tombstone-json", action="append", default=None)
+    p_us.add_argument("--add-resolved-json", action="append", default=None, help="JSON object (or @<file>) with finding_id, commit_hash, canonical_key, signature_hash")
+    p_us.add_argument("--add-tombstone-json", action="append", default=None, help="JSON object (or @<file>) with canonical_key and signature_hash")
     p_us.add_argument("--add-exhausted", action="append", default=None)
-    p_us.add_argument("--add-exhausted-json", action="append", default=None, help="JSON object with canonical_key, signature_hash, finding_id")
+    p_us.add_argument("--add-exhausted-json", action="append", default=None, help="JSON object (or @<file>) with canonical_key, signature_hash, finding_id")
     p_us.add_argument("--oscillation-detected", action="store_true")
     p_us.set_defaults(func=cmd_update_state)
 

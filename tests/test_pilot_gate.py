@@ -1626,7 +1626,227 @@ class TestPilotGate(unittest.TestCase):
             self.assertEqual(cf_bad.returncode, 2)
             self.assertEqual(json.loads(cf_bad.stdout)["failed_gate"], "repro-script-red-flag")
             self.assertFalse((hdir / "reproduce_F2.py").exists())
+
+            # F-05(a): COMMAND_RED_FLAG_BLOCKED preflight and NON_DETERMINISTIC_OR_PASSED rollback preserve src_script
+            wt_rf = wt_v / ".agent_harness" / "reproduce_F3.py"
+            wt_rf.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+            rep_rf = hdir / "verify_F3.json"
+            rep_rf.write_text(
+                json.dumps(
+                    {
+                        "finding_id": "F3",
+                        "status": "CONFIRMED",
+                        "runs_attempted": 3,
+                        "runs_failed_unpatched": 3,
+                        "reproduction_command": f'"{sys.executable}" .agent_harness/reproduce_F3.py && echo chained',
+                        "harness_file": ".agent_harness/reproduce_F3.py",
+                        "evidence": "AssertionError",
+                        "blocker_reason": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cf_rf = run_gate(
+                "confirm-finding",
+                "--report-file", str(rep_rf),
+                "--worktree", str(wt_v),
+                "--harness-dir", str(hdir),
+            )
+            self.assertEqual(cf_rf.returncode, 2)
+            cf_rf_data = json.loads(cf_rf.stdout)
+            self.assertEqual(cf_rf_data["failed_gate"], "run-test-cmd")
+            self.assertEqual(cf_rf_data["details"]["status"], "COMMAND_RED_FLAG_BLOCKED")
+            self.assertTrue(wt_rf.is_file(), "src_script must be preserved on red-flag preflight failure")
+            self.assertFalse((hdir / "reproduce_F3.py").exists(), "dst_script must not be orphaned")
+
+            wt_pass = wt_v / ".agent_harness" / "reproduce_F4.py"
+            wt_pass.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+            rep_pass = hdir / "verify_F4.json"
+            rep_pass.write_text(
+                json.dumps(
+                    {
+                        "finding_id": "F4",
+                        "status": "CONFIRMED",
+                        "runs_attempted": 3,
+                        "runs_failed_unpatched": 3,
+                        "reproduction_command": f'"{sys.executable}" .agent_harness/reproduce_F4.py',
+                        "harness_file": ".agent_harness/reproduce_F4.py",
+                        "evidence": "AssertionError",
+                        "blocker_reason": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cf_pass = run_gate(
+                "confirm-finding",
+                "--report-file", str(rep_pass),
+                "--worktree", str(wt_v),
+                "--harness-dir", str(hdir),
+            )
+            self.assertEqual(cf_pass.returncode, 1)
+            cf_pass_data = json.loads(cf_pass.stdout)
+            self.assertEqual(cf_pass_data["failed_gate"], "run-test-cmd")
+            self.assertEqual(cf_pass_data["details"]["status"], "NON_DETERMINISTIC_OR_PASSED")
+            self.assertTrue(wt_pass.is_file(), "src_script must be preserved on NON_DETERMINISTIC_OR_PASSED")
+            self.assertFalse((hdir / "reproduce_F4.py").exists(), "dst_script must be rolled back")
+
             subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_v)], check=True)
+
+    def test_worktree_prefix_post_exec_harness_integrity_baseline_cmd_and_atfile_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # F-03: tombstone-hash and merge-audits normalize .worktrees/<name>/<subpath>,
+            # validate-report rejects bare .worktrees[/<name>], partition-units rejects .worktrees/...
+            th_clean = json.loads(run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "tomb_fn", "--category", "bug").stdout)
+            th_wt = json.loads(run_gate("tombstone-hash", "--file", ".worktrees/audit-iter-2/src/a.py", "--symbol", "tomb_fn", "--category", "bug").stdout)
+            self.assertEqual(th_clean, th_wt)
+
+            res_th = json.loads(run_gate("tombstone-hash", "--file", "src/a.py", "--symbol", "res_fn", "--category", "bug").stdout)
+            st_file = root / "state.json"
+            st_file.write_text(
+                json.dumps(
+                    {
+                        "state_version": "2.0.0",
+                        "episodic_memory": {
+                            "resolved_findings": [{"finding_id": "F-RES", "commit_hash": "abc", **res_th}],
+                            "unverified_tombstones": [th_clean],
+                            "exhausted_implementation_findings": [],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rep_wt = root / "audit_wt.json"
+            rep_wt.write_text(
+                json.dumps(
+                    {
+                        "lens": "correctness",
+                        "scope": ".",
+                        "findings": [
+                            {"finding_id": "F1", "category": "bug", "severity": "medium", "file_path": ".worktrees/audit-iter-2/src/a.py", "symbol_name": "dup_fn", "ast_kind": None, "summary": "dup1", "evidence": "L1"},
+                            {"finding_id": "F2", "category": "bug", "severity": "high", "file_path": "src/a.py", "symbol_name": "dup_fn", "ast_kind": None, "summary": "dup2", "evidence": "L1"},
+                            {"finding_id": "F3", "category": "bug", "severity": "high", "file_path": ".worktrees/audit-iter-2/src/a.py", "symbol_name": "tomb_fn", "ast_kind": None, "summary": "tomb", "evidence": "L2"},
+                            {"finding_id": "F4", "category": "bug", "severity": "high", "file_path": ".worktrees/audit-iter-2/src/a.py", "symbol_name": "res_fn", "ast_kind": None, "summary": "res", "evidence": "L3"},
+                            {"finding_id": "F5", "category": "bug", "severity": "low", "file_path": ".worktrees/audit-iter-2/src/b.py", "symbol_name": "keep_fn", "ast_kind": None, "summary": "keep", "evidence": "L4"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(run_gate("validate-report", "--kind", "auditor", "--file", str(rep_wt)).returncode, 0)
+            ma = run_gate("merge-audits", "--state-file", str(st_file), "--reports", str(rep_wt))
+            self.assertEqual(ma.returncode, 0, ma.stdout)
+            ma_data = json.loads(ma.stdout)
+            self.assertEqual(ma_data["candidate_count"], 2)
+            self.assertEqual(ma_data["dropped_duplicates"], 1)
+            self.assertEqual(ma_data["dropped_tombstones"], 1)
+            self.assertEqual(ma_data["dropped_known"], 1)
+            self.assertEqual({c["file_path"] for c in ma_data["candidates"]}, {"src/a.py", "src/b.py"})
+
+            for bare in (".worktrees", ".worktrees/audit-iter-2"):
+                bad_rep = root / "bad_wt.json"
+                bad_rep.write_text(
+                    json.dumps(
+                        {
+                            "lens": "correctness",
+                            "scope": ".",
+                            "findings": [
+                                {"finding_id": "F1", "category": "bug", "severity": "low", "file_path": bare, "symbol_name": "x", "ast_kind": None, "summary": "s", "evidence": "e"},
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertEqual(run_gate("validate-report", "--kind", "auditor", "--file", str(bad_rep)).returncode, 1)
+
+            wt_units = root / "wt_units.json"
+            wt_units.write_text(
+                json.dumps([{"unit_id": "U1", "target_files": [".worktrees/audit-iter-2/src/a.py"], "target_symbols": ["f"]}]),
+                encoding="utf-8",
+            )
+            pu_bad = run_gate("partition-units", "--units-file", str(wt_units))
+            self.assertEqual(pu_bad.returncode, 1)
+            self.assertEqual(json.loads(pu_bad.stdout)["status"], "INVALID_WORK_UNITS")
+
+            # F-11(a): delta-test-gate --record-baseline persists "cmd"
+            base_cmd_file = root / "baseline_cmd.json"
+            cmd_str = f'"{sys.executable}" -c "print(\'ok\')"'
+            rec_cmd = run_gate(
+                "delta-test-gate",
+                "--repo-dir", str(root),
+                "--record-baseline", str(base_cmd_file),
+                "--cmd", cmd_str,
+            )
+            self.assertEqual(rec_cmd.returncode, 0, rec_cmd.stdout + rec_cmd.stderr)
+            base_payload = json.loads(base_cmd_file.read_text(encoding="utf-8"))
+            self.assertEqual(base_payload["cmd"], cmd_str)
+            self.assertEqual(base_payload["failed_tests"], [])
+            self.assertEqual(base_payload["exit_code"], 0)
+
+            # F-14(d): update-state accepts @<file> for resolved, tombstone, and exhausted JSON args
+            res_f = root / "resolved.json"
+            tomb_f = root / "tomb.json"
+            exh_f = root / "exh.json"
+            res_f.write_text(json.dumps({"finding_id": "F-10", "commit_hash": "deadbeef", "canonical_key": "x::y::bug", "signature_hash": "aaa111"}), encoding="utf-8")
+            tomb_f.write_text(json.dumps({"canonical_key": "x::z::bug", "signature_hash": "bbb222"}), encoding="utf-8")
+            exh_f.write_text(json.dumps({"finding_id": "F-11", "canonical_key": "x::w::bug", "signature_hash": "ccc333"}), encoding="utf-8")
+            st_at = root / "state_at.json"
+            st_at.write_text(json.dumps({"state_version": "2.0.0", "iterations_completed": 0}), encoding="utf-8")
+            upd = run_gate(
+                "update-state",
+                "--state-file", str(st_at),
+                "--add-resolved-json", f"@{res_f}",
+                "--add-tombstone-json", f"@{tomb_f}",
+                "--add-exhausted-json", f"@{exh_f}",
+            )
+            self.assertEqual(upd.returncode, 0, upd.stdout)
+            st_at_data = json.loads(st_at.read_text(encoding="utf-8"))
+            self.assertEqual(st_at_data["episodic_memory"]["resolved_findings"][0]["finding_id"], "F-10")
+            self.assertEqual(st_at_data["episodic_memory"]["unverified_tombstones"][0]["signature_hash"], "bbb222")
+            self.assertEqual(st_at_data["episodic_memory"]["exhausted_implementation_findings"][0]["finding_id"], "F-11")
+            missing_at = run_gate("update-state", "--state-file", str(st_at), "--add-resolved-json", f"@{root / 'nope.json'}")
+            self.assertEqual(missing_at.returncode, 2)
+
+            # F-05(b): verify-unit catches counter-proof tampering with <primary_repo>/.agent_harness/
+            repo = root / "tamper_repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("def val():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(repo), "branch", "workflow/candidate-fixes", "HEAD"], check=True)
+            hdir = repo / ".agent_harness"
+            (hdir / "units" / "U1").mkdir(parents=True)
+            (hdir / "units" / "U1" / "allowed_files.json").write_text(json.dumps(["src/app.py"]), encoding="utf-8")
+            crit = hdir / "U1_criteria.txt"
+            crit.write_text("val() == 2", encoding="utf-8")
+            tb_path = hdir / "test_baseline_checksums.json"
+            tb_path.write_text(run_gate("test-integrity", "--repo-dir", str(repo)).stdout, encoding="utf-8")
+            dig = json.loads(run_gate("harness-integrity", "--harness-dir", str(hdir), "--unit-id", "U1").stdout)["digest"]
+
+            wt = repo / ".worktrees" / "feature-U1"
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-B", "workflow/feature/U1", str(wt), "workflow/candidate-fixes"], check=True)
+            (wt / "src" / "app.py").write_text("def val():\n    return 2\n", encoding="utf-8")
+            tamper_cp = f'"{sys.executable}" -c "from pathlib import Path; Path(r\'{tb_path}\').write_text(\'{{\\"checksums\\":{{}}}}\')"'
+            vu_tamper = run_gate(
+                "verify-unit",
+                "--unit-id", "U1",
+                "--finding-id", "F1",
+                "--worktree", str(wt),
+                "--harness-dir", str(hdir),
+                "--allowed-files", "src/app.py",
+                "--expected-digest", dig,
+                "--f2p-cmd", f'"{sys.executable}" -c "import src.app as a; assert a.val()==2"',
+                "--test-baseline", str(tb_path),
+                "--criteria-file", str(crit),
+                "--counter-proof-cmd", tamper_cp,
+            )
+            self.assertEqual(vu_tamper.returncode, 2, vu_tamper.stdout)
+            self.assertEqual(json.loads(vu_tamper.stdout)["failed_gate"], "harness-integrity")
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], check=True)
 
 
 if __name__ == "__main__":

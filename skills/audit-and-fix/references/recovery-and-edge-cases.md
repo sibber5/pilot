@@ -21,7 +21,7 @@ When `setup-workspace` reports an active `.workflow_state.json` and the user ask
 2. Read `.workflow_state.json` (`working_state.active_phase`, `semantic_memory`, `episodic_memory`, `integration_branch`).
 3. Prune orphaned temporary worktrees from the interrupted session via `clean-workspace` (without `--finalize`).
 4. Check Gate 2 baselines in `<primary_repo>/.agent_harness/`:
-   - If both `test_baseline_checksums.json` and `baseline_failures.json` (when a test suite exists) are already present, reuse them.
+   - If both `test_baseline_checksums.json` and `baseline_failures.json` (when a test suite exists) are already present, reuse them (reuse `cmd`—and `framework` if non-`"unknown"`—recorded in `.agent_harness/baseline_failures.json` for Stage 4 `--p2p-cmd` / `--test-framework`).
    - If missing and `workflow/candidate-fixes != HEAD`, create a temporary detached worktree at `workflow/candidate-fixes`, record baselines from `<primary_repo>` using `--out` (no shell `>` redirection, which is blocked during `STAGE_1_AUDIT`), and remove that worktree via `clean-workspace <path>`:
      ```bash
      git worktree add --detach .worktrees/resume-base workflow/candidate-fixes
@@ -45,6 +45,8 @@ When `setup-workspace` reports an active `.workflow_state.json` and the user ask
 
 `check-verify-worktree` ignores `.agent_harness/` and standard cache artifacts (`__pycache__`, `.pytest_cache`, `.coverage`, `*.pyc`, `TestResults`), failing only on tracked file edits or unexpected untracked files outside `.agent_harness/`.
 - If `VERIFY_WORKTREE_DIRTY` is returned: do **not** accept `CONFIRMED`. Discard the contaminated worktree via `clean-workspace .worktrees/verify-<finding_id>`, recreate it from `workflow/candidate-fixes`, and either re-run `verifier` once (strictly reminding it not to edit source/test files) or classify the candidate as `UNVERIFIED` with a tombstone if it repeats.
+- If `confirm-finding` fails with `NON_DETERMINISTIC_OR_PASSED`: downgrade the candidate to `UNVERIFIED` with a tombstone (`confirm-finding` leaves `.agent_harness/` clean on failure).
+- If `confirm-finding` fails with `REPRO_SCRIPT_RED_FLAG`, `COMMAND_RED_FLAG_BLOCKED`, or `TEST_TIMEOUT_EXCEEDED`: allow 1 clean retry reminding `verifier` of the single-command/`cwd` rules, or tombstone as `UNVERIFIED` if it repeats.
 
 ---
 
@@ -84,7 +86,7 @@ When an Attempt 2 `implementer` returns `status: "PATCHED"` with no code edits a
    <GATE> verify-unit --unit-id <unit_id> --finding-id <finding_id> --worktree .worktrees/feature-<unit_id> --allowed-files <files...> --expected-digest <digest> --f2p-cmd "<f2p_cmd>" --p2p-cmd "<test_suite_cmd>" --baseline-failures .agent_harness/baseline_failures.json --test-baseline .agent_harness/test_baseline_checksums.json --criteria-file .agent_harness/<unit_id>_criteria.txt --counter-proof-cmd "<counter_proof>"
    ```
    `verify-unit` executes `counter_proof` inside `.worktrees/feature-<unit_id>`, saves `.agent_harness/<unit_id>_cp.log`, verifies the worktree diff, primary checkout, harness digest, and test checksums remained unchanged (re-running F2P/P2P automatically if `diff_sha256` changed since Attempt 1), and rebuilds `.agent_harness/<unit_id>_review.xml` with `<counter_proof_log>`.
-3. Pass the rebuilt `.agent_harness/<unit_id>_review.xml` to a fresh `reviewer`.
+3. Pass the rebuilt `.agent_harness/<unit_id>_review.xml` file path to a fresh `reviewer` to read directly (inline verbatim only when `reviewer` lacks file-read access, e.g., Codex `features.shell_tool = false`), plus affected caller paths when public signatures changed.
 
 ---
 

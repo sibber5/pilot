@@ -487,6 +487,41 @@ test('evaluatePermissionGuard enforces Tier 3 and Gate 1 rules when active', () 
       ).effect,
       'deny'
     );
+
+    // F-01: OpenCode fast-path delegation (no overrideCtx) gates integration branch delivery even when COMPLETED/inactive
+    fs.writeFileSync(
+      path.join(tmpRepo, '.workflow_state.json'),
+      JSON.stringify({
+        default_branch: 'develop',
+        integration_branch: 'workflow/candidate-fixes',
+        working_state: { active_phase: 'COMPLETED' },
+      }),
+      'utf8'
+    );
+    assert.equal(
+      evaluatePermissionGuard({
+        action: 'shell',
+        resources: ['git merge workflow/candidate-fixes'],
+        metadata: { cwd: tmpRepo },
+      }).effect,
+      'ask'
+    );
+    assert.equal(
+      evaluatePermissionGuard({
+        action: 'bash',
+        resources: ['git push origin workflow/candidate-fixes'],
+        metadata: { cwd: tmpRepo },
+      }).effect,
+      'ask'
+    );
+    assert.equal(
+      evaluatePermissionGuard({
+        action: 'shell',
+        resources: ['git push origin develop'],
+        metadata: { cwd: tmpRepo },
+      }),
+      null
+    );
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
     if (prevCI !== undefined) process.env.CI = prevCI;

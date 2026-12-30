@@ -69,6 +69,22 @@ if [[ -z "$HEAD_SHA" ]]; then
   exit 1
 fi
 
+if [[ "$ALLOW_DIRTY" -eq 0 && "$RESUME" -eq 1 && "$FRESH" -eq 0 && -f "${REPO_ROOT}/.workflow_state.json" ]]; then
+  PERSISTED_ALLOW_DIRTY="$("$PYTHON_BIN" -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh)
+    sm = data.get("semantic_memory") if isinstance(data, dict) else None
+    print("1" if isinstance(sm, dict) and sm.get("allow_dirty") is True else "0")
+except Exception:
+    print("0")
+' "${REPO_ROOT}/.workflow_state.json")"
+  if [[ "$PERSISTED_ALLOW_DIRTY" == "1" ]]; then
+    ALLOW_DIRTY=1
+  fi
+fi
+
 if [[ "$ALLOW_DIRTY" -eq 0 ]]; then
   DIRTY="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal)"
   if [[ -n "$DIRTY" ]]; then
@@ -156,6 +172,7 @@ for entry in hdir.iterdir():
     if (
         name.startswith("reproduce_")
         or name.startswith("audit_")
+        or name.startswith("verify_")
         or name in {"work_units.json", "baseline_failures.json", "test_baseline_checksums.json"}
         or name.endswith((".diff", "_review.xml", "_criteria.txt", "_msg.txt", "_f2p.log", "_p2p.log", "_cp.log"))
     ):

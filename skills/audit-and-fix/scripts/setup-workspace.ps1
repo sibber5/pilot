@@ -72,7 +72,24 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($headSha)) {
 $headSha = $headSha.Trim()
 
 # Working tree cleanliness check
-if (-not $AllowDirty) {
+$statePath = Join-Path $repoRoot ".workflow_state.json"
+$effectiveAllowDirty = [bool]$AllowDirty
+if (-not $effectiveAllowDirty -and $Resume -and -not $Fresh -and (Test-Path -LiteralPath $statePath)) {
+    try {
+        $resumeObj = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (
+            $null -ne $resumeObj -and
+            $null -ne $resumeObj.semantic_memory -and
+            $resumeObj.semantic_memory.allow_dirty -is [bool] -and
+            $resumeObj.semantic_memory.allow_dirty -eq $true
+        ) {
+            $effectiveAllowDirty = $true
+        }
+    } catch {
+        # Fail closed if existing state is unreadable or invalid
+    }
+}
+if (-not $effectiveAllowDirty) {
     $dirty = @(git -C $repoRoot status --porcelain --untracked-files=normal 2>$null)
     if ($dirty.Count -gt 0) {
         Write-Stderr "ERROR: Working tree has uncommitted changes. Commit/stash them or pass -AllowDirty."
@@ -123,7 +140,6 @@ if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($excludePathRaw))
     }
 }
 
-$statePath = Join-Path $repoRoot ".workflow_state.json"
 $shouldWriteFresh = $false
 if ($Fresh -or -not (Test-Path -LiteralPath $statePath)) {
     $shouldWriteFresh = $true
@@ -194,6 +210,7 @@ if (-not $SkipHarnessDir) {
             if (
                 $n.StartsWith("reproduce_") -or
                 $n.StartsWith("audit_") -or
+                $n.StartsWith("verify_") -or
                 $n -in @("work_units.json", "baseline_failures.json", "test_baseline_checksums.json") -or
                 $n.EndsWith(".diff") -or
                 $n.EndsWith("_review.xml") -or

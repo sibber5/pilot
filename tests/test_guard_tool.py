@@ -727,6 +727,161 @@ class TestGuardTool(unittest.TestCase):
             self.assertEqual(json.loads(proc_done.stdout), {})
             subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
 
+    def test_f01_integration_branch_delivery_holdthrough_when_completed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root, branch="develop")
+            (root / ".workflow_state.json").write_text(
+                json.dumps(
+                    {
+                        "default_branch": "develop",
+                        "integration_branch": "workflow/candidate-fixes",
+                        "working_state": {"active_phase": "COMPLETED"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            for cmd in (
+                "git merge workflow/candidate-fixes",
+                "git rebase workflow/candidate-fixes",
+                "git push origin workflow/candidate-fixes",
+                "git push origin workflow/candidate-fixes:main",
+                "git push origin refs/heads/workflow/candidate-fixes:develop",
+            ):
+                # Interactive Antigravity -> force_ask
+                _, out_ag = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                )
+                self.assertEqual(json.loads(out_ag).get("decision"), "force_ask", f"Expected force_ask for: {cmd}")
+
+                # Interactive Claude -> ask
+                _, out_cl = invoke_guard(
+                    "claude",
+                    {"cwd": str(root), "tool_name": "Bash", "tool_input": {"command": cmd}},
+                )
+                self.assertEqual(
+                    json.loads(out_cl)["hookSpecificOutput"]["permissionDecision"],
+                    "ask",
+                    f"Expected ask for: {cmd}",
+                )
+
+                # CI Claude -> deny
+                _, out_ci = invoke_guard(
+                    "claude",
+                    {"cwd": str(root), "tool_name": "Bash", "tool_input": {"command": cmd}},
+                    env_extra={"CI": "true"},
+                )
+                self.assertEqual(
+                    json.loads(out_ci)["hookSpecificOutput"]["permissionDecision"],
+                    "deny",
+                    f"Expected CI deny for: {cmd}",
+                )
+
+                # Codex -> deny
+                _, out_cx = invoke_guard(
+                    "codex",
+                    {"cwd": str(root), "tool_name": "Bash", "tool_input": {"command": cmd}},
+                )
+                self.assertEqual(
+                    json.loads(out_cx)["hookSpecificOutput"]["permissionDecision"],
+                    "deny",
+                    f"Expected Codex deny for: {cmd}",
+                )
+
+            # Normal non-Pilot commands and --abort remain untouched when COMPLETED
+            for ok_cmd in (
+                "git push origin develop",
+                "git push origin main",
+                "git merge feature-x",
+                "git merge --abort",
+                "git rebase --abort",
+            ):
+                _, out_ok = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                )
+                self.assertEqual(json.loads(out_ok), {}, f"Expected no opinion for: {ok_cmd}")
+
+    def test_f02b_stage1_shell_script_operand_and_f06_unexpanded_var(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_1_AUDIT"}}),
+                encoding="utf-8",
+            )
+            canonical_clean_sh = str(REPO_ROOT / "skills" / "audit-and-fix" / "scripts" / "clean-workspace.sh")
+            canonical_clean_ps1 = str(REPO_ROOT / "skills" / "audit-and-fix" / "scripts" / "clean-workspace.ps1")
+
+            for ok_cmd in (
+                f'bash "{canonical_clean_sh}" --finalize',
+                f'bash -e "{canonical_clean_sh}" --finalize',
+                f'pwsh -NoProfile -NonInteractive -File "{canonical_clean_ps1}" -Finalize',
+                f'pwsh -ExecutionPolicy Bypass -File:"{canonical_clean_ps1}" -Finalize',
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                )
+                self.assertEqual(json.loads(out), {}, f"Expected STAGE_1_AUDIT allow for: {ok_cmd}")
+
+            for bad_cmd in (
+                f'bash evil.sh "{canonical_clean_sh}"',
+                f'bash -ec "echo pwn" "{canonical_clean_sh}"',
+                f'pwsh -File evil.ps1 "{canonical_clean_ps1}"',
+                f'pwsh evil.ps1 "{canonical_clean_ps1}"',
+                f'pwsh -WorkingDirectory "{canonical_clean_ps1}"',
+                '${CLAUDE_PLUGIN_ROOT}/skills/audit-and-fix/scripts/pilot_gate.py auditor-pool --files 5 --domains 1',
+                'python "${CLAUDE_PLUGIN_ROOT}/skills/audit-and-fix/scripts/pilot_gate.py" auditor-pool --files 5 --domains 1',
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected STAGE_1_AUDIT deny for: {bad_cmd}")
+
+    def test_f12a_chained_cd_commit_inside_feature_worktree_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_git_repo(root)
+            (root / ".workflow_state.json").write_text(
+                json.dumps({"working_state": {"active_phase": "STAGE_4_IMPLEMENT"}}),
+                encoding="utf-8",
+            )
+            wt = root / ".worktrees" / "feature-u1"
+            subprocess.run(
+                ["git", "-C", str(root), "worktree", "add", "-q", "-b", "workflow/feature/u1", str(wt), "HEAD"],
+                check=True,
+            )
+
+            for bad_cmd in (
+                "cd .worktrees/feature-u1 && git commit -m wip",
+                "Set-Location .worktrees/feature-u1; git commit -m wip",
+                "sl -Path .worktrees/feature-u1; git commit -m wip",
+                "pushd .worktrees && cd feature-u1 && git commit -m wip",
+                "cd .worktrees && git -C feature-u1 commit -m wip",
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}},
+                )
+                self.assertEqual(json.loads(out).get("decision"), "deny", f"Expected deny for: {bad_cmd}")
+
+            # Non-feature dir commit stays allowed when agent != "implementer"
+            for ok_cmd in (
+                "git commit -m wip",
+                "cd src && git commit -m wip",
+            ):
+                _, out = invoke_guard(
+                    "antigravity",
+                    {"cwd": str(root), "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                )
+                self.assertEqual(json.loads(out), {}, f"Expected allow for: {ok_cmd}")
+
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(wt)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
